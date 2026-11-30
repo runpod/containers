@@ -179,10 +179,16 @@ def _pty_result(stdout: str) -> tuple[Optional[int], str]:
 def _partial_output(exc: subprocess.TimeoutExpired) -> str:
     """What a timed-out command printed before it was killed: for a
     multi-stage check, the only record of the stage it was stuck in."""
-    out = exc.output or ""
-    if isinstance(out, bytes):
-        out = out.decode("utf-8", "replace")
-    _, body = _pty_result(out)
+    def text(data) -> str:
+        if isinstance(data, bytes):
+            return data.decode("utf-8", "replace")
+        return data or ""
+
+    # Direct SSH keeps stderr apart; a PTY session has already merged it.
+    out, err = text(exc.output), text(exc.stderr)
+    if out and err and not out.endswith("\n"):
+        out += "\n"
+    _, body = _pty_result(out + err)
     return "\n".join(
         line for line in body.splitlines() if "__SMOKE_" not in line
     ).strip()

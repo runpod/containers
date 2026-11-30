@@ -188,6 +188,16 @@ class DirectEndpointTimeout(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(out, "stage-1\ncheck timed out after 3s")
 
+    def test_timeout_keeps_stderr_too(self):
+        with mock.patch.object(checks, "_ssh_command_prefix",
+                               return_value=["bash", "-c"]):
+            ok, out = checks.run_simple_check(
+                SshEndpoint("1.2.3.4", 40022),
+                "echo stage-1; echo stuck >&2; exec sleep 30", 3,
+            )
+        self.assertFalse(ok)
+        self.assertEqual(out, "stage-1\nstuck\ncheck timed out after 3s")
+
 
 class TypedLineLength(unittest.TestCase):
     def test_short_command_is_not_gzipped(self):
