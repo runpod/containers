@@ -136,6 +136,13 @@ class CommandsOverAnInteractiveProxy(unittest.TestCase):
                 (True, "gpu ok"),
             )
 
+    def test_timeout_keeps_what_the_check_printed(self):
+        ok, out = self._run(
+            checks.run_simple_check, "echo stage-1; exec sleep 30", 3,
+        )
+        self.assertFalse(ok)
+        self.assertEqual(out, "stage-1\ncheck timed out after 3s")
+
     def test_typed_echo_is_not_mistaken_for_the_result(self):
         rc, out = checks._pty_result(
             'echo "__SMOKE_""BEGIN__"; bash -c "$(echo eA== | base64 -d)"; '
@@ -143,6 +150,18 @@ class CommandsOverAnInteractiveProxy(unittest.TestCase):
             "prompt$ \r\n"
         )
         self.assertIsNone(rc)   # never ran: a dropped session, not a pass
+
+
+@unittest.skipUnless(shutil.which("bash"), "needs bash")
+class DirectEndpointTimeout(unittest.TestCase):
+    def test_timeout_keeps_what_the_check_printed(self):
+        with mock.patch.object(checks, "_ssh_command_prefix",
+                               return_value=["bash", "-c"]):
+            ok, out = checks.run_simple_check(
+                SshEndpoint("1.2.3.4", 40022), "echo stage-1; exec sleep 30", 3,
+            )
+        self.assertFalse(ok)
+        self.assertEqual(out, "stage-1\ncheck timed out after 3s")
 
 
 class NonPtyEndpointsNeverTouchTheTerminal(unittest.TestCase):

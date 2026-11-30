@@ -53,6 +53,25 @@ def node_identity_command(idx: int) -> str:
     )
 
 
+def _poll(body: str, done: str, timeout: int) -> str:
+    """Repeat `body` until `done` succeeds or `timeout` seconds pass.
+
+    Bounded by wall time, not by a count of attempts: one attempt can take
+    seconds (a curl that runs to --max-time, a supervisorctl that starts
+    Python), and a count-bounded loop then outlives the caller's SSH timeout,
+    which kills the check before it can print which stage was stuck.
+    """
+    return (
+        f"END=$((SECONDS + {timeout})); "
+        "while :; do "
+        f"  {body}"
+        f"  {done} && break; "
+        "  [ $SECONDS -ge $END ] && break; "
+        "  sleep 1; "
+        "done; "
+    )
+
+
 def slurm_check_command(node_count: int, timeout: int) -> str:
     """On the head of a SLURM cluster: every node registers with slurmctld
     and goes `idle`, then one job step runs on all of them. The image ships
@@ -65,14 +84,13 @@ def slurm_check_command(node_count: int, timeout: int) -> str:
     """
     want = " ".join(f"node-{i}" for i in range(node_count))
     return (
-        "IDLE=0; "
-        f"for i in $(seq 1 {timeout}); do "
-        "  IDLE=$(sinfo -h -N -o '%N %t' 2>/dev/null | sort -u "
-        "    | awk '$2 == \"idle\"' | wc -l); "
-        f"  [ \"$IDLE\" -ge {node_count} ] && break; "
-        "  sleep 1; "
-        "done; "
-        "echo '--- sinfo -N ---'; sinfo -N 2>&1; "
+        f"echo 'waiting up to {timeout}s for {node_count} idle Slurm nodes'; "
+        + _poll(
+            "IDLE=$(sinfo -h -N -o '%N %t' 2>/dev/null | sort -u "
+            "| awk '$2 == \"idle\"' | wc -l); ",
+            f"[ \"$IDLE\" -ge {node_count} ]", timeout,
+        )
+        + "echo '--- sinfo -N ---'; sinfo -N 2>&1; "
         f"[ \"$IDLE\" -ge {node_count} ] || {{ echo \"FAIL: $IDLE of "
         f"{node_count} Slurm nodes idle after {timeout}s\"; exit 1; }}; "
         f"echo '--- srun -N{node_count} hostname -s ---'; "
@@ -87,20 +105,30 @@ def slurm_check_command(node_count: int, timeout: int) -> str:
     )
 
 
+def _running() -> str:
+    """Shell test: program `$p` is RUNNING in the `supervisorctl status`
+    output held in `$STATUS`. Exact name, so grafana-proxy is not grafana."""
+    return (
+        "echo \"$STATUS\" | awk -v p=\"$p\" "
+        "'$1 == p && $2 == \"RUNNING\" { f = 1 } END { exit !f }'"
+    )
+
+
 def _supervisor_wait_snippet(programs: tuple[str, ...], timeout: int) -> str:
-    """Wait for each program to reach RUNNING; print status either way."""
+    """Wait for each program to reach RUNNING; print status either way.
+    One `supervisorctl status` per attempt: every call is a Python start."""
     names = " ".join(programs)
     return (
-        f"for i in $(seq 1 {timeout}); do "
-        "  MISSING=''; "
-        f"  for p in {names}; do "
-        "    supervisorctl status \"$p\" 2>/dev/null | grep -q RUNNING "
-        "      || MISSING=\"$MISSING $p\"; "
-        "  done; "
-        "  [ -z \"$MISSING\" ] && break; "
-        "  sleep 1; "
-        "done; "
-        "echo '--- supervisorctl status ---'; "
+        f"echo 'waiting up to {timeout}s for supervisord: {names}'; "
+        + _poll(
+            "STATUS=$(supervisorctl status 2>/dev/null); "
+            "MISSING=''; "
+            f"for p in {names}; do "
+            f"  {_running()} || MISSING=\"$MISSING $p\"; "
+            "done; ",
+            "[ -z \"$MISSING\" ]", timeout,
+        )
+        + "echo '--- supervisorctl status ---'; "
         "supervisorctl status 2>&1; "
         "[ -z \"$MISSING\" ] "
         f"|| {{ echo \"FAIL: not RUNNING after {timeout}s:$MISSING\"; exit 1; }}; "
@@ -170,11 +198,8 @@ def head_monitoring_command(
         "set -u; "
         + _supervisor_wait_snippet(programs, timeout)
         + "echo '--- grafana /api/health (loopback :3300) ---'; "
-        f"for i in $(seq 1 {timeout}); do "
-        f"  OUT=$({curl} http://127.0.0.1:3300/api/health 2>&1) && break; "
-        "  sleep 1; "
-        "done; "
-        "echo \"$OUT\"; "
+        + _poll("", f"OUT=$({curl} http://127.0.0.1:3300/api/health 2>&1)", timeout)
+        + "echo \"$OUT\"; "
         "echo \"$OUT\" | grep -q '\"database\": *\"ok\"' "
         "|| { echo 'FAIL: Grafana /api/health not ok'; exit 1; }; "
         "echo '--- auth proxy (loopback :8889) ---'; "
@@ -187,6 +212,7 @@ def head_monitoring_command(
         "|| { echo 'FAIL: Prometheus not ready'; exit 1; }; echo; "
         "echo '--- /etc/prometheus/prometheus.yml targets ---'; "
         "grep -E \"^ *- '\" /etc/prometheus/prometheus.yml; "
+        f"echo 'waiting up to {timeout}s for Prometheus to scrape {node_count} nodes'; "
         f"python3 -c {shlex.quote(_TARGETS_PROGRAM)} "
         f"{node_count} {timeout} {' '.join(jobs)}"
     )
@@ -198,10 +224,9 @@ def worker_monitoring_command(timeout: int, require_dcgm: bool = True) -> str:
     return (
         "set -u; "
         + _supervisor_wait_snippet(_exporters(require_dcgm), timeout)
-        + "EXTRA=''; "
+        + "STATUS=$(supervisorctl status 2>/dev/null); EXTRA=''; "
         f"for p in {head_only}; do "
-        "  supervisorctl status \"$p\" 2>/dev/null | grep -q RUNNING "
-        "    && EXTRA=\"$EXTRA $p\"; "
+        f"  {_running()} && EXTRA=\"$EXTRA $p\"; "
         "done; "
         "[ -z \"$EXTRA\" ] "
         "|| { echo \"FAIL: head-only services running on a worker:$EXTRA\"; exit 1; }; "

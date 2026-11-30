@@ -159,6 +159,18 @@ def _pty_result(stdout: str) -> tuple[Optional[int], str]:
     return int(m.group(1)), body[:m.start()]
 
 
+def _partial_output(exc: subprocess.TimeoutExpired) -> str:
+    """What a timed-out command printed before it was killed: for a
+    multi-stage check, the only record of the stage it was stuck in."""
+    out = exc.output or ""
+    if isinstance(out, bytes):
+        out = out.decode("utf-8", "replace")
+    _, body = _pty_result(out)
+    return "\n".join(
+        line for line in body.splitlines() if "__SMOKE_" not in line
+    ).strip()
+
+
 def _run_pty(argv: list[str], keys: str, timeout: float) -> tuple[int, str, str]:
     """Type `keys` into an interactive session and wait for it to end.
 
@@ -184,9 +196,12 @@ def _run_pty(argv: list[str], keys: str, timeout: float) -> tuple[int, str, str]
         proc.stdin.write(keys)
         proc.stdin.flush()
         proc.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
         proc.kill()
         proc.wait()
+        for t in readers:
+            t.join(timeout=5)
+        exc.output = "".join(out)
         raise
     except BrokenPipeError:
         proc.wait(timeout=timeout)   # the session ended before reading
@@ -1074,8 +1089,11 @@ def run_simple_check(
     """Run one opt-in hygiene check over SSH. Returns (ok, output)."""
     try:
         r = run_ssh(endpoint, command, timeout)
-    except subprocess.TimeoutExpired:
-        return False, f"check timed out after {timeout}s"
+    except subprocess.TimeoutExpired as exc:
+        partial = _partial_output(exc)
+        return False, "\n".join(
+            filter(None, (partial, f"check timed out after {timeout}s"))
+        )
     except FileNotFoundError:
         return False, _SSH_BINARY_NOT_FOUND
     return (r.returncode == 0), _strip_cr(r.stdout + r.stderr).strip()

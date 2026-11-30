@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -729,6 +730,85 @@ class SlurmCheck(unittest.TestCase):
         r = self._run(["node-0 idle", "node-1 idle"], ["srun: error: x"], srun_rc=1)
         self.assertEqual(r.returncode, 1)
         self.assertIn("srun exited 1", r.stdout)
+
+
+@unittest.skipUnless(shutil.which("bash"), "needs bash")
+class WaitsAreBoundedByTime(unittest.TestCase):
+    """A wait that counts attempts instead of seconds outlived the head
+    check's SSH timeout on a real cluster: the check was killed mid-stage
+    and the log only said "timed out", never which stage was stuck."""
+
+    def _run(self, script, **fakes):
+        bindir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, bindir)
+        for name, body in fakes.items():
+            path = os.path.join(bindir, name)
+            with open(path, "w") as fh:
+                fh.write(f"#!/bin/bash\n{body}\n")
+            os.chmod(path, 0o755)
+        env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}
+        return subprocess.run(
+            ["bash", "-c", script], capture_output=True, text=True,
+            env=env, timeout=60,
+        )
+
+    @staticmethod
+    def _status(*lines):
+        return "".join(f"echo {shlex.quote(line)}\n" for line in lines)
+
+    def test_worker_with_exporters_running_passes(self):
+        r = self._run(
+            cluster_checks.worker_monitoring_command(5),
+            supervisorctl=self._status(
+                "dcgm-exporter  RUNNING   pid 1", "node_exporter  RUNNING   pid 2",
+                "grafana  STOPPED   Not started", "prometheus  STOPPED   Not started",
+            ),
+        )
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("worker monitoring OK", r.stdout)
+
+    def test_program_name_must_match_exactly(self):
+        """grafana-proxy RUNNING must not stand in for grafana."""
+        r = self._run(
+            cluster_checks._supervisor_wait_snippet(("grafana",), 1),
+            supervisorctl=self._status(
+                "grafana  STOPPED   Not started", "grafana-proxy  RUNNING   pid 3",
+            ),
+        )
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("FAIL: not RUNNING after 1s: grafana", r.stdout)
+
+    def test_slow_supervisorctl_does_not_stretch_the_wait(self):
+        programs = ("a", "b", "c")
+        start = time.monotonic()
+        r = self._run(
+            cluster_checks._supervisor_wait_snippet(programs, 3),
+            supervisorctl="sleep 1; echo 'a  STARTING'",
+        )
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("FAIL: not RUNNING after 3s: a b c", r.stdout)
+        self.assertLess(time.monotonic() - start, 8)
+
+    def test_stuck_grafana_fails_on_its_own_stage(self):
+        running = self._status(*(
+            f"{p}  RUNNING   pid 1" for p in cluster_checks.HEAD_PROGRAMS
+        ))
+        start = time.monotonic()
+        r = self._run(
+            cluster_checks.head_monitoring_command(2, 4),
+            supervisorctl=running, curl="sleep 3; exit 28",
+        )
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("FAIL: Grafana /api/health not ok", r.stdout)
+        self.assertLess(time.monotonic() - start, 12)
+
+    def test_each_stage_announces_its_wait(self):
+        """Printed before waiting, so a killed check still shows the stage."""
+        cmd = cluster_checks.head_monitoring_command(2, 30)
+        for marker in ("waiting up to 30s for supervisord",
+                       "grafana /api/health",
+                       "waiting up to 30s for Prometheus"):
+            self.assertIn(marker, cmd)
 
 
 class ReportCard(unittest.TestCase):

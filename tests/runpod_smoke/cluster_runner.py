@@ -230,10 +230,12 @@ def _monitoring_steps(
         if outcome is not None:
             return outcome
     head = nodes[0]
-    # Up to three waits in a row: supervisord, Grafana health, scrapes.
+    # Up to three waits in a row: supervisord, Grafana health, scrapes. The
+    # slack must cover the SSH connect plus each stage's last attempt, so a
+    # stuck stage prints its own FAIL before this timeout cuts it off.
     outcome = _run_check(
         head, endpoints[head.pod_id], "head monitoring stack",
-        head_monitoring_command(len(nodes), wait, dcgm), 3 * wait + 60, image,
+        head_monitoring_command(len(nodes), wait, dcgm), 3 * wait + 120, image,
         "monitoring",
     )
     # The head check ends with the scrape check, so one verdict covers both.
