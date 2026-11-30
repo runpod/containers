@@ -70,10 +70,13 @@ RUN --mount=type=tmpfs,target=/tmp \
 # its own UCX, so no system packages are needed; RDMA transports additionally
 # use the host's ibverbs providers (present in the -cluster image).
 ARG NIXL
-RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
+RUN --mount=type=tmpfs,target=/tmp \
+    --mount=type=cache,id=/root/.cache/pip,target=/tmp/pip-cache,sharing=locked \
+    --mount=type=bind,source=.,target=/mnt \
     if [ -n "${NIXL}" ]; then \
         read -ra NIXL_PKGS <<< "${NIXL}" && \
-        PIP_CACHE_DIR=/root/.cache/pip python -m pip install --no-deps "${NIXL_PKGS[@]}" && \
+        LAYER_EPOCH="${LAYER_EPOCH}" PIP_CACHE_DIR=/tmp/pip-cache \
+        bash /mnt/pip-install-layer.sh --no-deps "${NIXL_PKGS[@]}" && \
         python -c "import nixl; from nixl._api import nixl_agent"; \
     fi
 

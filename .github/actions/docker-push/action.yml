@@ -37,8 +37,9 @@ runs:
           fi
 
           for attempt in 1 2 3 4 5 6; do
+            # A tag that is not visible yet makes inspect fail; retry that too.
             registry_digest=$(docker buildx imagetools inspect "${ref}" \
-              | awk '/^Digest:/ {print $2; exit}')
+              | awk '/^Digest:/ {print $2; exit}') || registry_digest=""
             [ "${registry_digest}" = "${expected_digest}" ] && break
             [ "${attempt}" -eq 6 ] && break
             echo "Registry returned ${registry_digest:-nothing} for ${ref}, retrying in $((attempt * 5))s"
