@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Smoke-test RunPod container images.
+"""Smoke-test Runpod container images.
 
 Entry point. See ./README.md for the manifest schema, env vars, and how
 the CUDA / Jupyter checks work. All implementation lives in the
@@ -8,7 +8,7 @@ runpod_smoke/ package next to this file.
 Usage:
     ./test_images.py [path/to/images.yaml] [group_filter]
 
-Requirements: a RunPod API key (RUNPOD_API_KEY or ~/.runpod/config.toml),
+Requirements: a Runpod API key (RUNPOD_API_KEY or ~/.runpod/config.toml),
 python3 >= 3.9
 """
 
@@ -17,8 +17,9 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -29,8 +30,13 @@ from typing import Optional
 # our package imports work regardless of how the script was launched.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
-from runpod_smoke import api, config
+from runpod_smoke import api, cluster_report, config, spend
+from runpod_smoke.cluster import (
+    cluster_catalog, cluster_types_for, parse_cluster_types,
+)
 from runpod_smoke.instances import (
+    _apply_exclude_filter,
+    below_floor_reason,
     cuda_axis_for,
     cuda_versions_offered,
     discover_gpu_catalog,
@@ -46,7 +52,7 @@ from runpod_smoke.manifest import (
     parse_manifest,
 )
 from runpod_smoke.pod import list_registries
-from runpod_smoke.runner import test_image
+from runpod_smoke.runner import pod_run, test_image
 
 
 # Each entry: (image, group, instances-to-try, cuda_pin, cloud). One pod is
@@ -86,6 +92,16 @@ def _check_prereqs(manifest_path: Path) -> Optional[int]:
     if not manifest_path.is_file():
         log(f"Images manifest not found: {manifest_path}")
         return 1
+    if config.RUNPOD_ENV not in config.VALID_ENVS:
+        log(
+            f"RUNPOD_ENV={config.RUNPOD_ENV!r} is not one of "
+            f"{', '.join(config.VALID_ENVS)}"
+        )
+        return 1
+    log(
+        f"target: RUNPOD_ENV={config.RUNPOD_ENV} (API {config.API_ORIGIN}, "
+        f"proxy *.{config.PROXY_DOMAIN})"
+    )
     ok, detail = api.api_available()
     if not ok:
         log(detail)
@@ -148,7 +164,7 @@ def _init_registry_auth() -> Optional[int]:
     if not config.REGISTRY_AUTH_ID:
         have = ", ".join(sorted(r.get("name") or "?" for r in registries))
         print(f"::error::registry auth '{config.REGISTRY_AUTH_NAME}' not found "
-              f"in this RunPod account (has: {have or 'none'})")
+              f"in this Runpod account (has: {have or 'none'})")
         return 1
     log(
         f"using registry auth: {config.REGISTRY_AUTH_ID} "
@@ -162,34 +178,126 @@ def _init_registry_auth() -> Optional[int]:
 # ---------------------------------------------------------------------------
 
 
-def _coerce_ports(raw_ports: object, group: str) -> list[int]:
-    """Coerce optional `test_ports` list entries to valid TCP port numbers."""
+def _coerce_ports(raw_ports: object, group: str) -> list[tuple[int, str]]:
+    """Coerce optional `test_ports` entries to (port, path) pairs.
+
+    An entry is `<port>` (probe `/`) or `<port>/<path>` (probe that path,
+    e.g. `80/health`). The path is everything from the first `/`.
+    """
     if not isinstance(raw_ports, list):
         return []
-    ports: list[int] = []
+    ports: list[tuple[int, str]] = []
     for entry in raw_ports:
+        text = str(entry).strip()
+        port_text, sep, path = text.partition("/")
         try:
-            port = int(str(entry).strip())
+            port = int(port_text.strip())
         except (TypeError, ValueError):
             log(
                 f"warn: group '{group}': test_ports entry {entry!r} "
                 "is not a valid TCP port — skipping"
             )
             continue
-        if 1 <= port <= 65535:
-            ports.append(port)
-        else:
+        if not 1 <= port <= 65535:
             log(
                 f"warn: group '{group}': test_ports entry {entry!r} "
                 "is outside 1–65535 — skipping"
             )
+            continue
+        ports.append((port, f"/{path}" if sep else "/"))
     return ports
+
+
+def _coerce_str_list(raw: object) -> list[str]:
+    """Coerce an optional manifest list to stripped, non-empty strings."""
+    if not isinstance(raw, list):
+        return []
+    return [s for s in (str(entry).strip() for entry in raw) if s]
+
+
+def _apply_hygiene_flags(grp: str, contents: dict) -> None:
+    """Populate the opt-in image hygiene flags for one manifest group.
+
+    Kept separate from the other overrides because these five travel
+    together: they are the checks that look at how the image is assembled
+    rather than at whether it boots."""
+    if _normalize_bool(contents.get("test_pip_check")):
+        config.GROUP_TEST_PIP_CHECK[grp] = True
+        allowed = _coerce_str_list(contents.get("pip_check_allow"))
+        if allowed:
+            config.GROUP_PIP_CHECK_ALLOW[grp] = allowed
+        log(
+            f"group '{grp}': test_pip_check=true "
+            f"({len(allowed)} known conflict(s) allowed)"
+        )
+
+    revoked = _coerce_str_list(contents.get("revoked_ca_names"))
+    if revoked:
+        config.GROUP_REVOKED_CA_NAMES[grp] = revoked
+
+    if _normalize_bool(contents.get("test_ca_certs")):
+        config.GROUP_TEST_CA_CERTS[grp] = True
+        floor = str(contents.get("min_ca_certs_version") or "").strip()
+        if floor:
+            config.GROUP_MIN_CA_CERTS_VER[grp] = floor
+        log(
+            f"group '{grp}': test_ca_certs=true "
+            f"(revoked={revoked or 'default'}, "
+            f"min version={floor or 'not enforced'})"
+        )
+
+    if _normalize_bool(contents.get("test_python_tls")):
+        config.GROUP_TEST_PYTHON_TLS[grp] = True
+        venv = str(contents.get("python_tls_venv") or "").strip()
+        if venv:
+            config.GROUP_PYTHON_TLS_VENV[grp] = venv
+        log(
+            f"group '{grp}': test_python_tls=true "
+            f"(certifi bundle{f', venv {venv}' if venv else ''})"
+        )
+
+    if _normalize_bool(contents.get("test_uv")):
+        config.GROUP_TEST_UV[grp] = True
+        log(f"group '{grp}': test_uv=true (single uv on PATH, resolve works)")
+
+    if _normalize_bool(contents.get("test_virtualenv")):
+        config.GROUP_TEST_VIRTUALENV[grp] = True
+        log(
+            f"group '{grp}': test_virtualenv=true "
+            "(every shipped python3.X interpreter)"
+        )
+
+    if _normalize_bool(contents.get("test_python_path")):
+        config.GROUP_TEST_PYTHON_PATH[grp] = True
+        log(
+            f"group '{grp}': test_python_path=true "
+            "(apt's dist-packages only on the system python3)"
+        )
+
+    if _normalize_bool(contents.get("test_autoresearch")):
+        config.GROUP_TEST_AUTORESEARCH[grp] = True
+        log(f"group '{grp}': test_autoresearch=true (train.py runs end to end)")
+
+    if _normalize_bool(contents.get("test_burn")):
+        config.GROUP_TEST_BURN[grp] = True
+        log(f"group '{grp}': test_burn=true (starter runs on CUDA and Vulkan)")
+
+    if _normalize_bool(contents.get("test_dcgm_exporter")):
+        config.GROUP_TEST_DCGM_EXPORTER[grp] = True
+        log(
+            f"group '{grp}': test_dcgm_exporter=true "
+            "(:9400 serves the dashboard series with a hostname label)"
+        )
+    if _normalize_bool(contents.get("test_ray")):
+        config.GROUP_TEST_RAY[grp] = True
+        log(f"group '{grp}': test_ray=true (one-node Ray head, GPU task, metrics)")
 
 
 def _apply_cuda_axis(group: str, raw: object) -> None:
     """Read the `cuda_versions:` manifest field for one group.
 
-    Accepts the literal `all` (every version the GPU reports capacity for)
+    Accepts the literal `all` (every version the GPU reports capacity for),
+    `allowed` (the same, minus versions below the image's own CUDA floor),
     or a list of exact X.Y versions. Enabling it turns each candidate GPU
     into one job per version and pins the host with
     `gpu.allowedCudaVersions`, which the API matches exactly — so a
@@ -199,7 +307,9 @@ def _apply_cuda_axis(group: str, raw: object) -> None:
     if raw is None or raw == "":
         return
     entries = raw if isinstance(raw, list) else [raw]
-    wants_all = any(str(e).strip().strip('"\'').lower() == "all" for e in entries)
+    keywords = {str(e).strip().strip('"\'').lower() for e in entries}
+    wants_allowed = "allowed" in keywords
+    wants_all = wants_allowed or "all" in keywords
     versions: list[str] = []
     if not wants_all:
         for entry in entries:
@@ -213,7 +323,21 @@ def _apply_cuda_axis(group: str, raw: object) -> None:
                 )
     if not (wants_all or versions):
         return
-    if wants_all:
+    if wants_allowed:
+        config.GROUP_CUDA_ALL[group] = True
+        config.GROUP_CUDA_ALLOWED[group] = True
+        # The axis drops min_cuda_version below; keep it as the floor for
+        # images whose tag carries none (NGC nvidia-pytorch).
+        floor = config.GROUP_MIN_CUDA.get(group)
+        if floor:
+            config.GROUP_CUDA_FLOOR[group] = floor
+        log(
+            f"group '{group}': cuda_versions=allowed (one job per GPU x every "
+            "CUDA version with capacity at or above the image's floor"
+            + (f"; group floor {floor}" if floor else "")
+            + ")"
+        )
+    elif wants_all:
         config.GROUP_CUDA_ALL[group] = True
         log(
             f"group '{group}': cuda_versions=all (one job per GPU x every "
@@ -233,6 +357,60 @@ def _apply_cuda_axis(group: str, raw: object) -> None:
         )
 
 
+def _positive_int(raw: object, field: str, group: str, default: int) -> int:
+    if raw is None or raw == "":
+        return default
+    try:
+        value = int(str(raw).strip())
+    except ValueError:
+        value = 0
+    if value < 1:
+        raise ValueError(
+            f"group '{group}': {field} must be a positive integer, got {raw!r}"
+        )
+    return value
+
+
+def _apply_cluster_flags(grp: str, contents: dict) -> None:
+    """`cluster: true` runs the group as an Instant Cluster (cluster_runner).
+
+    Jupyter is part of the cluster contract, so it is switched on rather
+    than left to `test_jupyter`. Refuses to run outside dev unless
+    ALLOW_PROD_CLUSTERS=1 — see config.ALLOW_PROD_CLUSTERS."""
+    if not _normalize_bool(contents.get("cluster")):
+        return
+    if config.RUNPOD_ENV != "dev" and not config.ALLOW_PROD_CLUSTERS:
+        raise ValueError(
+            f"group '{grp}' is a cluster group but RUNPOD_ENV={config.RUNPOD_ENV}; "
+            "prod clusters are billed per node, so set ALLOW_PROD_CLUSTERS=1 to "
+            "confirm, or use RUNPOD_ENV=dev with a dev API key."
+        )
+    config.GROUP_CLUSTER[grp] = True
+    config.GROUP_TEST_JUPYTER[grp] = True
+    nodes = _positive_int(
+        contents.get("cluster_nodes"), "cluster_nodes", grp,
+        config.DEFAULT_CLUSTER_NODES,
+    )
+    config.GROUP_CLUSTER_NODES[grp] = nodes
+    gpus = _positive_int(
+        contents.get("cluster_gpus_per_node"), "cluster_gpus_per_node", grp, 0,
+    )
+    if gpus:
+        config.GROUP_CLUSTER_GPUS_PER_NODE[grp] = gpus
+    if contents.get("cluster_types") is not None:
+        config.GROUP_CLUSTER_TYPES[grp] = parse_cluster_types(
+            contents["cluster_types"], f"group '{grp}' cluster_types",
+        )
+    types = cluster_types_for(grp)
+    ignored = [k for k in ("check_all_gpu", "cuda_versions") if contents.get(k)]
+    log(
+        f"group '{grp}': cluster=true ({nodes} nodes x "
+        f"{gpus or 'smallest offered'} GPU(s); SSH + Jupyter on every node, "
+        f"Grafana on node-0 :{config.GRAFANA_PORT}; types {' -> '.join(types)})"
+        + (f" — ignoring {', '.join(ignored)}" if ignored else "")
+    )
+
+
 def _apply_manifest_overrides(manifest: dict[str, dict]) -> None:
     """Populate the per-group dicts on `config` that `pod.create_pod` and
     `runner.test_pair` consult at run-time: `GROUP_MIN_CUDA` (fallback
@@ -241,8 +419,9 @@ def _apply_manifest_overrides(manifest: dict[str, dict]) -> None:
     `GROUP_TEST_TORCH_PACKAGES` (opt-in for the torchvision/torchaudio part
     of the CUDA check), and
     `GROUP_TEST_PORTS` (generic public HTTP service probes),
-    `GROUP_CHECK_ALL_GPU` (one independent job per matching GPU), and the
-    ComfyUI reachability / functional-generation opt-ins."""
+    `GROUP_CHECK_ALL_GPU` (one independent job per matching GPU), the
+    ComfyUI reachability / functional-generation opt-ins, and the image
+    hygiene opt-ins (`_apply_hygiene_flags`)."""
     for grp, contents in manifest.items():
         normalized = _normalize_cuda_version(contents.get("min_cuda_version"))
         if normalized:
@@ -278,6 +457,10 @@ def _apply_manifest_overrides(manifest: dict[str, dict]) -> None:
                 "(expose as <port>/http, probe public proxy first)"
             )
     for grp, contents in manifest.items():
+        _apply_cluster_flags(grp, contents)
+    for grp, contents in manifest.items():
+        _apply_hygiene_flags(grp, contents)
+    for grp, contents in manifest.items():
         _apply_cuda_axis(grp, contents.get("cuda_versions"))
     for grp, contents in manifest.items():
         if _normalize_bool(contents.get("check_all_gpu")):
@@ -288,29 +471,66 @@ def _apply_manifest_overrides(manifest: dict[str, dict]) -> None:
             )
         reach = _normalize_bool(contents.get("test_comfyui"))
         functional = _normalize_bool(contents.get("test_comfyui_functional"))
+        manager = _normalize_bool(contents.get("test_comfyui_manager"))
         if functional:
             config.GROUP_TEST_COMFYUI_FUNCTIONAL[grp] = True
             log(
                 f"group '{grp}': test_comfyui_functional=true "
                 "(provision model, run workflow, validate PNG)"
             )
-        if reach or functional:
+        if manager:
+            config.GROUP_TEST_COMFYUI_MANAGER[grp] = True
+            log(
+                f"group '{grp}': test_comfyui_manager=true "
+                "(install a node via ComfyUI-Manager, reboot, verify it imports)"
+            )
+        if reach or functional or manager:
             config.GROUP_TEST_COMFYUI[grp] = True
             log(
                 f"group '{grp}': test_comfyui=true "
                 f"(proxy-first reachability on :{config.COMFYUI_PORT})"
+            )
+        if _normalize_bool(contents.get("test_vllm")):
+            config.GROUP_TEST_VLLM[grp] = True
+            log(
+                f"group '{grp}': test_vllm=true (auth gate and one "
+                f"completion on :{config.VLLM_PORT}, model "
+                f"{config.VLLM_TEST_MODEL})"
             )
 
 
 def _resolve_all_instances(manifest: dict[str, dict]) -> dict[str, list[str]]:
     """Per-group instance lookup — done up-front so we can warn about
     typos / empty lists once, instead of per-job."""
-    return {grp: resolve_instances(grp, contents)
-            for grp, contents in manifest.items()}
+    return {
+        grp: (
+            _resolve_cluster_instances(grp, contents)
+            if config.GROUP_CLUSTER.get(grp)
+            else resolve_instances(grp, contents)
+        )
+        for grp, contents in manifest.items()
+    }
+
+
+def _resolve_cluster_instances(group: str, contents: dict) -> list[str]:
+    """Cluster groups take their explicit `instances:` as given; without
+    them, every GPU type Instant Clusters offer, cheapest node first. The
+    per-pod budget/vRAM filters don't apply — cluster pricing differs."""
+    if contents.get("instances"):
+        return resolve_instances(group, contents)
+    catalog = cluster_catalog() or []
+    names = [gpu.gpu_id for gpu in catalog]
+    names = _apply_exclude_filter(
+        names, list(contents.get("exclude_instances") or []), group_name=group,
+    )
+    log(
+        f"group '{group}': cluster GPU candidates: {', '.join(names) or '(none)'}"
+    )
+    return names
 
 
 def _warn_unknown_instances(resolved: dict[str, list[str]]) -> None:
-    """Surface manifest entries that don't map to any RunPod display name
+    """Surface manifest entries that don't map to any Runpod display name
     (typos / casing) so the user sees them once at startup instead of
     inside the per-job logs."""
     unmapped = sorted({
@@ -318,11 +538,13 @@ def _warn_unknown_instances(resolved: dict[str, list[str]]) -> None:
         for instances in resolved.values()
         for inst in instances
         if not config.is_cpu_instance(inst) and not is_known_gpu(inst)
+        # Cluster candidates from the cluster catalog are gpu ids.
+        and inst not in config.GPU_ID_MAP.values()
     })
     if not unmapped:
         return
     log(
-        f"warn: {len(unmapped)} instance(s) don't match any RunPod "
+        f"warn: {len(unmapped)} instance(s) don't match any Runpod "
         "displayName — check spelling/casing:"
     )
     for inst in unmapped:
@@ -377,6 +599,10 @@ def _build_jobs(
             continue
         if group in config.CPU_GROUP_NAMES and not first_pass:
             continue
+        # Clusters are one tier with no CUDA axis: plan them once.
+        is_cluster = config.GROUP_CLUSTER.get(group, False)
+        if is_cluster and not first_pass:
+            continue
         instances = resolved.get(group, [])
         if not instances:
             if not first_pass:
@@ -397,7 +623,9 @@ def _build_jobs(
             or config.GROUP_CUDA_VERSIONS.get(group)
         )
         for img in contents.get("images", []):
-            if cuda_axis and check_all:
+            if is_cluster:
+                jobs.append((img, group, instances, "", cloud))
+            elif cuda_axis and check_all:
                 jobs.extend(
                     _cuda_matrix_jobs(img, group, instances, results, cloud)
                 )
@@ -426,14 +654,17 @@ def _cuda_matrix_jobs(
     """
     jobs: list[Job] = []
     for inst in instances:
-        versions = cuda_axis_for(group, inst)
+        versions = cuda_axis_for(group, inst, image)
         if not versions:
             # No version reached a pod-create, so requested_cuda stays empty
             # and the pivot shows this GPU as an all-dots row. The note has
             # to carry the scope, since the CUDA column has nothing to show.
+            reason = (
+                below_floor_reason(group, inst, image) or uncovered_reason(inst)
+            )
             results.append((
                 image, "SKIP",
-                f"GPU not covered: {uncovered_reason(inst)}",
+                f"GPU not covered: {reason}",
                 inst, "", "", cloud,
             ))
             continue
@@ -463,7 +694,7 @@ def _cuda_per_version_jobs(
     """
     per_version: dict[str, list[str]] = {}
     for inst in instances:
-        for version in cuda_axis_for(group, inst):
+        for version in cuda_axis_for(group, inst, image):
             per_version.setdefault(version, []).append(inst)
     if not per_version:
         reasons = "; ".join(
@@ -544,9 +775,10 @@ def _cap_jobs(jobs: list[Job]) -> list[Job]:
 # ---------------------------------------------------------------------------
 
 
-def _run_jobs_serial(jobs: list[Job], results: list[Result]) -> None:
+def _run_jobs_serial(jobs: list[Job]) -> list[Result]:
     """Single-threaded run — no worker tags, simpler logs, group-header
     banner each time the group changes."""
+    out: list[Result] = []
     current_group: Optional[str] = None
     for img, group, instances, cuda_pin, cloud in jobs:
         if group != current_group:
@@ -556,7 +788,8 @@ def _run_jobs_serial(jobs: list[Job], results: list[Result]) -> None:
         status, note, instance, host_cuda = test_image(
             img, instances, group, cuda_pin, cloud
         )
-        results.append((img, status, note, instance, host_cuda, cuda_pin, cloud))
+        out.append((img, status, note, instance, host_cuda, cuda_pin, cloud))
+    return out
 
 
 def _job_note(cuda_pin: str, cloud: str) -> str:
@@ -584,28 +817,77 @@ def _run_one_tagged_job(job: Job) -> Result:
     return img, status, note, instance, host_cuda, cuda_pin, cloud
 
 
-def _run_jobs_parallel(jobs: list[Job], results: list[Result]) -> None:
+def _run_jobs_parallel(jobs: list[Job]) -> list[Result]:
     """ThreadPool fan-out capped at MAX_PARALLEL. Each worker holds at
-    most one pod at a time."""
+    most one pod at a time. Results come back in job order."""
     with ThreadPoolExecutor(max_workers=config.MAX_PARALLEL) as pool:
         futures = [pool.submit(_run_one_tagged_job, job) for job in jobs]
-        for fut in as_completed(futures):
-            results.append(fut.result())
+        return [fut.result() for fut in futures]
 
 
-def _run_jobs(jobs: list[Job], results: list[Result]) -> None:
-    if not jobs:
-        log("no jobs to run after filtering")
-        return
+def _run_jobs_once(jobs: list[Job], label: str = "running") -> list[Result]:
+    """Run every job once; one Result per job, in job order."""
     print()
     log(
-        f"==================== running {len(jobs)} job(s) "
+        f"==================== {label} {len(jobs)} job(s) "
         f"with MAX_PARALLEL={config.MAX_PARALLEL} ===================="
     )
     if config.MAX_PARALLEL <= 1:
-        _run_jobs_serial(jobs, results)
-    else:
-        _run_jobs_parallel(jobs, results)
+        return _run_jobs_serial(jobs)
+    return _run_jobs_parallel(jobs)
+
+
+# Outcomes that say nothing about the image — Runpod had no capacity, or the
+# host never answered — so running the job again later can change them. FAIL
+# is a verdict on the image and is never retried.
+_RETRYABLE = ("SKIP", "UNVERIFIED")
+
+
+def _merge_retry(old: Result, new: Result) -> Result:
+    """Keep the strongest honest outcome across attempts.
+
+    A retry that lands on no capacity must not downgrade an earlier
+    UNVERIFIED to SKIP: under ON_SKIP=warn that would turn "we could not
+    tell whether this image works" into a green job."""
+    if new[1] == "SKIP" and old[1] == "UNVERIFIED":
+        return old
+    return new
+
+
+def _run_jobs(jobs: list[Job], results: list[Result]) -> None:
+    """Run all jobs, then re-run the ones that ended SKIP / UNVERIFIED.
+
+    Capacity comes and goes within minutes, so waiting and trying the same
+    candidates again usually lands a pod — this is the manual "re-run failed
+    jobs" click, done in-process and only for the jobs that need it. Retries
+    are off under ON_SKIP=pass: those runs already accept SKIPs, and the
+    catalog sweep that uses it would multiply its pod count for nothing.
+    """
+    if not jobs:
+        log("no jobs to run after filtering")
+        return
+    final = _run_jobs_once(jobs)
+    rounds = config.SKIP_RETRIES if config.ON_SKIP != "pass" else 0
+    for attempt in range(1, rounds + 1):
+        pending = [i for i, r in enumerate(final) if r[1] in _RETRYABLE]
+        if not pending:
+            break
+        delay = config.SKIP_RETRY_DELAY * (
+            1 if config.SKIP_RETRY_BACKOFF == "fixed" else attempt
+        )
+        print()
+        log(
+            f"::notice::{len(pending)} job(s) ended SKIP/UNVERIFIED (no "
+            f"capacity or unresponsive host) — retry {attempt}/{rounds} "
+            f"in {delay}s"
+        )
+        time.sleep(delay)
+        retried = _run_jobs_once(
+            [jobs[i] for i in pending], label=f"retry {attempt}/{rounds}:"
+        )
+        for i, new in zip(pending, retried):
+            final[i] = _merge_retry(final[i], new)
+    results.extend(final)
 
 
 # ---------------------------------------------------------------------------
@@ -766,6 +1048,21 @@ def _emit_step_summary(results: list[Result], counts: dict[str, int]) -> None:
         log(f"warn: could not write step summary: {exc}")
 
 
+def _gpu_id_for(instance: str) -> str:
+    """Catalog id ('NVIDIA GeForce RTX 5080') for a single GPU display
+    name, or '' for CPU labels, multi-candidate rows and unknown names —
+    console template fields are keyed by id, not display name."""
+    if not instance or "," in instance or config.is_cpu_instance(instance):
+        return ""
+    if instance in config.GPU_ID_MAP:
+        return config.GPU_ID_MAP[instance]
+    lowered = instance.lower()
+    for name, gpu_id in config.GPU_ID_MAP.items():
+        if name.lower() == lowered:
+            return gpu_id
+    return ""
+
+
 def _write_results_json(results: list[Result], counts: dict[str, int]) -> None:
     """Write the matrix to $SMOKE_RESULTS_JSON so CI can keep it as an
     artifact and diff runs against each other. No-op when unset."""
@@ -780,6 +1077,7 @@ def _write_results_json(results: list[Result], counts: dict[str, int]) -> None:
                 "image": img,
                 "status": status,
                 "instance": instance,
+                "gpu_id": _gpu_id_for(instance),
                 "cloud": cloud,
                 "cuda": host_cuda,
                 "requested_cuda": req_cuda,
@@ -789,6 +1087,12 @@ def _write_results_json(results: list[Result], counts: dict[str, int]) -> None:
             in results
         ],
     }
+    if spend.enabled():
+        payload["spend"] = {
+            "cap_usd": round(config.SPEND_CAP_USD, 2),
+            "spent_usd": round(spend.spent(), 2),
+            "reserve_minutes": config.SPEND_RESERVE_MINUTES,
+        }
     try:
         parent = os.path.dirname(path)
         if parent:
@@ -798,6 +1102,31 @@ def _write_results_json(results: list[Result], counts: dict[str, int]) -> None:
         log(f"wrote results JSON -> {path}")
     except OSError as exc:
         log(f"warn: could not write results JSON: {exc}")
+
+
+def _print_cluster_reports() -> None:
+    """One check-by-node table per cluster created, under the result lines."""
+    if not cluster_report.REPORTS:
+        return
+    print()
+    print(" CLUSTER CHECKS ".center(84, "-"))
+    for report in cluster_report.REPORTS:
+        print()
+        for line in report.render_text():
+            print(line)
+
+
+def _print_fallback_reports() -> None:
+    """For every cluster image tested on a single pod instead: why, where,
+    and each check's result, with the cluster-only checks shown as not run."""
+    if not cluster_report.FALLBACK_REPORTS:
+        return
+    print()
+    print(" SINGLE-POD FALLBACK ".center(84, "-"))
+    for report in cluster_report.FALLBACK_REPORTS:
+        print()
+        for line in report.render_text():
+            print(line)
 
 
 def _print_summary(results: list[Result]) -> int:
@@ -847,6 +1176,14 @@ def _print_summary(results: list[Result]) -> int:
             )
             if line is not None:
                 print(line)
+    _print_cluster_reports()
+    _print_fallback_reports()
+
+    if spend.enabled():
+        print(
+            f"\nspend: ~${spend.spent():.2f} of ${config.SPEND_CAP_USD:.2f} "
+            "cap (catalog $/hr x pod lifetime)"
+        )
 
     _emit_step_summary(results, counts)
     _write_results_json(results, counts)
@@ -882,8 +1219,9 @@ def _print_summary(results: list[Result]) -> int:
     # decide exit code based on the mode.
     msg = (
         f"{counts['SKIP']} image(s) SKIPped — no real validation "
-        "happened. RunPod had no capacity on every candidate instance "
-        "type, or every candidate landed on a stuck host. "
+        "happened. Runpod had no capacity on every candidate instance "
+        "type, or every candidate landed on a stuck host, even after "
+        f"{config.SKIP_RETRIES} retry round(s) (SKIP_RETRIES). "
         "Set ON_SKIP=pass to silence this, ON_SKIP=warn to keep the "
         "job green with a warning, or ON_SKIP=fail (default) to make "
         "it fatal."
@@ -923,9 +1261,117 @@ def main() -> int:
 
     results: list[Result] = []
     jobs = _plan_all_clouds(manifest, group_filter, results)
+    started = time.monotonic()
     _run_jobs(jobs, results)
+    _run_cluster_pod_fallback(
+        manifest, group_filter, results, waited_s=time.monotonic() - started,
+    )
 
     return _print_summary(results)
+
+
+FALLBACK_NOTE = (
+    "single-pod fallback, no Instant Cluster capacity; multi-node checks "
+    "not run (see SINGLE-POD FALLBACK)"
+)
+
+
+def _cluster_pod_fallback_jobs(
+    manifest: dict[str, dict],
+    group_filter: Optional[str],
+    results: list[Result],
+    waited_s: float = 0.0,
+) -> tuple[list[Job], list[int], list[cluster_report.FallbackReport]]:
+    """Pod jobs for every cluster-group image that ended SKIP, and the
+    indexes of the SKIP rows they replace. Flips those groups to pod groups.
+
+    A cluster group only SKIPs when no candidate had capacity, after every
+    retry. Its manifest carries no per-pod budget (cluster pricing differs),
+    so the candidates come from the CLUSTER_POD_FALLBACK_* filters."""
+    jobs: list[Job] = []
+    replaced: list[int] = []
+    reports: list[cluster_report.FallbackReport] = []
+    cloud = config.CLOUD_TYPES[0]
+    rounds = 1 + (config.SKIP_RETRIES if config.ON_SKIP != "pass" else 0)
+    for group, contents in manifest.items():
+        if group_filter and group != group_filter:
+            continue
+        if not config.GROUP_CLUSTER.get(group, False):
+            continue
+        images = set(contents.get("images", []))
+        skipped = [
+            i for i, r in enumerate(results) if r[0] in images and r[1] == "SKIP"
+        ]
+        if not skipped:
+            continue
+        pod_config = {
+            key: value for key, value in contents.items()
+            if key not in ("instances", "check_all_gpu")
+        }
+        pod_config.update(
+            max_price_per_hour=config.CLUSTER_POD_FALLBACK_MAX_PRICE,
+            min_vram_gb=config.CLUSTER_POD_FALLBACK_MIN_VRAM_GB,
+            manufacturer=contents.get("manufacturer") or "Nvidia",
+        )
+        config.GROUP_CLUSTER[group] = False
+        instances = resolve_instances(group, pod_config)
+        if not instances:
+            config.GROUP_CLUSTER[group] = True
+            log(
+                f"::warning::group '{group}': no Instant Cluster capacity and no "
+                "pod GPU matches the fallback filters "
+                f"(<= ${config.CLUSTER_POD_FALLBACK_MAX_PRICE}/hr, "
+                f">= {config.CLUSTER_POD_FALLBACK_MIN_VRAM_GB} GB)"
+            )
+            continue
+        types = cluster_types_for(group)
+        nodes = config.GROUP_CLUSTER_NODES.get(group, config.DEFAULT_CLUSTER_NODES)
+        log(
+            f"::warning::group '{group}': no {nodes}-node Instant Cluster "
+            f"({', '.join(types)}) in {rounds} round(s) over "
+            f"{waited_s / 60:.0f} min; testing {len(skipped)} image(s) on ONE "
+            f"pod instead, cheapest first ({', '.join(instances[:4])}"
+            f"{', ...' if len(instances) > 4 else ''}). Head node, Grafana, "
+            "Prometheus across nodes and Slurm are NOT verified by this run."
+        )
+        for i in skipped:
+            jobs.append((results[i][0], group, instances, "", cloud))
+            replaced.append(i)
+            reports.append(cluster_report.FallbackReport(
+                results[i][0], tried=results[i][3], cluster_types=types,
+                node_count=nodes, rounds=rounds, waited_s=waited_s,
+            ))
+    return jobs, replaced, reports
+
+
+def _run_cluster_pod_fallback(
+    manifest: dict[str, dict],
+    group_filter: Optional[str],
+    results: list[Result],
+    waited_s: float = 0.0,
+) -> None:
+    """With CLUSTER_POD_FALLBACK=1, re-test cluster images that found no
+    cluster capacity on one pod, replacing their SKIP rows in place."""
+    if not config.CLUSTER_POD_FALLBACK:
+        return
+    if len(config.CLOUD_TYPES) > 1 and config.CLOUD_TYPE != config.CLOUD_TYPES[0]:
+        config.CLOUD_TYPE = config.CLOUD_TYPES[0]
+        _init_gpu_catalog()
+    jobs, replaced, reports = _cluster_pod_fallback_jobs(
+        manifest, group_filter, results, waited_s,
+    )
+    if not jobs:
+        return
+    print()
+    bar = "=" * 20
+    log(f"{bar} single-pod fallback: {len(jobs)} job(s) {bar}")
+    fallback: list[Result] = []
+    _run_jobs(jobs, fallback)
+    for i, new, report, job in zip(replaced, fallback, reports, jobs):
+        note = f"{FALLBACK_NOTE}; {new[2]}" if new[2] else FALLBACK_NOTE
+        results[i] = (new[0], new[1], note, *new[3:])
+        report.finish(new[1], new[2], pod_run(job[0], job[1]))
+        cluster_report.FALLBACK_REPORTS.append(report)
 
 
 def _plan_all_clouds(
@@ -949,12 +1395,94 @@ def _plan_all_clouds(
             print()
             log(f"---------- planning cloud: {cloud} ----------")
         _init_gpu_catalog()
+        spend.record_prices(cloud, config.GPU_CATALOG)
         resolved = _resolve_all_instances(manifest)
         _warn_unknown_instances(resolved)
         _warn_unviable_cuda_axis(manifest, resolved)
         _log_budget_picks(manifest, resolved)
         jobs += _build_jobs(manifest, resolved, group_filter, results, cloud)
+    if config.DEDUPE_CLOUD_TIERS and len(config.CLOUD_TYPES) > 1:
+        jobs = _dedupe_cloud_tiers(jobs, results)
+    if spend.enabled():
+        jobs = _spread_cuda_versions(jobs)
+        _log_spend_plan(jobs)
     return _cap_jobs(jobs)
+
+
+def _dedupe_cloud_tiers(jobs: list[Job], results: list[Result]) -> list[Job]:
+    """Keep one job per (image, candidates, CUDA pin) across cloud tiers.
+
+    Tiers are planned in VALID_CLOUDS order, so the first job seen is the
+    SECURE one. A GPU the first tier couldn't cover left a "GPU not covered"
+    SKIP row behind; once a later tier plans a job for it that row is noise,
+    and it is dropped.
+    """
+    seen: set[tuple] = set()
+    kept: list[Job] = []
+    for job in jobs:
+        img, _group, insts, cuda_pin, _cloud = job
+        key = (img, tuple(insts), cuda_pin)
+        if key in seen:
+            continue
+        seen.add(key)
+        kept.append(job)
+    planned = {(img, insts[0]) for img, _g, insts, _p, _c in kept if len(insts) == 1}
+    before = len(results)
+    results[:] = [
+        r for r in results
+        if not (
+            r[1] == "SKIP"
+            and r[2].startswith("GPU not covered")
+            and (r[0], r[3]) in planned
+        )
+    ]
+    if len(kept) < len(jobs) or len(results) < before:
+        log(
+            f"cloud tiers deduplicated: {len(jobs) - len(kept)} job(s) already "
+            f"planned in an earlier tier, {before - len(results)} "
+            "'not covered' row(s) covered by a later tier"
+        )
+    return kept
+
+
+def _spread_cuda_versions(jobs: list[Job]) -> list[Job]:
+    """Order jobs so a spend cap cuts the least informative ones.
+
+    Each (image, GPU) gets its newest CUDA version first, then every pair
+    gets its second version, and so on. Within one depth, GPUs go in the
+    order they were listed (the sweep config's priority order) and every
+    image gets that GPU before any image gets the next one. Jobs run in this
+    order and a pod that doesn't fit the cap is never created, so the cap
+    trims CUDA depth first, then the lowest-priority GPUs — never whole
+    families that happened to come last in the manifest.
+    """
+    depth: dict[tuple, int] = defaultdict(int)
+    gpu_rank: dict[tuple, int] = {}
+    ranked = []
+    for index, job in enumerate(jobs):
+        gpus = tuple(job[2])
+        gpu_rank.setdefault(gpus, len(gpu_rank))
+        key = (job[0], gpus)
+        ranked.append((depth[key], gpu_rank[gpus], index, job))
+        depth[key] += 1
+    return [r[-1] for r in sorted(ranked, key=lambda r: r[:3])]
+
+
+def _log_spend_plan(jobs: list[Job]) -> None:
+    """Say up front whether the cap is going to bite."""
+    pairs = [(insts[0], cloud) for _i, _g, insts, _p, cloud in jobs if insts]
+    worst = spend.estimate(pairs)
+    cap = config.SPEND_CAP_USD
+    log(
+        f"spend cap ${cap:.2f}: {len(jobs)} pod(s) planned, worst-case hold "
+        f"${worst:.2f} at {config.SPEND_RESERVE_MINUTES:g} min each"
+    )
+    if worst > cap:
+        log(
+            "::notice::the planned pods exceed the spend cap if every one "
+            "lands; jobs that no longer fit are recorded as SKIP (spend cap) "
+            "— untested, not failed"
+        )
 
 
 if __name__ == "__main__":
