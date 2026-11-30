@@ -99,8 +99,8 @@ jobs:
           IMAGE=$(jq -er '.[] | select(contains("runpod/vllm-openai"))' <<< "$REFS")
           echo "Verifying $IMAGE"
 
-          test "$(docker inspect -f '{{json .Config.Entrypoint}}' "$IMAGE")" = '["/usr/bin/tini","-g","--","/start.sh"]'
-          say entrypoint "tini -g -- /start.sh"
+          test "$(docker inspect -f '{{json .Config.Entrypoint}}' "$IMAGE")" = '["/usr/bin/tini","--","/start.sh"]'
+          say entrypoint "tini -- /start.sh"
 
           docker run --rm --entrypoint bash "$IMAGE" -c \
             'ssh-keygen -A -q && /usr/sbin/sshd -t && test "$HF_HOME" = /workspace/.huggingface'
