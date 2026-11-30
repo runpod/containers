@@ -168,7 +168,7 @@ jobs:
 
       - name: Build base images
         id: build
-        uses: docker/bake-action@6614cfa25eff9a0b2b2697efb0b6159e7680d584
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e
         env:
           BUILDX_BAKE_ENTITLEMENTS_FS: 0
           RELEASE_VERSION: ${{ needs.versions.outputs.base }}
@@ -331,7 +331,7 @@ jobs:
 
       - name: Build autoresearch images (${{ matrix.cuda }})
         id: build
-        uses: docker/bake-action@6614cfa25eff9a0b2b2697efb0b6159e7680d584
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e
         env:
           BUILDX_BAKE_ENTITLEMENTS_FS: 0
           RELEASE_VERSION: ${{ needs.versions.outputs.autoresearch }}
@@ -518,7 +518,7 @@ jobs:
 
       - name: Build burn images (${{ matrix.cuda }})
         id: build
-        uses: docker/bake-action@6614cfa25eff9a0b2b2697efb0b6159e7680d584
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e
         env:
           BUILDX_BAKE_ENTITLEMENTS_FS: 0
           RELEASE_VERSION: ${{ needs.versions.outputs.burn }}
@@ -698,7 +698,7 @@ jobs:
 
       - name: Build filebrowser images
         id: build
-        uses: docker/bake-action@6614cfa25eff9a0b2b2697efb0b6159e7680d584
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e
         env:
           BUILDX_BAKE_ENTITLEMENTS_FS: 0
           RELEASE_VERSION: ${{ needs.versions.outputs.filebrowser }}
@@ -874,7 +874,7 @@ jobs:
 
       - name: Build pytorch images (${{ matrix.cuda }})
         id: build
-        uses: docker/bake-action@6614cfa25eff9a0b2b2697efb0b6159e7680d584
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e
         env:
           BUILDX_BAKE_ENTITLEMENTS_FS: 0
           RELEASE_VERSION: ${{ needs.versions.outputs.pytorch }}
@@ -1084,7 +1084,7 @@ jobs:
 
       - name: Build cluster images (${{ matrix.cuda }})
         id: build
-        uses: docker/bake-action@6614cfa25eff9a0b2b2697efb0b6159e7680d584
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e
         env:
           BUILDX_BAKE_ENTITLEMENTS_FS: 0
           # The cluster's OWN tag: its version + suffix (RC/-dev/release).
@@ -1321,7 +1321,7 @@ jobs:
 
       - name: Build ray-cluster images (${{ matrix.cuda }})
         id: build
-        uses: docker/bake-action@6614cfa25eff9a0b2b2697efb0b6159e7680d584
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e
         env:
           BUILDX_BAKE_ENTITLEMENTS_FS: 0
           # The Ray image's OWN tag: its version + suffix (RC/-dev/release).
