@@ -8,8 +8,15 @@ they succeed — the address they reached is a live pod. Silent wrong-pod
 results, not a crash.
 """
 
+import base64
+import os
+import shutil
+import sys
+import tempfile
 import unittest
+from unittest import mock
 
+from runpod_smoke import checks, cluster_checks
 from runpod_smoke.checks import SshEndpoint, _ssh_command_prefix
 
 
@@ -82,3 +89,138 @@ class CommandConstruction(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# A stand-in for RunPod's SSH proxy: an interactive bash on a PTY that, like
+# the proxy, ignores any command on its argv, echoes what is typed and ends
+# the session when the shell exits. `script` differs between BSD and util-linux.
+_SHELL = "bash --norc --noprofile -i"
+_FAKE_PROXY = (
+    ["script", "-q", "/dev/null", *_SHELL.split()] if sys.platform == "darwin"
+    else ["script", "-qfec", _SHELL, "/dev/null"]
+)
+
+
+@unittest.skipUnless(shutil.which("bash") and shutil.which("script"),
+                     "needs bash and script")
+class CommandsOverAnInteractiveProxy(unittest.TestCase):
+    """The proxy hands out a shell and ignores `ssh host <cmd>`: sending the
+    command as an argument made every probe hang until its timeout."""
+
+    EP = SshEndpoint(PROXY_HOST, 22, "tok", pty=True)
+
+    def _run(self, fn, *args):
+        with mock.patch.object(checks, "_ssh_command_prefix",
+                               side_effect=lambda _e: list(_FAKE_PROXY)):
+            return fn(self.EP, *args)
+
+    def test_probe_succeeds(self):
+        self.assertEqual(self._run(checks.ssh_probe, 15), (True, ""))
+
+    def test_exit_status_and_output_survive_the_shell(self):
+        cmd = "echo \"it's\"; cat <<EOF\nx $((2+2))\nEOF\nexit 3"
+        r = self._run(checks.run_ssh, cmd, 15)
+        self.assertEqual(r.returncode, 3)
+        self.assertEqual(r.stdout, "it's\nx 4\n")
+
+    def test_simple_check_failure_is_reported(self):
+        self.assertEqual(
+            self._run(checks.run_simple_check, "echo FAIL: nope; false", 15),
+            (False, "FAIL: nope"),
+        )
+
+    def test_cuda_check_runs_over_the_proxy(self):
+        # A merge once put run_cuda_check back on `ssh host <cmd>`: every
+        # proxy-only pod then "failed" CUDA with a 90s timeout.
+        with mock.patch.object(checks, "cuda_check_command",
+                               return_value="echo gpu ok; exit 0"):
+            self.assertEqual(
+                self._run(checks.run_cuda_check, "runpod/pytorch:x-cu1281"),
+                (True, "gpu ok"),
+            )
+
+    def test_command_longer_than_a_terminal_line_runs(self):
+        """A terminal keeps at most 4095 characters of typed-ahead input
+        (1024 on macOS): the head monitoring check was cut off mid-line and
+        the shell sat at its `>` prompt until the timeout."""
+        cmd = f"X={'a' * 6000}; echo ${{#X}}"
+        r = self._run(checks.run_ssh, cmd, 15)
+        self.assertEqual((r.returncode, r.stdout), (0, "6000\n"))
+
+    def test_undecodable_check_fails_instead_of_passing(self):
+        """Without gunzip the substitution is empty and `bash -c ""` exits
+        0: the check passed without having run anything."""
+        bindir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, bindir)
+        stub = os.path.join(bindir, "gunzip")
+        with open(stub, "w") as fh:
+            fh.write("#!/bin/sh\nexit 127\n")
+        os.chmod(stub, 0o755)
+        cmd = f"X={'a' * 6000}; echo ${{#X}}"
+        with mock.patch.dict(os.environ, {"PATH": f"{bindir}:{os.environ['PATH']}"}):
+            ok, out = self._run(checks.run_simple_check, cmd, 15)
+        self.assertEqual((ok, out), (False, "FAIL: could not decode the check"))
+
+    def test_timeout_keeps_what_the_check_printed(self):
+        ok, out = self._run(
+            checks.run_simple_check, "echo stage-1; exec sleep 30", 3,
+        )
+        self.assertFalse(ok)
+        self.assertEqual(out, "stage-1\ncheck timed out after 3s")
+
+    def test_typed_echo_is_not_mistaken_for_the_result(self):
+        rc, out = checks._pty_result(
+            'echo "__SMOKE_""BEGIN__"; bash -c "$(echo eA== | base64 -d)"; '
+            'echo "__SMOKE_""RC=$?__"; exit\r\n'
+            "prompt$ \r\n"
+        )
+        self.assertIsNone(rc)   # never ran: a dropped session, not a pass
+
+
+@unittest.skipUnless(shutil.which("bash"), "needs bash")
+class DirectEndpointTimeout(unittest.TestCase):
+    def test_timeout_keeps_what_the_check_printed(self):
+        with mock.patch.object(checks, "_ssh_command_prefix",
+                               return_value=["bash", "-c"]):
+            ok, out = checks.run_simple_check(
+                SshEndpoint("1.2.3.4", 40022), "echo stage-1; exec sleep 30", 3,
+            )
+        self.assertFalse(ok)
+        self.assertEqual(out, "stage-1\ncheck timed out after 3s")
+
+    def test_timeout_keeps_stderr_too(self):
+        with mock.patch.object(checks, "_ssh_command_prefix",
+                               return_value=["bash", "-c"]):
+            ok, out = checks.run_simple_check(
+                SshEndpoint("1.2.3.4", 40022),
+                "echo stage-1; echo stuck >&2; exec sleep 30", 3,
+            )
+        self.assertFalse(ok)
+        self.assertEqual(out, "stage-1\nstuck\ncheck timed out after 3s")
+
+
+class TypedLineLength(unittest.TestCase):
+    def test_short_command_is_not_gzipped(self):
+        """Images without gzip keep working for every check that fits."""
+        self.assertNotIn("gunzip", checks._pty_script("echo ok"))
+
+    def test_command_that_cannot_fit_is_refused(self):
+        noise = base64.b64encode(os.urandom(6000)).decode()
+        with self.assertRaises(ValueError):
+            checks._pty_script(f"echo {noise}")
+
+    def test_cluster_commands_fit_on_one_line(self):
+        for cmd in (
+            cluster_checks.head_monitoring_command(16, 240),
+            cluster_checks.worker_monitoring_command(240),
+            cluster_checks.slurm_check_command(16, 240),
+        ):
+            self.assertLessEqual(len(checks._pty_script(cmd)), checks._PTY_MAX_LINE)
+
+
+class NonPtyEndpointsNeverTouchTheTerminal(unittest.TestCase):
+    def test_stdin_is_devnull(self):
+        with mock.patch.object(checks.subprocess, "run") as run:
+            run.return_value = checks.subprocess.CompletedProcess([], 0, "ready\n", "")
+            checks.ssh_probe(SshEndpoint("1.2.3.4", 40022))
+        self.assertIs(run.call_args.kwargs["stdin"], checks.subprocess.DEVNULL)
