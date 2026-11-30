@@ -8,12 +8,14 @@ they succeed — the address they reached is a live pod. Silent wrong-pod
 results, not a crash.
 """
 
+import base64
+import os
 import shutil
 import sys
 import unittest
 from unittest import mock
 
-from runpod_smoke import checks
+from runpod_smoke import checks, cluster_checks
 from runpod_smoke.checks import SshEndpoint, _ssh_command_prefix
 
 
@@ -136,6 +138,14 @@ class CommandsOverAnInteractiveProxy(unittest.TestCase):
                 (True, "gpu ok"),
             )
 
+    def test_command_longer_than_a_terminal_line_runs(self):
+        """A terminal keeps at most 4095 characters of typed-ahead input
+        (1024 on macOS): the head monitoring check was cut off mid-line and
+        the shell sat at its `>` prompt until the timeout."""
+        cmd = f"X={'a' * 6000}; echo ${{#X}}"
+        r = self._run(checks.run_ssh, cmd, 15)
+        self.assertEqual((r.returncode, r.stdout), (0, "6000\n"))
+
     def test_timeout_keeps_what_the_check_printed(self):
         ok, out = self._run(
             checks.run_simple_check, "echo stage-1; exec sleep 30", 3,
@@ -162,6 +172,25 @@ class DirectEndpointTimeout(unittest.TestCase):
             )
         self.assertFalse(ok)
         self.assertEqual(out, "stage-1\ncheck timed out after 3s")
+
+
+class TypedLineLength(unittest.TestCase):
+    def test_short_command_is_not_gzipped(self):
+        """Images without gzip keep working for every check that fits."""
+        self.assertNotIn("gunzip", checks._pty_script("echo ok"))
+
+    def test_command_that_cannot_fit_is_refused(self):
+        noise = base64.b64encode(os.urandom(6000)).decode()
+        with self.assertRaises(ValueError):
+            checks._pty_script(f"echo {noise}")
+
+    def test_cluster_commands_fit_on_one_line(self):
+        for cmd in (
+            cluster_checks.head_monitoring_command(16, 240),
+            cluster_checks.worker_monitoring_command(240),
+            cluster_checks.slurm_check_command(16, 240),
+        ):
+            self.assertLessEqual(len(checks._pty_script(cmd)), checks._PTY_MAX_LINE)
 
 
 class NonPtyEndpointsNeverTouchTheTerminal(unittest.TestCase):

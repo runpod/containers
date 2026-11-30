@@ -15,6 +15,7 @@ group name: new groups added in the future won't silently skip the check.
 from __future__ import annotations
 
 import base64
+import gzip
 import json
 import os
 import re
@@ -135,16 +136,29 @@ def _strip_cr(text: str) -> str:
 # can never be mistaken for the marker itself.
 _PTY_BEGIN = "__SMOKE_BEGIN__"
 _PTY_RC_RE = re.compile(r"^__SMOKE_RC=(\d+)__$", re.MULTILINE)
+_PTY_MAX_LINE = 4000
 
 
 def _pty_script(remote_cmd: str) -> str:
     """The keystrokes that run `remote_cmd` in an interactive shell."""
-    b64 = base64.b64encode(remote_cmd.encode()).decode()
-    return (
-        f'echo "__SMOKE_""BEGIN__"; '
-        f'bash -c "$(echo {b64} | base64 -d)" </dev/null 2>&1; '
-        f'echo "__SMOKE_""RC=$?__"; exit\n'
-    )
+    def line(payload: bytes, decode: str) -> str:
+        b64 = base64.b64encode(payload).decode()
+        return (
+            f'echo "__SMOKE_""BEGIN__"; '
+            f'bash -c "$(echo {b64} | {decode})" </dev/null 2>&1; '
+            f'echo "__SMOKE_""RC=$?__"; exit\n'
+        )
+
+    script = line(remote_cmd.encode(), "base64 -d")
+    if len(script) > _PTY_MAX_LINE:
+        script = line(gzip.compress(remote_cmd.encode(), mtime=0),
+                      "base64 -d | gunzip")
+    if len(script) > _PTY_MAX_LINE:
+        raise ValueError(
+            f"command is {len(script)} characters typed even gzipped; a "
+            f"terminal line holds {_PTY_MAX_LINE}: shorten the check"
+        )
+    return script
 
 
 def _pty_result(stdout: str) -> tuple[Optional[int], str]:
