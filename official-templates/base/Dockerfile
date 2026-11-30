@@ -327,6 +327,9 @@ COPY README.md /usr/share/nginx/html/README.md
 # Start Script
 COPY --from=scripts --chmod=755 start.sh /
 
+# Keeps the parent image's own entrypoint in the chain under tini.
+COPY --from=scripts --chmod=755 nvidia-init.sh /opt/runpod/nvidia-init
+
 # Welcome Message
 COPY --from=logo runpod.txt /etc/runpod.txt
 RUN cat >> /root/.bashrc <<'EOF'
@@ -340,6 +343,7 @@ and https://blog.runpod.io
 BANNER
 EOF
 
-# Run everything under tini as PID 1
-ENTRYPOINT ["/usr/bin/tini", "-g", "--"]
+# tini is PID 1; nvidia-init then runs the CUDA/NGC parent entrypoint when the
+# parent has one, and the CMD below in either case.
+ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/opt/runpod/nvidia-init"]
 CMD ["/start.sh"]
