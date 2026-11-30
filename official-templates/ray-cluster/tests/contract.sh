@@ -171,7 +171,8 @@ check_image() {
     label=$(docker image inspect -f '{{index .Config.Labels "com.runpod.ray-cluster.contract"}}' "$image")
     [[ "$label" == "$CONTRACT" ]] || fail "label com.runpod.ray-cluster.contract != $CONTRACT"
     entrypoint=$(docker image inspect -f '{{json .Config.Entrypoint}}' "$image")
-    [[ "$entrypoint" == '["/opt/runpod/ray/entrypoint"]' ]] || fail "ENTRYPOINT is not /opt/runpod/ray/entrypoint"
+    [[ "$entrypoint" == '["/usr/bin/tini","-g","--","/opt/runpod/ray/entrypoint"]' ]] \
+        || fail "ENTRYPOINT is not tini -g -- /opt/runpod/ray/entrypoint"
     pass "contract label $CONTRACT and ENTRYPOINT"
 
     # The inherited monitoring bringup (pytorch-cluster after 1.4.1) picks the

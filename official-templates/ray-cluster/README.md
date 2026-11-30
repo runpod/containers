@@ -11,7 +11,7 @@ Ray cluster pods run only on this image or one built `FROM` it. Runpod provides 
 | Concern | Owner | Mechanism |
 |---|---|---|
 | Ray, Python, CUDA, torch versions | Image | Pinned at build time; head and workers share one image |
-| Launch (`ray start --head` / `--address`) | Image | `ENTRYPOINT` `/opt/runpod/ray/entrypoint`, then `exec` into the CMD |
+| Launch (`ray start --head` / `--address`) | Image | `ENTRYPOINT` `tini -g -- /opt/runpod/ray/entrypoint`, then `exec` into the CMD |
 | Static defaults (`RAY_GCS_PORT=6379`, `RAY_USAGE_STATS_ENABLED=0`, `NCCL_SOCKET_FAMILY=AF_INET`, `NCCL_DEBUG=WARN`, `NCCL_NET_GDR_LEVEL=PHB`) | Image | Dockerfile `ENV` |
 | Topology the image depends on: `NODE_RANK`, `NUM_NODES`, cluster membership in `/etc/hosts` (`node-0` … `node-N`) | Runpod | Environment variables; `/etc/hosts` is kept current while the pod runs, with members added as they start |
 | Topology passed through, not used by the image (`PRIMARY_ADDR`, `MASTER_ADDR`, `NODE_ADDR`, `NODE_ROLE`, `WORLD_SIZE`, …) and NIC/RDMA (`NCCL_SOCKET_IFNAME`, `GLOO_SOCKET_IFNAME`, `NCCL_IB_*`) | Runpod | Environment variables. The addresses are fixed at create, and unset when the head isn't running then, which is why the image uses `node-0` instead |
@@ -40,7 +40,7 @@ It also logs a warning if the installed Ray differs from the version the image w
 
 - **As is:** SSH or Jupyter into the head, then `ray job submit` or a Python driver. Per-job dependencies come from Ray's `runtime_env` or a venv on a network volume.
 - **Override the CMD in the template** (for example a Ray Serve app on a network volume). The entrypoint still starts Ray first. Don't override the template's entrypoint: that skips Ray entirely.
-- **Build `FROM runpod/ray-cluster:<tag>`** only for heavy or compiled dependencies or a locked-down production image. Keep the `ENTRYPOINT`, the Ray version, and ports 8265 and 20217.
+- **Build `FROM runpod/ray-cluster:<tag>`** only for heavy or compiled dependencies or a locked-down production image. Keep the `ENTRYPOINT` (tini plus the Ray launcher), the Ray version, and ports 8265 and 20217.
 
 ## Inference variant
 

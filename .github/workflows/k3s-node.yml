@@ -119,10 +119,11 @@ jobs:
           NVIDIA_CTK_VERSION=$(bake_default NVIDIA_CTK_VERSION)
           test -n "$K3S_VERSION" && test -n "$RUNC_VERSION" && test -n "$NVIDIA_CTK_VERSION"
 
-          # The entrypoint wraps `k3s agent`; the Runpod pod only sets env.
-          test "$(docker inspect -f '{{json .Config.Entrypoint}}' "$IMAGE")" = '["/usr/local/bin/k3s-node"]'
+          # tini is PID 1 and the entrypoint wraps `k3s agent`; the Runpod pod only
+          # sets env.
+          test "$(docker inspect -f '{{json .Config.Entrypoint}}' "$IMAGE")" = '["/usr/bin/tini","-g","--","/usr/local/bin/k3s-node"]'
           test "$(docker inspect -f '{{json .Config.Cmd}}' "$IMAGE")" = '["agent"]'
-          say entrypoint "k3s-node agent"
+          say entrypoint "tini -g -- k3s-node agent"
 
           echo linux/amd64
           docker run --rm --platform linux/amd64 \
