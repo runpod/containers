@@ -8,7 +8,7 @@ FILEBROWSER_PASSWORD.
 import unittest
 from unittest import mock
 
-from runpod_smoke import comfyui, config
+from runpod_smoke import comfyui, config, runner
 
 SESSION = "filebrowser_quantum_jwt=token"
 
@@ -72,6 +72,23 @@ class FileBrowserCheck(unittest.TestCase):
         self.run_check(fake)
         for call in fake.call_args_list:
             self.assertIn(f"pod1-{config.FILEBROWSER_PORT}.proxy.runpod.net", call.args[0])
+
+
+class FileBrowserPortExposed(unittest.TestCase):
+    """The GPU sweep sets test_comfyui with no test_ports; the proxy answers
+    404 for a port the pod does not expose."""
+
+    def test_test_comfyui_alone_exposes_filebrowser(self):
+        create = mock.Mock(return_value=("p1", "", ""))
+        with mock.patch.dict(config.GROUP_TEST_COMFYUI, {"sweep_comfyui": True}, clear=True), \
+             mock.patch.dict(config.GROUP_TEST_PORTS, {}, clear=True), \
+             mock.patch.object(runner, "create_pod", create):
+            runner._create_pod_with_retries(
+                "runpod/comfyui:test", "RTX 5090", "gpu1", False, "sweep_comfyui",
+            )
+        ports = create.call_args.kwargs["test_ports"]
+        self.assertIn(config.COMFYUI_PORT, ports)
+        self.assertIn(config.FILEBROWSER_PORT, ports)
 
 
 if __name__ == "__main__":
