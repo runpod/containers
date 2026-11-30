@@ -164,7 +164,7 @@ target "common" {
   platforms  = ["linux/amd64"]
   labels = {
     "org.opencontainers.image.title"       = "Runpod ComfyUI"
-    "org.opencontainers.image.description" = "Runpod ComfyUI image built on runpod/base with ComfyUI, ComfyUI-Manager, and a curated node set."
+    "org.opencontainers.image.description" = "Runpod ComfyUI image: ComfyUI, ComfyUI-Manager and a curated node set on an Ubuntu 24.04 CUDA runtime."
   }
 }
 

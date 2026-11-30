@@ -35,7 +35,8 @@ RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
 # and symlink .venv back to /opt (12GB, stays on fast container layer)
 COPY pre_start.sh /pre_start.sh
 
-# PID 1 (ENTRYPOINT tini + CMD /start.sh) is inherited from runpod/base. tini's
-# ENTRYPOINT also supersedes the NVIDIA CUDA base entrypoint, which otherwise
-# blocks boot on hosts with older drivers (e.g. driver 550 supports only CUDA
-# 12.4 while this image ships 12.8), so no ENTRYPOINT override is needed here.
+# tini comes from runpod/base, but start.sh has to stay inside the ENTRYPOINT:
+# a Runpod container start command is its arguments, not a replacement. This
+# also resets the CMD inherited from base, and supersedes the NVIDIA CUDA
+# entrypoint, which blocks boot on hosts with a driver older than the toolkit.
+ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/start.sh"]

@@ -14,12 +14,6 @@ variable "BASE_REPO_SUFFIX" {
   default = ""
 }
 
-# Repo suffix of that runpod/base: "-dev" when CI built it in this run on the
-# dev env (runpod/base-dev), else empty — a published base is public.
-variable "BASE_REPO_SUFFIX" {
-  default = ""
-}
-
 variable "AUTORESEARCH_BUILDS" {
   default = flatten([
     for cuda in CUDA_VERSIONS : [
@@ -77,7 +71,7 @@ target "autoresearch-base" {
   platforms  = ["linux/amd64"]
   labels = {
     "org.opencontainers.image.title"       = "Runpod Autoresearch"
-    "org.opencontainers.image.description" = "Runpod autoresearch image built on runpod/base with CUDA 12.8.1."
+    "org.opencontainers.image.description" = "Runpod image for autoresearch, Karpathy's autonomous ML research loop, built on runpod/base."
   }
 }
 

@@ -94,5 +94,6 @@ EXPOSE 8266 8265 20217 52365 6379
 LABEL com.runpod.template.variant="ray-cluster" \
       com.runpod.ray-cluster.contract="v1"
 
-ENTRYPOINT ["/opt/runpod/ray/entrypoint"]
+# tini as PID 1 (from runpod/base); the Ray launcher still runs the CMD.
+ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/opt/runpod/ray/entrypoint"]
 CMD ["/start.sh"]

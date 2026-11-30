@@ -123,4 +123,6 @@ WORKDIR /
 
 # Override the NVIDIA CUDA entrypoint, which blocks boot on hosts whose driver
 # is older than the image's CUDA (e.g. driver 550 only supports CUDA 12.4).
-ENTRYPOINT ["/start.sh"]
+# tini as PID 1 (from runpod/base), with the script inside the ENTRYPOINT so a
+# container start command stays its arguments.
+ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/start.sh"]

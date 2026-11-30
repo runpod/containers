@@ -53,7 +53,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
     "nvidia-container-toolkit=${NVIDIA_CTK_VERSION}" "nvidia-container-toolkit-base=${NVIDIA_CTK_VERSION}" \
     "libnvidia-container-tools=${NVIDIA_CTK_VERSION}" "libnvidia-container1=${NVIDIA_CTK_VERSION}" \
-    wireguard-tools iproute2 openssl \
+    wireguard-tools iproute2 openssl tini \
  && apt-get purge -y curl gnupg && apt-get autoremove -y \
  && rm -rf /var/lib/apt/lists/*
 
@@ -65,5 +65,7 @@ ENV PATH="/var/lib/rancher/k3s/data/cni:/usr/local/sbin:/usr/local/bin:/usr/sbin
 
 # Sets the kubelet's system-reserved to what the Runpod pod does not rent (see k3s-node.sh).
 COPY --chmod=0755 k3s-node.sh /usr/local/bin/k3s-node
-ENTRYPOINT ["/usr/local/bin/k3s-node"]
+# tini as PID 1: k3s and containerd leave reparented children behind, and tini
+# reaps them and forwards signals to the process group on shutdown.
+ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/usr/local/bin/k3s-node"]
 CMD ["agent"]

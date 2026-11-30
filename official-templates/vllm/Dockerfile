@@ -15,7 +15,7 @@ RUN . /etc/os-release && \
       openssl libssl3t64 apt apt-utils libapt-pkg6.0t64 \
       dirmngr gnupg gnupg-utils gnupg2 gpg gpg-agent gpgconf gpgsm gpgv keyboxd && \
     DEBIAN_FRONTEND=noninteractive apt-get "${apt_fix[@]}" install --yes --no-install-recommends \
-      openssh-server openssh-client && \
+      openssh-server openssh-client tini && \
     rm -rf /tmp/fixes.list /var/lib/apt/lists/* && \
     sed -i 's/^#*PasswordAuthentication .*/PasswordAuthentication no/' /etc/ssh/sshd_config && \
     grep -q '^PasswordAuthentication no$' /etc/ssh/sshd_config && \
@@ -73,4 +73,7 @@ ENV HF_HOME=/workspace/.huggingface
 
 EXPOSE 8000
 
-ENTRYPOINT ["/start.sh"]
+# Run under tini as PID 1: sshd daemonizes, so its session children are
+# reparented onto PID 1, and vLLM does not reap them. start.sh stays in the
+# ENTRYPOINT because CMD carries the model and serving flags.
+ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/start.sh"]

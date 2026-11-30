@@ -24,4 +24,6 @@ COPY pre_start.sh /pre_start.sh
 
 # Override the NVIDIA CUDA entrypoint, which blocks boot on hosts with older
 # drivers, and fall back to the base start script.
-ENTRYPOINT ["/start.sh"]
+# tini as PID 1 (from runpod/base), with the script inside the ENTRYPOINT so a
+# container start command stays its arguments.
+ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/start.sh"]
