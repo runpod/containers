@@ -12,6 +12,7 @@ import base64
 import os
 import shutil
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -145,6 +146,20 @@ class CommandsOverAnInteractiveProxy(unittest.TestCase):
         cmd = f"X={'a' * 6000}; echo ${{#X}}"
         r = self._run(checks.run_ssh, cmd, 15)
         self.assertEqual((r.returncode, r.stdout), (0, "6000\n"))
+
+    def test_undecodable_check_fails_instead_of_passing(self):
+        """Without gunzip the substitution is empty and `bash -c ""` exits
+        0: the check passed without having run anything."""
+        bindir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, bindir)
+        stub = os.path.join(bindir, "gunzip")
+        with open(stub, "w") as fh:
+            fh.write("#!/bin/sh\nexit 127\n")
+        os.chmod(stub, 0o755)
+        cmd = f"X={'a' * 6000}; echo ${{#X}}"
+        with mock.patch.dict(os.environ, {"PATH": f"{bindir}:{os.environ['PATH']}"}):
+            ok, out = self._run(checks.run_simple_check, cmd, 15)
+        self.assertEqual((ok, out), (False, "FAIL: could not decode the check"))
 
     def test_timeout_keeps_what_the_check_printed(self):
         ok, out = self._run(

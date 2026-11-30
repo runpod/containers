@@ -738,7 +738,7 @@ class WaitsAreBoundedByTime(unittest.TestCase):
     check's SSH timeout on a real cluster: the check was killed mid-stage
     and the log only said "timed out", never which stage was stuck."""
 
-    def _run(self, script, **fakes):
+    def _run(self, script, shell="bash", **fakes):
         bindir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, bindir)
         for name, body in fakes.items():
@@ -748,7 +748,7 @@ class WaitsAreBoundedByTime(unittest.TestCase):
             os.chmod(path, 0o755)
         env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}
         return subprocess.run(
-            ["bash", "-c", script], capture_output=True, text=True,
+            [shell, "-c", script], capture_output=True, text=True,
             env=env, timeout=60,
         )
 
@@ -801,6 +801,24 @@ class WaitsAreBoundedByTime(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("FAIL: Grafana /api/health not ok", r.stdout)
         self.assertLess(time.monotonic() - start, 12)
+
+    @unittest.skipUnless(shutil.which("dash"), "needs dash")
+    def test_waits_end_under_a_posix_shell(self):
+        """Direct SSH runs the command under the login shell, not bash. With
+        $SECONDS the deadline never came under dash and the wait spun until
+        the SSH timeout, the same hang as the head check."""
+        start = time.monotonic()
+        for script, fakes in (
+            (cluster_checks.slurm_check_command(2, 2),
+             {"sinfo": self._status("node-0 idle", "node-1 down")}),
+            (cluster_checks._supervisor_wait_snippet(("a",), 2),
+             {"supervisorctl": "echo 'a  STARTING'"}),
+        ):
+            r = self._run(script, shell="dash", **fakes)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("FAIL:", r.stdout)
+            self.assertNotIn("unexpected operator", r.stderr)
+        self.assertLess(time.monotonic() - start, 15)
 
     def test_each_stage_announces_its_wait(self):
         """Printed before waiting, so a killed check still shows the stage."""

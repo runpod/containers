@@ -60,13 +60,15 @@ def _poll(body: str, done: str, timeout: int) -> str:
     seconds (a curl that runs to --max-time, a supervisorctl that starts
     Python), and a count-bounded loop then outlives the caller's SSH timeout,
     which kills the check before it can print which stage was stuck.
+    `date +%s`, not $SECONDS: over direct SSH this runs under the login
+    shell, and under a POSIX sh $SECONDS is empty and the loop never ends.
     """
     return (
-        f"END=$((SECONDS + {timeout})); "
+        f"END=$(($(date +%s) + {timeout})); "
         "while :; do "
         f"  {body}"
         f"  {done} && break; "
-        "  [ $SECONDS -ge $END ] && break; "
+        "  [ \"$(date +%s)\" -ge \"$END\" ] && break; "
         "  sleep 1; "
         "done; "
     )

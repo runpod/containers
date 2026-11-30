@@ -145,7 +145,10 @@ def _pty_script(remote_cmd: str) -> str:
         b64 = base64.b64encode(payload).decode()
         return (
             f'echo "__SMOKE_""BEGIN__"; '
-            f'bash -c "$(echo {b64} | {decode})" </dev/null 2>&1; '
+            # An empty decode (no gunzip) must fail: `bash -c ""` exits 0.
+            f'SMOKE_S=$(echo {b64} | {decode}); '
+            'if [ -n "$SMOKE_S" ]; then bash -c "$SMOKE_S" </dev/null 2>&1; '
+            "else echo 'FAIL: could not decode the check'; false; fi; "
             f'echo "__SMOKE_""RC=$?__"; exit\n'
         )
 
