@@ -69,6 +69,21 @@ export RAY_GCS_PORT=${RAY_GCS_PORT:-6379}
 require_port RAY_GCS_PORT
 gcs_port=$RAY_GCS_PORT
 
+# Each port must be free of the others and of the ports the image already
+# uses. Ray starts before /start.sh, so on a collision Ray takes the port and
+# the other service fails later without an error here; and two Ray ports on
+# one listener would pass wait_listening while one of them never bound.
+declare -A port_owner=(
+    [22]=SSH [8888]=Jupyter [8266]="the dashboard front door"
+    [$DASHBOARD_AGENT_PORT]="the dashboard agent" [8889]="Grafana's token proxy"
+    [3300]=Grafana [9090]=Prometheus [9100]=node_exporter [9400]=dcgm-exporter
+)
+for name in RAY_GCS_PORT RAY_DASHBOARD_PORT RAY_METRICS_PORT; do
+    port=${!name}
+    [[ -z "${port_owner[$port]:-}" ]] || die "$name $port is already used by ${port_owner[$port]}"
+    port_owner[$port]=$name
+done
+
 # The ports go to Ray only from their variables, which Runpod reads.
 read -ra extra_args <<< "${RAY_START_EXTRA_ARGS:-}"
 for arg in "${extra_args[@]}"; do
