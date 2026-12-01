@@ -1,3 +1,7 @@
+variable "APT_REFRESH" {
+  default = ""
+}
+
 variable "ROCM_TORCH_COMBINATIONS" {
   default = [
     { rocm = "6.4.4", ubuntu = "24.04", python = "3.12", torch = "2.6.0" },

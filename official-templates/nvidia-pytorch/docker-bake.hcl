@@ -1,3 +1,7 @@
+variable "APT_REFRESH" {
+  default = ""
+}
+
 variable "TORCH_COMBINATIONS" {
   default = [
     { pytorch = "25.11", ubuntu = "24.04" }

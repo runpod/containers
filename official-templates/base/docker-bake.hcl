@@ -1,3 +1,7 @@
+variable "APT_REFRESH" {
+  default = ""
+}
+
 group "cpu" {
   targets = ["cpu-ubuntu2404", "cpu-ubuntu2604"]
 }
