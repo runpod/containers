@@ -539,7 +539,8 @@ jobs:
             official-templates/burn/docker-bake.hcl
             ${{ steps.prepull.outputs.bake-file }}
           targets: ${{ matrix.cuda }}
-          load: true
+          load: ${{ env.LAYER_COMPRESSION == 'gzip' }}
+          set: ${{ env.LAYER_COMPRESSION != 'gzip' && format('*.output=type=docker,compression={0},force-compression=true,oci-mediatypes=true', env.LAYER_COMPRESSION) || '' }}
           push: false
 
       # The layout is only needed by bake; free the disk before scan/push.

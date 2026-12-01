@@ -49,6 +49,10 @@ RUN echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries
 # version apt upgrades the library to the newest patch instead.
 # Also skipped: cuda-gdb TUIs for Python 3.8-3.10 (not installed) and CUPTI docs.
 # The dpkg filter is removed afterwards so it does not affect later installs.
+# The -cudnn-runtime tag floats: NVIDIA re-pushes it with newer cuDNN/NCCL,
+# which it holds, so a lock pin older than those could not be installed. A -dev
+# package whose runtime package the parent has therefore takes that version,
+# as in the devel image built from the same runtime.
 # The -dev holds mirror the devel image, which holds cuBLAS-dev and NCCL-dev.
 # pkgs and holds are split on purpose: they are lists of package specs.
 FROM parent AS cuda-dev
@@ -70,7 +74,11 @@ RUN --mount=type=bind,source=cuda-dev,target=/tmp/cuda-dev \
       'path-exclude=/usr/local/cuda-*/bin/cuda-gdb-python3.10-tui' \
       'path-exclude=/usr/local/cuda-*/extras/CUPTI/doc/*' \
       > /etc/dpkg/dpkg.cfg.d/zz-runpod-no-cuda-static && \
-    pkgs="$(grep -v '^#' "${lock}")" && \
+    pkgs="$(grep -v '^#' "${lock}" | while IFS='=' read -r name ver; do \
+      rt="$(sed -E -e 's/^libnccl-dev$/libnccl2/' -e 's/-(dev|headers)-/-/' <<< "${name}")"; \
+      rt_ver="$(dpkg-query -W -f='${db:Status-Abbrev} ${Version}' "${rt}" 2>/dev/null | awk '/^[ih]i/ { print $2 }')"; \
+      echo "${name}=${rt_ver:-${ver}}"; \
+    done)" && \
     apt-get update --yes && \
     apt-get install --yes --no-install-recommends ${pkgs} && \
     holds="$(printf '%s\n' ${pkgs} | { grep -oE '^(libcublas-dev-[^=]+|libnccl-dev)=' || true; } | sed 's/=$//')" && \
@@ -78,6 +86,12 @@ RUN --mount=type=bind,source=cuda-dev,target=/tmp/cuda-dev \
     rm /etc/dpkg/dpkg.cfg.d/zz-runpod-no-cuda-static && \
     rm -rf /var/lib/apt/lists/*
 ENV LIBRARY_PATH=/usr/local/cuda/lib64/stubs
+# nvidia/cuda puts /usr/local/cuda/lib64 on LD_LIBRARY_PATH, which beats the
+# RUNPATH of pip CUDA wheels. A torch in a venv then loaded its pip libcublas
+# next to the system libcublasLt, a pair that fails BF16 GEMMs on Ampere
+# (CUBLAS_STATUS_INVALID_VALUE). The system CUDA libraries are still found
+# through /etc/ld.so.conf.d.
+ENV LD_LIBRARY_PATH=/usr/local/nvidia/lib:/usr/local/nvidia/lib64
 
 # ── Final image ───
 FROM ${ROOT_STAGE}
@@ -136,9 +150,10 @@ RUN echo "en_US.UTF-8 UTF-8" > /etc/locale.gen
 # on CUDA 12.9, 13.0 and 13.2), and the image shipped a newer toolkit than its
 # tag names. The holds added here are lifted again, so `apt-get upgrade` in a
 # pod behaves as before, and the build fails if an NVIDIA package still moved.
-# cuda-compat is held on purpose too: the upgraded forward-compat driver libs
-# broke CUDA init on GeForce hosts with a newer driver (seen on 580.178). Grype
-# reports Medium CVEs for the parent's cuda-compat; they are the parent's.
+# cuda-compat stays held: the upgraded forward-compat driver libs broke CUDA
+# init on GeForce hosts with a newer driver (error 804, seen on 580.178), also
+# after an `apt-get upgrade` in a pod. Grype reports Medium CVEs for the
+# parent's cuda-compat; they are the parent's.
 #
 # Static archives of the media and BLAS -dev packages are skipped (~90 MB);
 # `apt-get install --reinstall <package>` restores one.
@@ -183,7 +198,8 @@ RUN printf '%s\n' \
     libsm6 libssl-dev libswscale-dev libtiff-dev libv4l-dev libx264-dev libxrender-dev \
     libxvidcore-dev lsof make mtr nano nfs-common nginx openssh-server rsync slurm-wlm \
     sudo tmux unzip vim wget zip zstd && \
-    if [[ -n "${nvidia_holds}" ]]; then apt-mark unhold ${nvidia_holds} >/dev/null; fi && \
+    nvidia_unholds="$(printf '%s\n' "${nvidia_holds}" | { grep -v '^cuda-compat-' || true; })" && \
+    if [[ -n "${nvidia_unholds}" ]]; then apt-mark unhold ${nvidia_unholds} >/dev/null; fi && \
     if [[ "$(nvidia_pkgs)" != "${nvidia_before}" ]]; then \
       echo "NVIDIA packages changed during the upgrade:" >&2; \
       diff <(printf '%s\n' "${nvidia_before}") <(nvidia_pkgs) >&2; exit 1; \
