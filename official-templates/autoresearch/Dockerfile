@@ -35,6 +35,12 @@ RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
 # and symlink .venv back to /opt (12GB, stays on fast container layer)
 COPY pre_start.sh /pre_start.sh
 
+# nvidia/cuda 12.8/12.9 set LD_LIBRARY_PATH=/usr/local/cuda/lib64, which makes
+# the venv's torch load the system libcublasLt next to its pip libcublas; on
+# Ampere that pair fails BF16 GEMMs (CUBLAS_STATUS_INVALID_VALUE). The system
+# CUDA libraries are still found through /etc/ld.so.conf.d.
+ENV LD_LIBRARY_PATH=/usr/local/nvidia/lib:/usr/local/nvidia/lib64
+
 # Override the NVIDIA CUDA entrypoint which blocks boot on hosts with older
 # drivers (e.g. driver 550 only supports CUDA 12.4, but this image has 12.8).
 ENTRYPOINT ["/start.sh"]
