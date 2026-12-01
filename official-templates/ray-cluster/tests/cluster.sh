@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Cluster test for the ray-cluster image. CPU-only, no Runpod credentials: runs the built image under plain Docker with fixture
-# topology env, the way the host daemon would, and checks the parts runpod/host
-# depends on.
+# Cluster test for the ray-cluster image. CPU-only, no Runpod credentials:
+# runs the built image under plain Docker with fixture topology env and checks
+# what Runpod depends on.
 #
-#   1. the com.runpod.ray-cluster.contract label and ENTRYPOINT are present, and the image's ENV sets
-#      RAY_DASHBOARD_PORT and RAY_METRICS_PORT, which the host reads;
+#   1. the com.runpod.ray-cluster.contract label and ENTRYPOINT are present,
+#      and the image's ENV sets RAY_DASHBOARD_PORT and RAY_METRICS_PORT,
+#      which Runpod reads;
 #   2. an empty or invalid port, or a dashboard or metrics port set through
 #      RAY_START_EXTRA_ARGS, fails the boot with an error naming the variable;
 #   3. a pod with no NODE_RANK boots its CMD without Ray;
@@ -12,14 +13,12 @@
 #      (NODE_RANK, NUM_NODES and the node-N entries in /etc/hosts; none of the
 #      passed-through PRIMARY_ADDR/NODE_ADDR/NODE_ROLE). The worker starts
 #      first, while node-0 is missing from its /etc/hosts (head not running),
-#      must run its CMD meanwhile, and must join once node-0 is added, as the
-#      host's sync does. Then: the head dashboard's /api/gcs_healthz reports
-#      success and its State API node list ($NODES_PATH) has both nodes ALIVE
-#      at their addresses (what pkg/rayready polls and parses), and both serve
-#      Ray metrics. The cluster runs on non-default dashboard and metrics
-#      ports, so every check below also proves an override is honoured. The
-#      dashboard and metrics checks run from the worker, over the docker
-#      bridge, as the host does.
+#      must run its CMD meanwhile, and must join once node-0 is added. Then:
+#      the head dashboard's /api/gcs_healthz reports success and its State
+#      API node list ($NODES_PATH) has both nodes ALIVE at their addresses,
+#      and both serve Ray metrics. The cluster runs on non-default dashboard
+#      and metrics ports, so every check below also proves an override is
+#      honoured. The dashboard and metrics checks run from the worker.
 #   5. Ray token auth: the dashboard reports token mode; its API answers 401
 #      with no token and 403 with a wrong one (the head's JUPYTER_PASSWORD,
 #      which RAY_DASHBOARD_PASSWORD outranks), and 200 with the bearer token;
@@ -37,7 +36,7 @@
 # Usage: cluster.sh <image-ref> [<image-ref>...]
 set -euo pipefail
 
-# The com.runpod.ray-cluster.contract value the host requires.
+# The com.runpod.ray-cluster.contract value Runpod requires.
 readonly LABEL_VERSION=v1
 # The formation's dashboard and metrics ports, set through RAY_DASHBOARD_PORT
 # and RAY_METRICS_PORT to values other than the image's defaults. The metrics
@@ -54,7 +53,7 @@ readonly HEAD_JUPYTER_PASSWORD=cluster-test-jupyter
 readonly SUBNET=172.31.250.0/24
 readonly HEAD_IP=172.31.250.10
 readonly WORKER_IP=172.31.250.11
-# The node query pkg/rayready makes: the State API's ALIVE nodes, read from the
+# The State API's ALIVE nodes, read from the
 # GCS. Not /nodes?view=summary, whose cache can trail the GCS.
 readonly NODES_PATH='/api/v0/nodes?filter_keys=state&filter_predicates=%3D&filter_values=ALIVE&limit=10000'
 
@@ -141,7 +140,7 @@ dash_code() {
     "${in_worker[@]}" curl -s -o /dev/null -w '%{http_code}' "$@" "http://$HEAD_IP:$DASHBOARD_PORT$path"
 }
 
-# The head dashboard's health endpoint, as pkg/rayready polls it. Public under
+# The head dashboard's health endpoint. Public under
 # token auth, like Ray's other health checks.
 head_healthy() {
     "${in_worker[@]}" curl -fsS "http://$HEAD_IP:$DASHBOARD_PORT/api/gcs_healthz" | grep -q success
@@ -161,8 +160,7 @@ serves_ray_metrics() { # <ip>
     body=$("${in_worker[@]}" curl -fsS "http://$1:$METRICS_PORT/metrics") && grep -q '^ray_' <<< "$body"
 }
 
-# Both nodes ALIVE at the addresses they were started with, the match
-# pkg/rayready makes against each member's PeerIp.
+# Both nodes ALIVE at the addresses they were started with.
 both_alive() {
     local alive
     alive=$("${in_worker[@]}" curl -fsS -H "Authorization: Bearer $TOKEN" "http://$HEAD_IP:$DASHBOARD_PORT$NODES_PATH" |
@@ -182,7 +180,7 @@ check_image() {
     [[ "$entrypoint" == '["/opt/runpod/ray/entrypoint"]' ]] || fail "ENTRYPOINT is not /opt/runpod/ray/entrypoint"
     pass "label com.runpod.ray-cluster.contract=$LABEL_VERSION and ENTRYPOINT"
 
-    # The host reads the dashboard and metrics ports from the container env,
+    # Runpod reads the dashboard and metrics ports from the container env,
     # so the image must set both.
     local env default_dashboard_port
     env=$(docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$image")
@@ -206,9 +204,8 @@ check_image() {
     local refusals=(
         "metrics port empty|RAY_METRICS_PORT '' is not a TCP port|RAY_METRICS_PORT="
         "dashboard port empty|RAY_DASHBOARD_PORT '' is not a TCP port|RAY_DASHBOARD_PORT="
-        "metrics port 0, below range|RAY_METRICS_PORT '0' is not a TCP port|RAY_METRICS_PORT=0"
-        "dashboard port 65536, above range|RAY_DASHBOARD_PORT '65536' is not a TCP port|RAY_DASHBOARD_PORT=65536"
-        "metrics port command injection|RAY_METRICS_PORT|RAY_METRICS_PORT=20217; id"
+        "metrics port command injection|RAY_METRICS_PORT '20217; id' is not a TCP port|RAY_METRICS_PORT=20217; id"
+        "dashboard port nginx directive injection|RAY_DASHBOARD_PORT '8265; include /etc/passwd' is not a TCP port|RAY_DASHBOARD_PORT=8265; include /etc/passwd"
         "metrics port in extra args|must not set --metrics-export-port|RAY_START_EXTRA_ARGS=--num-cpus=1 --metrics-export-port=9999"
         "dashboard port in extra args, split form|must not set --dashboard-port|RAY_START_EXTRA_ARGS=--dashboard-port 9000"
         "GCS port 0, below range|is not a TCP port|RAY_GCS_PORT=0"
@@ -295,7 +292,7 @@ check_image() {
     wait_for "head /api/gcs_healthz success" 180 head_healthy
     pass "head /api/gcs_healthz reports success over the bridge"
 
-    # The host's sync adds the now-running head to the worker's membership.
+    # Add the now-running head to the worker's membership.
     "${in_worker[@]}" sh -c "echo '$HEAD_IP node-0' >> /etc/hosts"
 
     wait_for "both nodes ALIVE" 180 both_alive

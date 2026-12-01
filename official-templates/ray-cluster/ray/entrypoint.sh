@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Ray cluster image entrypoint. The host daemon sets the topology env and
-# observes Ray from outside the container; this script turns that env into a
-# running Ray node before handing off to the container's CMD.
+# Ray cluster image entrypoint. Runpod provides the topology env, and this
+# script turns that env into a running Ray node before handing off to the
+# container's CMD.
 #
 # It does exactly this, in order:
 #   1. validate the ports (RAY_DASHBOARD_PORT, RAY_METRICS_PORT, RAY_GCS_PORT),
@@ -17,18 +17,16 @@
 #      once, with the Jupyter env cleared so /start.sh leaves Jupyter to the
 #      head.
 #
-# The topology it reads is only what the host alone knows: NODE_RANK, NUM_NODES
+# The topology it reads is only: NODE_RANK, NUM_NODES
 # and the cluster membership in /etc/hosts (node-0 ... node-N). The other
-# cluster env the host sets (PRIMARY_ADDR, NODE_ADDR, NODE_ROLE, ...) is fixed
+# cluster env (PRIMARY_ADDR, NODE_ADDR, NODE_ROLE, ...) is fixed
 # at create and goes stale, or is left unset, when the head isn't running then.
-# /etc/hosts doesn't: the host rewrites it to the running members on every
-# sync, so node-0 is absent while the head is stopped and returns at the
+# /etc/hosts doesn't: it is kept current with the running members, so node-0 is absent while the head is stopped and returns at the
 # head's current address once it runs again.
 #
-# runpod/host (pkg/rayready, pkg/raymetrics) reads the dashboard and metrics ports from this
-# container's RAY_DASHBOARD_PORT and RAY_METRICS_PORT, which the image sets in
-# its ENV, so they are honoured as set, and Ray must not be started on any
-# other port.
+# Runpod reads the dashboard and metrics ports from this container's
+# RAY_DASHBOARD_PORT and RAY_METRICS_PORT, which the image sets in its ENV, so
+# they are honoured as set, and Ray must not be started on any other port.
 set -uo pipefail
 
 readonly DASHBOARD_AGENT_PORT=52365
@@ -54,10 +52,10 @@ export NODE_RANK=$((10#$NODE_RANK))
 
 # --- 1. Ports --------------------------------------------------------------- #
 # require_port <var>: <var> must hold a TCP port (1-65535); it is re-exported
-# without leading zeros, so the host, this script and the CMD agree on it. The
+# without leading zeros, so Runpod, this script and the CMD agree on it. The
 # values reach a `bash -c` string in wait_for_head and the nginx config, so
 # only a plain port number gets that far. Unset or empty is refused like any
-# other invalid value: the host reads the same variable and would not find Ray.
+# other invalid value: Runpod reads the same variable and would not find Ray.
 require_port() { # <var>
     local name=$1 value=${!1:-}
     if ! [[ "$value" =~ ^[0-9]{1,5}$ ]] || ((10#$value < 1 || 10#$value > 65535)); then
@@ -71,7 +69,7 @@ export RAY_GCS_PORT=${RAY_GCS_PORT:-6379}
 require_port RAY_GCS_PORT
 gcs_port=$RAY_GCS_PORT
 
-# The ports go to Ray only from their variables, which the host reads.
+# The ports go to Ray only from their variables, which Runpod reads.
 read -ra extra_args <<< "${RAY_START_EXTRA_ARGS:-}"
 for arg in "${extra_args[@]}"; do
     case "$arg" in
@@ -83,9 +81,10 @@ for arg in "${extra_args[@]}"; do
     esac
 done
 
-# The front door on 8266 proxies to the dashboard (ray-dashboard.conf).
-# shellcheck disable=SC2016 # $ray_dashboard is nginx's
-printf 'set $ray_dashboard 127.0.0.1:%s;\n' "$RAY_DASHBOARD_PORT" > /etc/nginx/ray-dashboard-address.conf
+# The front door on 8266 proxies to the dashboard (ray-dashboard.conf). The
+# build wrote the image's default; a stale copy would point it at the wrong port.
+echo "set \$ray_dashboard 127.0.0.1:$RAY_DASHBOARD_PORT;" > /etc/nginx/ray-dashboard-address.conf ||
+    die "cannot write /etc/nginx/ray-dashboard-address.conf"
 
 # --- 1b. Token authentication ---------------------------------------------- #
 # Unauthenticated, the dashboard's API is job submission, i.e. remote code
@@ -132,8 +131,8 @@ fi
 
 # --- 2. Role and node address ----------------------------------------------- #
 # hosts_ip <name>: the IPv4 address /etc/hosts maps <name> to, read from the
-# file itself on every call (not the resolver), since the host rewrites it
-# while the pod runs.
+# file itself on every call (not the resolver), since it changes while the
+# pod runs.
 hosts_ip() {
     awk -v name="$1" '
         $1 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {
@@ -145,19 +144,18 @@ hosts_ip() {
 if [[ "$NODE_RANK" == 0 ]]; then role="head"; else role="worker"; fi
 self="node-$NODE_RANK"
 
-# This pod is running, so the host listed it at create. The short wait only
-# covers a write still in flight; a pod missing from its own membership is a
-# host bug, and failing loudly beats binding Ray to a guessed address.
+# The short wait only covers a write still in flight; failing loudly beats
+# binding Ray to a guessed address.
 node_ip=""
 for _ in $(seq 1 30); do
     node_ip=$(hosts_ip "$self")
     [[ -n "$node_ip" ]] && break
     sleep 2
 done
-[[ -n "$node_ip" ]] || die "$self is not in /etc/hosts; the host lists every cluster member there"
+[[ -n "$node_ip" ]] || die "$self is not in /etc/hosts, which should list every cluster member"
 log "role=$role node=$self node_ip=$node_ip num_nodes=${NUM_NODES:-?} metrics_port=$RAY_METRICS_PORT"
 
-# A derived image that upgraded Ray drifts from the host's pinned parsers.
+# A derived image that upgraded Ray drifts from the version the image was tested with.
 if [[ -n "${RAY_CLUSTER_RAY_VERSION:-}" ]]; then
     installed=$(ray --version 2> /dev/null | awk '{print $NF}')
     [[ "$installed" == "$RAY_CLUSTER_RAY_VERSION" ]] ||
@@ -202,9 +200,9 @@ if [[ "$role" == head ]]; then
             # through the proxy's /runpod-login, which sets it and returns to
             # the dashboard. A deep link keeps its path and skips the bounce.
             export LOGIN_RETURN_URL=https://${RUNPOD_POD_ID}-8266.$proxy_base/
-            # shellcheck disable=SC2016 # $uri, $after_login and $arg_token are nginx's
-            printf '%s\n' 'set $after_login $uri;' 'if ($uri = /) {' \
-                "    set \$after_login \"$RAY_GRAFANA_IFRAME_HOST/runpod-login?token=\$arg_token\";" '}' \
+            # $uri, $after_login and $arg_token are nginx's, so stay escaped.
+            printf '%s\n' "set \$after_login \$uri;" "if (\$uri = /) {" \
+                "    set \$after_login \"$RAY_GRAFANA_IFRAME_HOST/runpod-login?token=\$arg_token\";" "}" \
                 > /etc/nginx/ray-dashboard-login.conf
         fi
     fi
@@ -231,14 +229,13 @@ fi
 # wait_for_head returns once the head GCS accepts a connection, with head_ip
 # set. No deadline: a missing head is a reason to wait, not to exit. node-0 is
 # re-resolved on every attempt, because it is absent from /etc/hosts while the
-# head is stopped, and the host adds it back (with its overlay peer) once the
-# head runs again. Until then the host reports this rank as not alive.
+# head is stopped, and is added back once the head runs again.
 wait_for_head() {
     local started=$SECONDS next_log=$((SECONDS + 60))
     log "waiting for the Ray head GCS at node-0:$gcs_port"
     while :; do
         head_ip=$(hosts_ip node-0)
-        # Bounded per attempt: a connect to a silent overlay peer can hang for minutes.
+        # Bounded per attempt: a connect to a silent peer can hang for minutes.
         if [[ -n "$head_ip" ]] && timeout 5 bash -c "echo > /dev/tcp/$head_ip/$gcs_port" 2> /dev/null; then
             return 0
         fi
