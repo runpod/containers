@@ -193,5 +193,38 @@ class VllmPostDwellProbe(unittest.TestCase):
         self.assertIn("3 attempt(s)", detail)
 
 
+class SweepSummary(unittest.TestCase):
+    """The catalog sweep (ON_SKIP=pass) accepts UNVERIFIED, so a pull that is
+    refused for good would otherwise turn it green without a word."""
+
+    def _summary(self, note, on_skip):
+        import test_images as T
+        rows = [(IMAGE, "UNVERIFIED", note, "A40", "", "", "SECURE")]
+        with mock.patch.object(T.config, "ON_SKIP", on_skip), \
+                mock.patch.object(T, "_emit_step_summary"), \
+                mock.patch.object(T, "_write_results_json"), \
+                mock.patch("builtins.print") as out:
+            code = T._print_summary(rows)
+        printed = "\n".join(" ".join(map(str, c.args)) for c in out.call_args_list)
+        return code, printed
+
+    def test_refused_pull_is_named_in_the_sweep(self):
+        code, printed = self._summary(
+            f"could not determine whether the image works — "
+            f"{runner.HOST_START_FAILURE_NOTE}: {PULL_REFUSED}", "pass",
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("::warning::1 image(s) never started on any host", printed)
+        self.assertIn(IMAGE, printed)
+
+    def test_other_unverified_rows_are_not_flagged(self):
+        _, printed = self._summary("an SSH endpoint was assigned but never answered", "pass")
+        self.assertNotIn("never started on any host", printed)
+
+    def test_release_gates_still_fail(self):
+        code, _ = self._summary(f"{runner.HOST_START_FAILURE_NOTE}: x", "warn")
+        self.assertEqual(code, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

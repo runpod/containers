@@ -1,10 +1,12 @@
 name: Bake with retry
 description: >-
-  Run `docker buildx bake` up to `attempts` times. A failed job can only be
+  Run `docker buildx bake`, retrying up to `attempts` times when the build
+  failed on a known transient error (`retry-on`). A failed job can only be
   re-run after the whole workflow run finishes, so a mirror 502 or a broken
   layer pull would otherwise hold the job for the full run. The buildx cache
-  makes each retry resume at the failed layer. Env set on the calling step
-  (RELEASE_VERSION, BUILDX_BAKE_ENTITLEMENTS_FS, ...) reaches every attempt.
+  makes each retry resume at the failed layer. Any other failure is not
+  retried. Env set on the calling step (RELEASE_VERSION,
+  BUILDX_BAKE_ENTITLEMENTS_FS, ...) reaches every attempt.
 
 inputs:
   files:
@@ -30,6 +32,13 @@ inputs:
     description: "Seconds to wait before retry N, multiplied by N"
     required: false
     default: "30"
+  retry-on:
+    description: >-
+      Extended regex matched against the last 80 lines of bake output; only a
+      matching failure is retried.
+    required: false
+    default: >-
+      Failed to fetch .*(5[0-9][0-9] |[Cc]onnection|timed out|unexpected size|Hash Sum mismatch)|Mirror sync in progress|(500 Internal Server Error|502 Bad Gateway|503 Service Unavailable|504 Gateway Time-?out)|returned error: 5[0-9][0-9]|unexpected status( code)?:? 5[0-9][0-9]|unexpected commit digest|unknown blob|lease "[^"]*": not found|IncompleteRead|ReadTimeoutError|Read timed out|i/o timeout|TLS handshake timeout|connection reset by peer|Temporary failure (in name resolution|resolving)|Could not resolve host|Connection timed out|error reading from server: EOF|rpc error: code = Unavailable|connect: connection refused|does not have a Release file
 
 outputs:
   metadata:
@@ -49,6 +58,7 @@ runs:
         PUSH: ${{ inputs.push }}
         ATTEMPTS: ${{ inputs.attempts }}
         RETRY_DELAY: ${{ inputs.retry-delay }}
+        RETRY_ON: ${{ inputs.retry-on }}
       run: |
         set -euo pipefail
         # shellcheck source=../../scripts/retry.sh
@@ -67,7 +77,7 @@ runs:
         docker buildx bake "${args[@]}" "${bake_targets[@]}" --print
         echo "::endgroup::"
 
-        retry "${ATTEMPTS}" "${RETRY_DELAY}" "docker buildx bake" \
+        retry_if "${ATTEMPTS}" "${RETRY_DELAY}" "docker buildx bake" "${RETRY_ON}" \
           docker buildx bake "${args[@]}" "${bake_targets[@]}"
 
         eof="EOF_$(openssl rand -hex 8)"

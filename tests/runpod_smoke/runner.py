@@ -255,6 +255,11 @@ def _over_candidates(count: int) -> str:
     return f" on any of {count} candidate instance types"
 
 
+# Prefix of the UNVERIFIED note for a container the host could not start, so
+# the summary can single these out: a refused pull can also be permanent.
+HOST_START_FAILURE_NOTE = "host could not start the container"
+
+
 def _classify_non_running(
     state: str, detail: str, pod_id: str, image: str,
 ) -> _Outcome:
@@ -299,7 +304,7 @@ def _classify_non_running(
             f"({host_side}) -- UNVERIFIED (trying next instance type)",
             indent=2,
         )
-        return "UNVERIFIED", f"host could not start the container: {host_side}"
+        return "UNVERIFIED", f"{HOST_START_FAILURE_NOTE}: {host_side}"
     blocker = host_incompatibility(diagnostics.sys_errors)
     if blocker:
         log(
