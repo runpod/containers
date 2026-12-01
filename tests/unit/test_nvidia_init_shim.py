@@ -1,7 +1,7 @@
 """container-template/nvidia-init.sh, the shim base runs under tini.
 
 Docker replaces an inherited ENTRYPOINT rather than adding to it, so base's own
-`ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/opt/runpod/nvidia-init"]` would drop
+`ENTRYPOINT ["/usr/bin/tini", "-s", "-g", "--", "/opt/runpod/nvidia-init"]` drops
 the entrypoint the CUDA and NGC parents ship. The shim puts it back when the
 parent has one and gets out of the way when it does not, which is the case for
 the plain Ubuntu and ROCm parents of the same Dockerfile.
@@ -92,7 +92,7 @@ class NvidiaInitShim(unittest.TestCase):
     def test_base_dockerfile_wires_the_shim_into_the_entrypoint(self):
         dockerfile = (REPO_ROOT / "official-templates/base/Dockerfile").read_text()
         self.assertIn(
-            'ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/opt/runpod/nvidia-init"]',
+            'ENTRYPOINT ["/usr/bin/tini", "-s", "-g", "--", "/opt/runpod/nvidia-init"]',
             dockerfile,
             "base must run the shim under tini, or the parent entrypoint is lost",
         )

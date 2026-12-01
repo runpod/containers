@@ -29,8 +29,8 @@ refuse() {
     exit 0
 }
 
-# sshd daemonizes, so vLLM below stays in the foreground and tini (PID 1)
-# forwards SIGTERM to it; tini also reaps the SSH sessions sshd leaves behind.
+# sshd daemonizes, so vLLM below stays in the foreground and tini forwards
+# SIGTERM to it; tini also reaps the SSH sessions sshd leaves behind.
 # The container environment is deliberately not exported to SSH sessions: it
 # holds the key.
 # A failure here only costs SSH, never the model server.

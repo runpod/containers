@@ -65,8 +65,8 @@ ENV PATH="/var/lib/rancher/k3s/data/cni:/usr/local/sbin:/usr/local/bin:/usr/sbin
 
 # Sets the kubelet's system-reserved to what the Runpod pod does not rent (see k3s-node.sh).
 COPY --chmod=0755 k3s-node.sh /usr/local/bin/k3s-node
-# tini as PID 1, so reparented children are reaped. No -g: the script ends in
-# `exec k3s`, so SIGTERM reaches k3s alone, as before, and it stops containerd
-# in its own order rather than containerd being signalled at the same moment.
-ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/k3s-node"]
+# tini reaps reparented children; -s because the runtime does not always start
+# the entrypoint as PID 1. No -g: the script ends in `exec k3s`, so SIGTERM
+# reaches k3s alone and it stops containerd in its own order.
+ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/usr/local/bin/k3s-node"]
 CMD ["agent"]

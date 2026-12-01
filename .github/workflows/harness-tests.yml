@@ -39,6 +39,14 @@ on:
       # test_nvidia_init_shim runs the real shim and checks base wires it in.
       - 'container-template/nvidia-init.sh'
       - 'official-templates/base/Dockerfile'
+      # test_tini_subreaper reads every Pod image's ENTRYPOINT.
+      - 'official-templates/autoresearch/Dockerfile'
+      - 'official-templates/burn/Dockerfile'
+      - 'official-templates/comfyui/Dockerfile'
+      - 'official-templates/filebrowser/Dockerfile'
+      - 'official-templates/k3s-node/Dockerfile'
+      - 'official-templates/vllm/Dockerfile'
+      - 'official-templates/ray-cluster/ray/entrypoint.sh'
   push:
     branches: [main, develop]
     paths:
@@ -69,6 +77,14 @@ on:
       # test_nvidia_init_shim runs the real shim and checks base wires it in.
       - 'container-template/nvidia-init.sh'
       - 'official-templates/base/Dockerfile'
+      # test_tini_subreaper reads every Pod image's ENTRYPOINT.
+      - 'official-templates/autoresearch/Dockerfile'
+      - 'official-templates/burn/Dockerfile'
+      - 'official-templates/comfyui/Dockerfile'
+      - 'official-templates/filebrowser/Dockerfile'
+      - 'official-templates/k3s-node/Dockerfile'
+      - 'official-templates/vllm/Dockerfile'
+      - 'official-templates/ray-cluster/ray/entrypoint.sh'
   workflow_dispatch:
 
 permissions:

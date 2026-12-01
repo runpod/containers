@@ -73,9 +73,9 @@ ENV HF_HOME=/workspace/.huggingface
 
 EXPOSE 8000
 
-# tini as PID 1: sshd daemonizes, so its session children are reparented onto
-# PID 1 and vLLM does not reap them. No -g: start.sh ends in `exec vllm serve`,
-# so SIGTERM reaches vLLM alone, as before, and it shuts its own EngineCore and
-# worker processes down instead of them being signalled alongside it. start.sh
+# sshd daemonizes, so its session children are reparented away and vLLM does
+# not reap them; -s makes tini the subreaper even when a Pod does not start the
+# entrypoint as PID 1. No -g: start.sh ends in `exec vllm serve`, so SIGTERM
+# reaches vLLM alone and it shuts its own EngineCore and workers down. start.sh
 # stays in the ENTRYPOINT because CMD carries the model and serving flags.
-ENTRYPOINT ["/usr/bin/tini", "--", "/start.sh"]
+ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/start.sh"]

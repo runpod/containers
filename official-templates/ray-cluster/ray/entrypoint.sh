@@ -41,11 +41,11 @@ die() {
 
 [[ $# -gt 0 ]] || set -- /start.sh
 
-# tini as PID 1: `exec` keeps this PID, so whatever we exec into becomes PID 1.
-# It lives here rather than in the ENTRYPOINT so the worker below can drop the
-# Jupyter env first; from the ENTRYPOINT, tini would keep the unscrubbed
-# environment readable in /proc/1/environ for the life of the pod.
-tini=(/usr/bin/tini -g --)
+# tini lives here rather than in the ENTRYPOINT so the worker below can drop
+# the Jupyter env first; from the ENTRYPOINT it would keep the unscrubbed
+# environment readable in /proc/1/environ for the life of the pod. -s because a
+# pod does not always start the entrypoint as PID 1.
+tini=(/usr/bin/tini -s -g --)
 
 # Not a cluster pod (no daemon-injected rank): run the CMD without Ray, so the
 # image still boots as a plain pod.

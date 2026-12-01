@@ -343,7 +343,8 @@ and https://blog.runpod.io
 BANNER
 EOF
 
-# tini is PID 1; nvidia-init then runs the CUDA/NGC parent entrypoint when the
-# parent has one, and the CMD below in either case.
-ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/opt/runpod/nvidia-init"]
+# -s: a Runpod Pod does not start the image's entrypoint as PID 1, and without
+# it tini reaps nothing. nvidia-init then runs the CUDA/NGC parent entrypoint
+# when the parent has one, and the CMD below in either case.
+ENTRYPOINT ["/usr/bin/tini", "-s", "-g", "--", "/opt/runpod/nvidia-init"]
 CMD ["/start.sh"]

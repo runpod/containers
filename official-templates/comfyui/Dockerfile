@@ -371,6 +371,7 @@ RUN /usr/bin/python3.12 -I -c "import yarl; from aiohttp import web; web.AppKey"
 RUN update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.12 1 && \
     update-alternatives --set python3 /usr/bin/python3.12
 
-# tini as PID 1, with start.sh inside the ENTRYPOINT: a Runpod container
-# start command has to stay arguments to start.sh, not a replacement for it.
-ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/start.sh"]
+# -s: a Runpod Pod does not start the entrypoint as PID 1, and without it tini
+# reaps nothing. start.sh stays inside the ENTRYPOINT because a container start
+# command has to be its arguments, not a replacement for it.
+ENTRYPOINT ["/usr/bin/tini", "-s", "-g", "--", "/start.sh"]

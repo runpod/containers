@@ -22,8 +22,7 @@ COPY config.yaml /etc/filebrowser/config.yaml
 # Start FileBrowser alongside the base Jupyter/SSH services on boot.
 COPY pre_start.sh /pre_start.sh
 
-# Override the NVIDIA CUDA entrypoint, which blocks boot on hosts with older
-# drivers, and fall back to the base start script.
-# tini as PID 1 (from runpod/base), with the script inside the ENTRYPOINT so a
-# container start command stays its arguments.
-ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/start.sh"]
+# tini comes from runpod/base, with -s because a Runpod Pod does not start the
+# entrypoint as PID 1. start.sh stays inside the ENTRYPOINT so a container start
+# command is its arguments, and this resets the CMD inherited from base.
+ENTRYPOINT ["/usr/bin/tini", "-s", "-g", "--", "/start.sh"]
