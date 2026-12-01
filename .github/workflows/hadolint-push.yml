@@ -58,12 +58,13 @@ jobs:
         uses: ./.github/actions/hadolint
         with:
           dockerfile: ${{ matrix.dockerfile }}
-          failure-threshold: warning
+          failure-threshold: style
           format: sarif
           output-file: hadolint.sarif
           ignore: ${{ matrix.ignore }}
       
       - name: Upload Hadolint SARIF to Code Scanning
+        if: ${{ !cancelled() && hashFiles('hadolint.sarif') != '' }}
         uses: github/codeql-action/upload-sarif@8aad20d150bbac5944a9f9d289da16a4b0d87c1e
         with:
           sarif_file: hadolint.sarif
