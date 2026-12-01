@@ -3,11 +3,10 @@
 # user-space stack and the monitoring stack (DCGM + node_exporter on every node;
 # Prometheus + Grafana on the head), with Ray's metrics wired into it.
 #
-# Contract v1: Runpod provides only the topology env (dashboard 8265 and Ray
-# metrics on 20217 are fixed ports). The image owns launch: the ENTRYPOINT
-# starts Ray, then execs the CMD. Customers extend it with
-# `FROM runpod/ray-cluster:<tag>`, keeping the ENTRYPOINT, the Ray version and
-# the contract ports. See README.md.
+# Runpod provides the topology env. The ENTRYPOINT starts Ray on the
+# dashboard and metrics ports named by RAY_DASHBOARD_PORT and RAY_METRICS_PORT,
+# then execs the CMD. Customers extend it with `FROM runpod/ray-cluster:<tag>`,
+# keeping the ENTRYPOINT and the Ray version. See README.md.
 #
 # BASE_IMAGE is a published runpod/pytorch-cluster tag (see docker-bake.hcl).
 
@@ -33,17 +32,14 @@ RUN python -m pip install --no-cache-dir "ray[default,serve]==${RAY_VERSION}" -r
     rm -rf "$jars" && \
     [[ ! -e "$jars" ]]
 
-# Static defaults. The two ports are fixed by contract v1 and the entrypoint
-# refuses overrides; they are exported so customer code can read them.
-# NCCL_NET_GDR_LEVEL only takes effect when NCCL uses IB.
+# Static defaults. The dashboard and metrics ports are where Runpod polls and
+# scrapes; it reads them from the container env, so an override is honoured.
+# No NCCL_* defaults: Runpod writes the fabric settings to /etc/nccl.conf.
 ENV RAY_CLUSTER_RAY_VERSION=${RAY_VERSION} \
     RAY_GCS_PORT=6379 \
     RAY_DASHBOARD_PORT=8265 \
     RAY_METRICS_PORT=20217 \
-    RAY_USAGE_STATS_ENABLED=0 \
-    NCCL_SOCKET_FAMILY=AF_INET \
-    NCCL_DEBUG=WARN \
-    NCCL_NET_GDR_LEVEL=PHB
+    RAY_USAGE_STATS_ENABLED=0
 
 COPY --chmod=755 ray/entrypoint.sh /opt/runpod/ray/entrypoint
 
@@ -72,25 +68,29 @@ COPY --chmod=755 post_start.sh /post_start.sh
 # directory, so splice one include into its http block.
 COPY config/nginx/ray-dashboard.conf /etc/nginx/ray-dashboard.conf
 COPY config/nginx/ray-dashboard-login.conf /etc/nginx/ray-dashboard-login.conf
-RUN sed -i 's|^http {$|&\n    include /etc/nginx/ray-dashboard.conf;|' /etc/nginx/nginx.conf && \
+RUN echo "set \$ray_dashboard 127.0.0.1:${RAY_DASHBOARD_PORT};" > /etc/nginx/ray-dashboard-address.conf && \
+    sed -i 's|^http {$|&\n    include /etc/nginx/ray-dashboard.conf;|' /etc/nginx/nginx.conf && \
     grep -q 'include /etc/nginx/ray-dashboard.conf;' /etc/nginx/nginx.conf && \
     nginx -t
 
 #   8266  Ray dashboard for the cluster owner's browser: nginx turns the
-#         console's `?token=` into Ray's session cookie, then proxies to 8265.
-#         Map this one in the Runpod template.
-#   8265  Ray dashboard (internal; browsers and API clients use 8266). Token-authenticated by Ray itself (the
-#         entrypoint sets RAY_AUTH_MODE=token).
-#   20217 Ray metrics: the head's Prometheus (internal)
+#         console's `?token=` into Ray's session cookie, then proxies to the
+#         dashboard. Map this one in the Runpod template.
+#   RAY_DASHBOARD_PORT  Ray dashboard (internal; browsers and API clients use
+#         8266). Token-authenticated by Ray itself (the entrypoint sets
+#         RAY_AUTH_MODE=token).
+#   RAY_METRICS_PORT  Ray metrics: the head's Prometheus (internal)
 #   52365 Ray dashboard agent: the head's dashboard reaches each node's agent
 #         for jobs and logs (internal; token-authenticated by Ray, except
 #         its /api/healthz and /api/local_raylet_healthz)
 #   6379  Ray GCS: workers register here (internal; token-gated gRPC)
 # 8889 Grafana (token-authenticated) is inherited from the -cluster base.
-EXPOSE 8266 8265 20217 52365 6379
+EXPOSE 8266 ${RAY_DASHBOARD_PORT} ${RAY_METRICS_PORT} 52365 ${RAY_GCS_PORT}
 
 # No HEALTHCHECK: nothing acts on Docker's health status.
 
+# Runpod runs Ray cluster pods only on an image with a
+# com.runpod.ray-cluster.contract value it supports; derived images inherit it.
 LABEL com.runpod.template.variant="ray-cluster" \
       com.runpod.ray-cluster.contract="v1"
 
