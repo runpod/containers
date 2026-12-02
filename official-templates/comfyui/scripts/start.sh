@@ -133,20 +133,23 @@ export_env_vars() {
 # is anchored at the end: older jupyter_server matches only a prefix, so
 # colab\.research\.google\.com would also admit ….google.com.evil.com.
 # A pattern Python can't compile is ignored with a warning: Jupyter would
-# otherwise die on it at startup.
+# otherwise die on it at startup. It must compile alone, so unbalanced
+# parens can't escape the anchoring group, and joined to the pod's own,
+# because a global flag like (?i) is only valid at the very start.
 jupyter_origin_args() {
     origin_args=()
     local pod_id=${RUNPOD_POD_ID,,} pats=()
     [[ $pod_id =~ ^[a-z0-9]+$ ]] && pats+=("https://${pod_id}-${1}\.(dev-)?proxy\.runpod\.net$")
+    local IFS='|'
     if [[ ${JUPYTER_ALLOW_ORIGIN_PAT:-} ]]; then
-        if python3.12 -c 'import re, sys; re.compile(sys.argv[1])' "$JUPYTER_ALLOW_ORIGIN_PAT" 2>/dev/null; then
-            pats+=("(?:${JUPYTER_ALLOW_ORIGIN_PAT})$")
+        local cand=("${pats[@]}" "(?:${JUPYTER_ALLOW_ORIGIN_PAT})$")
+        if python3.12 -c 'import re, sys; [re.compile(p) for p in sys.argv[1:]]' "$JUPYTER_ALLOW_ORIGIN_PAT" "${cand[*]}" 2>/dev/null; then
+            pats=("${cand[@]}")
         else
             echo "WARNING: JUPYTER_ALLOW_ORIGIN_PAT is not a valid regex; ignoring it (use .* to allow any origin)." >&2
         fi
     fi
     (( ${#pats[@]} )) || return 0
-    local IFS='|'
     origin_args=("--ServerApp.allow_origin_pat=${pats[*]}")
 }
 

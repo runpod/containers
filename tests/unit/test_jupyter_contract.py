@@ -248,6 +248,12 @@ ORIGIN_CASES = [
       "https://colab.research.google.com": False}),
     ("invalid opt-in alone gives no flag",
      {"JUPYTER_ALLOW_ORIGIN_PAT": "*"}, None),
+    # Valid alone, but Python 3.11+ rejects a global flag after the start.
+    ("opt-in with (?i) is ignored, pod's own kept",
+     {"RUNPOD_POD_ID": "abc123",
+      "JUPYTER_ALLOW_ORIGIN_PAT": "(?i)" + COLAB},
+     {POD: True,
+      "https://colab.research.google.com": False}),
     ("unbalanced parens cannot break out of the anchored group",
      {"RUNPOD_POD_ID": "abc123",
       "JUPYTER_ALLOW_ORIGIN_PAT": "https://a\\.com)|(?:https://b\\.com"},
@@ -272,6 +278,8 @@ class JupyterOriginContract(StartJupyterCase):
                         self.assertIsNone(pat)
                         continue
                     self.assertIsNotNone(pat)
+                    # What Jupyter does in init_webapp; must not raise.
+                    re.compile(pat)
                     for origin, accepted in origins.items():
                         self.assertEqual(
                             bool(re.match(pat, origin)), accepted, origin

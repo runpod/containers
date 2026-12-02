@@ -146,8 +146,9 @@ Browser pages may call JupyterLab only from the pod's own `:8888` proxy URL.
 Pages on other origins, including this pod's `:8188` and `:8080`, get `403`.
 To allow more, set `JUPYTER_ALLOW_ORIGIN_PAT` to a regex of their origins,
 e.g. `https://colab\.research\.google\.com`. It must be a valid Python
-regex (use `.*`, not `*`, to allow any origin); an invalid one is ignored
-with a warning in the pod log. Non-browser clients are not affected.
+regex without global flags such as `(?i)` (use `.*`, not `*`, to allow any
+origin); one that isn't is ignored with a warning in the pod log.
+Non-browser clients are not affected.
 
 If something else already holds port 8888, JupyterLab exits (see
 `/jupyter.log`) instead of moving to another port the proxy can't reach.
