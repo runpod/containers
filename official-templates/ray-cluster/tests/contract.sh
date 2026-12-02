@@ -397,31 +397,39 @@ check_image() {
     pass "dashboard front door stays closed on a worker"
 
     # On Runpod, a login at / bounces through Grafana's token proxy (8889) to
-    # sign in the Metrics tab's panels; a deep link keeps its path. Only nginx
+    # sign in the Metrics tab's panels; a deep link keeps its path. The Runpod
+    # proxy names the host the browser opened in X-Forwarded-Host. Only nginx
     # answers these, so the head needs no Grafana.
     local locations
     locations=$(docker run --rm -e NODE_RANK=0 --add-host node-0:127.0.0.1 --shm-size=1g \
         -e RUNPOD_POD_ID=abc123 -e RAY_DASHBOARD_PASSWORD="$TOKEN" "$image" bash -c "nginx && for p in / /jobs; do
-            curl -sS -o /dev/null -w '%{redirect_url}\n' \"http://127.0.0.1:$FRONT_PORT\$p?token=$TOKEN\"; done" |
+            curl -sS -o /dev/null -w '%{redirect_url}\n' -H 'X-Forwarded-Host: abc123-8266.proxy.runpod.net' \
+                \"http://127.0.0.1:$FRONT_PORT\$p?token=$TOKEN\"; done" |
         tail -n 2) || fail "a head with RUNPOD_POD_ID did not boot"
     [[ "$locations" == "https://abc123-8889.proxy.runpod.net/runpod-login?token=$TOKEN"$'\n'*/jobs ]] ||
         fail "RUNPOD_POD_ID front door: want / to bounce through Grafana's /runpod-login and /jobs to stay, got: $locations"
     pass "dashboard front door on Runpod: / bounces through Grafana's login, a deep link keeps its path"
 
     # The bounce carries the token, and a template's env can set the pieces of
-    # its host, so a proxy base or pod id that isn't Runpod's gets no bounce.
-    local env_args
-    for env_args in "-e RUNPOD_POD_ID=abc123 -e RUNPOD_PROXY_BASE=example.invalid" \
-        "-e RUNPOD_POD_ID=example.invalid/x"; do
-        # shellcheck disable=SC2086 # env_args is the two -e flags
+    # its host, so it goes only to this pod's 8889: a proxy base or pod id that
+    # isn't Runpod's, a pod id that isn't this pod's (abc123 opened as
+    # xyz789-8266), or no X-Forwarded-Host gets no bounce.
+    local case env_args forwarded
+    for case in "-e RUNPOD_POD_ID=abc123 -e RUNPOD_PROXY_BASE=example.invalid|abc123-8266.example.invalid" \
+        "-e RUNPOD_POD_ID=example.invalid/x|abc123-8266.proxy.runpod.net" \
+        "-e RUNPOD_POD_ID=abc123|xyz789-8266.proxy.runpod.net" \
+        "-e RUNPOD_POD_ID=abc123|"; do
+        env_args=${case%|*} forwarded=${case#*|}
+        # shellcheck disable=SC2086 # env_args is the -e flags
         locations=$(docker run --rm -e NODE_RANK=0 --add-host node-0:127.0.0.1 --shm-size=1g \
             $env_args -e RAY_DASHBOARD_PASSWORD="$TOKEN" "$image" bash -c "nginx &&
-                curl -sS -o /dev/null -w '%{redirect_url}\n' \"http://127.0.0.1:$FRONT_PORT/?token=$TOKEN\"" |
+                curl -sS -o /dev/null -w '%{redirect_url}\n' -H 'X-Forwarded-Host: $forwarded' \
+                    \"http://127.0.0.1:$FRONT_PORT/?token=$TOKEN\"" |
             tail -n 1) || fail "a head with $env_args did not boot"
         [[ "$locations" == */ && "$locations" != *token* ]] ||
-            fail "$env_args: want / to redirect to itself without the token, got: $locations"
+            fail "$env_args, X-Forwarded-Host '$forwarded': want / to redirect to itself without the token, got: $locations"
     done
-    pass "dashboard front door: a proxy base or pod id that isn't Runpod's gets no token-carrying bounce"
+    pass "dashboard front door: no token-carrying bounce to a host that isn't this pod's Runpod proxy"
 
     if [[ -n "${RAY_CONTRACT_FIXTURE_DIR:-}" ]]; then
         local dir

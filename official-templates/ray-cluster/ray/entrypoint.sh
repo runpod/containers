@@ -194,19 +194,20 @@ if [[ "$role" == head ]]; then
         bounce=0
         if [[ -n "${RUNPOD_POD_ID:-}" && -z "${RAY_GRAFANA_IFRAME_HOST:-}" ]]; then
             proxy_base=${RUNPOD_PROXY_BASE:-proxy.runpod.net}
-            # The bounce below carries the cluster token, and a template's env
-            # can set RUNPOD_PROXY_BASE and RUNPOD_POD_ID, so the host is built
-            # only from a Runpod proxy and a plain pod id. Anything else skips
-            # the bounce: Ray still signs in, Grafana's panels ask for a token.
+            # A template's env can set RUNPOD_PROXY_BASE and RUNPOD_POD_ID, so
+            # take only a Runpod proxy and a plain pod id (they go into an
+            # nginx regex below). Anything else skips the bounce and the
+            # Metrics tab's Grafana panels; Ray still signs in.
+            no_panels="not signing Grafana in from the dashboard link or embedding its panels (set RAY_GRAFANA_IFRAME_HOST to embed them)"
             case $proxy_base in
                 proxy.runpod.net | dev-proxy.runpod.net)
                     if [[ "$RUNPOD_POD_ID" =~ ^[a-z0-9]+$ ]]; then
                         bounce=1
                     else
-                        log "warn: RUNPOD_POD_ID '$RUNPOD_POD_ID' is not a pod id; not signing Grafana in from the dashboard link"
+                        log "warn: RUNPOD_POD_ID '$RUNPOD_POD_ID' is not a pod id; $no_panels"
                     fi
                     ;;
-                *) log "warn: RUNPOD_PROXY_BASE '$proxy_base' is not a Runpod proxy; not signing Grafana in from the dashboard link" ;;
+                *) log "warn: RUNPOD_PROXY_BASE '$proxy_base' is not a Runpod proxy; $no_panels" ;;
             esac
         fi
         if ((bounce)); then
@@ -216,8 +217,14 @@ if [[ "$role" == head ]]; then
             # through the proxy's /runpod-login, which sets it and returns to
             # the dashboard. A deep link keeps its path and skips the bounce.
             export LOGIN_RETURN_URL=https://${RUNPOD_POD_ID}-8266.$proxy_base/
-            # shellcheck disable=SC2016 # $login_path, $after_login and $arg_token are nginx's
-            printf '%s\n' 'set $after_login $login_path;' 'if ($login_path = /) {' \
+            # The bounce carries the token, so it goes only to this pod's 8889
+            # when the request came in on this pod's 8266: the Runpod proxy
+            # names the host the browser opened in X-Forwarded-Host, which
+            # env can't set. A template that sets RUNPOD_POD_ID to another
+            # pod's id gets no bounce, rather than that pod getting the token.
+            # shellcheck disable=SC2016 # $login_path, $after_login, $login_key and $arg_token are nginx's
+            printf '%s\n' 'set $after_login $login_path;' 'set $login_key "$login_path $http_x_forwarded_host";' \
+                "if (\$login_key ~ \"^/ ${RUNPOD_POD_ID}-8266\\.${proxy_base//./\\.}(:[0-9]+)?(,|\$)\") {" \
                 "    set \$after_login \"$RAY_GRAFANA_IFRAME_HOST/runpod-login?token=\$arg_token\";" '}' \
                 > /etc/nginx/ray-dashboard-login.conf
         fi
