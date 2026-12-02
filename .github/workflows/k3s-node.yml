@@ -157,6 +157,8 @@ jobs:
 
             # The swap only makes sense while k3s bundles an older runc than the pin: once it
             # bundles the pin or newer, the swap would hold runc back, so remove it.
+            # sort -V puts a pre-release above its release (1.5.0-rc.1 > 1.5.0): a bundled
+            # pre-release of the pinned version would fail here and need a look, not a removal.
             # Nothing has unpacked the data dir yet, so this reads the runc k3s bundles.
             k3s ctr --version >/dev/null
             bundled=$(/var/lib/rancher/k3s/data/current/bin/runc --version | sed -n "s/^runc version //p")
@@ -175,6 +177,17 @@ jobs:
             v=$(/var/lib/rancher/k3s/data/current/bin/runc --version)
             grep -qx "runc version ${RUNC_VERSION#v}" <<< "$v"
             say runc-swap "k3s data dir runc is ${RUNC_VERSION#v}"
+
+            # An installed runc that does not report the pinned version stops the entrypoint.
+            cp /usr/local/lib/k3s-node/runc.version "$HOME/runc.version"
+            echo 0.0.0 > /usr/local/lib/k3s-node/runc.version
+            if out=$(/usr/local/bin/k3s-node --version 2>&1); then
+              echo "k3s-node started with a runc that is not the pinned version" >&2
+              exit 1
+            fi
+            grep -q "runc is version .${RUNC_VERSION#v}., want 0.0.0; not starting k3s on the bundled runc" <<< "$out"
+            cp "$HOME/runc.version" /usr/local/lib/k3s-node/runc.version
+            say runc-mismatch "runc not the pinned version: the entrypoint exits"
 
             # Without the pinned runc, k3s must not start on the bundled one.
             rm /usr/local/lib/k3s-node/runc
