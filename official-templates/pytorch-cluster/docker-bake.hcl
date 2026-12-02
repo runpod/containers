@@ -45,6 +45,12 @@ variable "CLUSTER_BUILDS" {
     { cuda_code = "1320", torch_code = "2121", ubuntu_name = "ubuntu2404" },
     { cuda_code = "1320", torch_code = "2130", ubuntu_name = "ubuntu2404" },
     { cuda_code = "1320", torch_code = "2150", ubuntu_name = "ubuntu2404" },
+
+    # 13.3 has torch 2.12 and later only (see pytorch/docker-bake.hcl).
+    { cuda_code = "1331", torch_code = "2120", ubuntu_name = "ubuntu2404" },
+    { cuda_code = "1331", torch_code = "2121", ubuntu_name = "ubuntu2404" },
+    { cuda_code = "1331", torch_code = "2130", ubuntu_name = "ubuntu2404" },
+    { cuda_code = "1331", torch_code = "2150", ubuntu_name = "ubuntu2404" },
   ]
 }
 
@@ -86,6 +92,14 @@ group "cu1320" {
     for b in CLUSTER_BUILDS :
     "cluster-${b.ubuntu_name}-cu${b.cuda_code}-torch${b.torch_code}"
     if b.cuda_code == "1320"
+  ]
+}
+
+group "cu1331" {
+  targets = [
+    for b in CLUSTER_BUILDS :
+    "cluster-${b.ubuntu_name}-cu${b.cuda_code}-torch${b.torch_code}"
+    if b.cuda_code == "1331"
   ]
 }
 

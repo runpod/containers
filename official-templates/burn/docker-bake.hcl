@@ -64,6 +64,14 @@ group "cuda1320" {
   ]
 }
 
+group "cuda1331" {
+  targets = [
+    for build in BURN_BUILDS :
+    "burn-${build.ubuntu_name}-cuda${build.cuda_code}"
+    if build.cuda_code == "1331"
+  ]
+}
+
 target "burn-base" {
   context    = "official-templates/burn"
   dockerfile = "Dockerfile"

@@ -64,6 +64,14 @@ group "cuda1320" {
   ]
 }
 
+group "cuda1331" {
+  targets = [
+    for build in AUTORESEARCH_BUILDS :
+    "autoresearch-${build.ubuntu_name}-cuda${build.cuda_code}"
+    if build.cuda_code == "1331"
+  ]
+}
+
 target "autoresearch-base" {
   context    = "official-templates/autoresearch"
   dockerfile = "Dockerfile"

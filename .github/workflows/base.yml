@@ -246,7 +246,9 @@ jobs:
         id: refs
         shell: bash
         run: |
-          REFS=$(cat /tmp/base-refs/refs.json)
+          # No host reports a CUDA 13.3+ driver yet, so the 13.3 base could only
+          # SKIP after ~75 min of capacity retries. Drop once 13.3 hosts exist.
+          REFS=$(jq -c '[.[] | select(contains("-cuda1331-") | not)]' /tmp/base-refs/refs.json)
           {
             echo "refs<<EOF"
             echo "$REFS"
@@ -291,7 +293,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cuda: [cuda1281, cuda1290, cuda1300, cuda1320]
+        cuda: [cuda1281, cuda1290, cuda1300, cuda1320, cuda1331]
     # Which published runpod/base this job builds FROM: the in-run
     # tag when that family was built in this run, else the last released
     # (public) one. Keyed on the build's result, not the plan: a planned
@@ -406,7 +408,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cuda: [cuda1281, cuda1290, cuda1300, cuda1320]
+        cuda: [cuda1281, cuda1290, cuda1300, cuda1320, cuda1331]
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
@@ -435,6 +437,8 @@ jobs:
         with:
           image-refs: ${{ steps.refs.outputs.refs }}
           profile: gpu
+          on-skip: ${{ matrix.cuda == 'cuda1331' && 'warn' || 'fail' }}
+          skip-retries: ${{ matrix.cuda == 'cuda1331' && '0' || '5' }}
           runpod-api-key: ${{ secrets.TESTING_RUNPOD_API_KEY }}
           ssh-private-key: ${{ secrets.TESTING_RUNPOD_SSH_PRIVATE_KEY }}
           registry-auth-name: ${{ needs.versions.outputs.env == 'dev' && vars.TESTING_REGISTRY_AUTH_NAME || '' }}
@@ -478,7 +482,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cuda: [cuda1281, cuda1290, cuda1300, cuda1320]
+        cuda: [cuda1281, cuda1290, cuda1300, cuda1320, cuda1331]
     # Which published runpod/base this job builds FROM: the in-run
     # tag when that family was built in this run, else the last released
     # (public) one. Keyed on the build's result, not the plan: a planned
@@ -593,7 +597,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cuda: [cuda1281, cuda1290, cuda1300, cuda1320]
+        cuda: [cuda1281, cuda1290, cuda1300, cuda1320, cuda1331]
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
@@ -622,6 +626,8 @@ jobs:
         with:
           image-refs: ${{ steps.refs.outputs.refs }}
           profile: gpu
+          on-skip: ${{ matrix.cuda == 'cuda1331' && 'warn' || 'fail' }}
+          skip-retries: ${{ matrix.cuda == 'cuda1331' && '0' || '5' }}
           runpod-api-key: ${{ secrets.TESTING_RUNPOD_API_KEY }}
           ssh-private-key: ${{ secrets.TESTING_RUNPOD_SSH_PRIVATE_KEY }}
           registry-auth-name: ${{ needs.versions.outputs.env == 'dev' && vars.TESTING_REGISTRY_AUTH_NAME || '' }}
@@ -833,7 +839,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cuda: [cu1281, cu1290, cu1300, cu1320]
+        cuda: [cu1281, cu1290, cu1300, cu1320, cu1331]
     # Which published runpod/base this job builds FROM: the in-run
     # tag when that family was built in this run, else the last released
     # (public) one. Keyed on the build's result, not the plan: a planned
@@ -952,7 +958,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cuda: [cu1281, cu1290, cu1300, cu1320]
+        cuda: [cu1281, cu1290, cu1300, cu1320, cu1331]
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
@@ -981,6 +987,8 @@ jobs:
         with:
           image-refs: ${{ steps.refs.outputs.refs }}
           profile: gpu
+          on-skip: ${{ matrix.cuda == 'cu1331' && 'warn' || 'fail' }}
+          skip-retries: ${{ matrix.cuda == 'cu1331' && '0' || '5' }}
           runpod-api-key: ${{ secrets.TESTING_RUNPOD_API_KEY }}
           ssh-private-key: ${{ secrets.TESTING_RUNPOD_SSH_PRIVATE_KEY }}
           registry-auth-name: ${{ needs.versions.outputs.env == 'dev' && vars.TESTING_REGISTRY_AUTH_NAME || '' }}
@@ -1044,7 +1052,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cuda: [cu1281, cu1290, cu1300, cu1320]
+        cuda: [cu1281, cu1290, cu1300, cu1320, cu1331]
     # Which published runpod/pytorch this job builds FROM: the in-run
     # tag when that family was built in this run, else the last released
     # (public) one. Keyed on the build's result, not the plan: a planned
@@ -1159,7 +1167,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cuda: [cu1281, cu1290, cu1300, cu1320]
+        cuda: [cu1281, cu1290, cu1300, cu1320, cu1331]
         mode: [pod]
         include:
           - cuda: cu1281
@@ -1253,8 +1261,9 @@ jobs:
           # Cluster capacity comes and goes; don't block a release on it.
           on-skip: "warn"
           # 5 retries 300 s apart (~25 min of trying for a cluster, nothing
-          # billed), then the single-pod fallback.
-          skip-retries: "5"
+          # billed), then the single-pod fallback. None on cu1331, as
+          # test-autoresearch: no CUDA 13.3+ hosts yet.
+          skip-retries: ${{ matrix.cuda == 'cu1331' && '0' || '5' }}
           skip-retry-delay: "300"
           skip-retry-backoff: "fixed"
           # GB10 nodes are arm64; the image is amd64-only.
@@ -1281,7 +1290,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cuda: [cu1281, cu1290, cu1300, cu1320]
+        cuda: [cu1281, cu1290, cu1300, cu1320, cu1331]
     # Which published runpod/pytorch-cluster this job builds FROM: the in-run
     # tag when that family was built in this run, else the last released
     # (public) one. Keyed on the build's result, not the plan: a planned
@@ -1422,7 +1431,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cuda: [cu1281, cu1290, cu1300, cu1320]
+        cuda: [cu1281, cu1290, cu1300, cu1320, cu1331]
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
@@ -1464,7 +1473,9 @@ jobs:
           test-ca-certs: true
           min-ca-certs-version: "20260816"
           test-python-tls: true
-          on-skip: "fail"
+          # As test-autoresearch: no CUDA 13.3+ hosts yet.
+          on-skip: ${{ matrix.cuda == 'cu1331' && 'warn' || 'fail' }}
+          skip-retries: ${{ matrix.cuda == 'cu1331' && '0' || '5' }}
           # As test-pytorch-cluster: torch 2.12/2.13 in the 12.x columns and
           # 2.8.0 on cu1290 take torchvision from cu129, which upstream builds
           # without Blackwell. The 13.x columns use cu130/cu132 and keep it.
