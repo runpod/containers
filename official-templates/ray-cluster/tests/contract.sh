@@ -6,7 +6,9 @@
 #   1. the contract label and ENTRYPOINT are present;
 #   2. a port override (env or RAY_START_EXTRA_ARGS) fails the boot with an
 #      error naming the variable;
-#   3. a pod with no NODE_RANK boots its CMD without Ray;
+#   3. a pod with no NODE_RANK boots its CMD without Ray; on the inference
+#      variant, a head whose LITELLM_MASTER_KEY is unset or is the Ray token
+#      or JUPYTER_PASSWORD serves nothing (STO-1388);
 #   4. a 2-node cluster forms from only the topology the image depends on
 #      (NODE_RANK, NUM_NODES and the node-N entries in /etc/hosts; none of the
 #      passed-through PRIMARY_ADDR/NODE_ADDR/NODE_ROLE). The worker starts
@@ -91,6 +93,35 @@ expect_boot_log() {
         --entrypoint timeout "$image" 10 /opt/runpod/ray/entrypoint sleep 5 2>&1) || true
     grep -qF "$want" <<< "$out" || fail "$what: boot with [$*] did not log '$want'; got: $out"
     pass "accepted: $what"
+}
+
+# expect_inference_refusal <image> <description> <message> <docker run args...>:
+# an inference head with a model set boots Ray and its CMD, which reports
+# <message> and starts none of the download, vLLM or LiteLLM, leaves no master
+# key for Prometheus, and never logs the key.
+expect_inference_refusal() {
+    local image=$1 what=$2 want=$3 name=$run_id-head arg key='' procs
+    shift 3
+    for arg in "$@"; do
+        [[ "$arg" == LITELLM_MASTER_KEY=* ]] && key=${arg#*=}
+    done
+    docker run -d --name "$name" -e NODE_RANK=0 --add-host node-0:127.0.0.1 --shm-size=1g \
+        -e MODEL_REPO=Qwen/Qwen3-0.6B "$@" "$image" > /dev/null
+    wait_for "$what: '$want' in the head log" 180 head_logged "$want"
+    # The bracket keeps this command's own cmdline from matching.
+    procs=$(docker exec "$name" bash -c \
+        'for f in /proc/[0-9]*/cmdline; do tr "\0" " " < "$f" 2> /dev/null; echo; done | grep -E "[v]llm|[l]itellm|[d]ownload_model"') &&
+        fail "$what: started anyway: $procs"
+    ! docker exec "$name" test -e /etc/litellm/master_key || fail "$what: left /etc/litellm/master_key"
+    if [[ -n "$key" ]] && docker logs "$name" 2>&1 | grep -qF -- "$key"; then
+        fail "$what: the key reached the log"
+    fi
+    docker rm -f "$name" > /dev/null
+    pass "inference refused: $what"
+}
+
+head_logged() { # <text>
+    docker logs "$run_id-head" 2>&1 | grep -qF -- "$1"
 }
 
 # run_rows <check> <image> <row>...: each row is <description>|<want>|<env>...,
@@ -234,6 +265,22 @@ check_image() {
         "nginx && curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$FRONT_PORT/" | tail -n 1)
     [[ "$plain" == 403 ]] || fail "plain pod front door: want 403, got $plain"
     pass "dashboard front door stays closed on a plain pod"
+
+    # 3b. Inference variant only: the API key must not be a secret that opens
+    # the rest of the pod (STO-1388). Booted through the real entrypoint, so the
+    # Ray token it exports and the JUPYTER_PASSWORD it keeps on the head reach
+    # the CMD; the unit tests stub that handoff.
+    local variant
+    variant=$(docker image inspect -f '{{index .Config.Labels "com.runpod.template.variant"}}' "$image")
+    if [[ "$variant" == ray-cluster-inference ]]; then
+        local inference_refusals=(
+            "API key is the Ray token, from JUPYTER_PASSWORD|LITELLM_MASTER_KEY is the same as the Ray token|JUPYTER_PASSWORD=$TOKEN|LITELLM_MASTER_KEY=$TOKEN"
+            "API key is the Ray token, from RAY_DASHBOARD_PASSWORD|LITELLM_MASTER_KEY is the same as the Ray token|RAY_DASHBOARD_PASSWORD=$TOKEN|JUPYTER_PASSWORD=$HEAD_JUPYTER_PASSWORD|LITELLM_MASTER_KEY=$TOKEN"
+            "API key is the head's JUPYTER_PASSWORD|LITELLM_MASTER_KEY is the same as JUPYTER_PASSWORD|RAY_DASHBOARD_PASSWORD=$TOKEN|JUPYTER_PASSWORD=$HEAD_JUPYTER_PASSWORD|LITELLM_MASTER_KEY=$HEAD_JUPYTER_PASSWORD"
+            "no API key, JUPYTER_PASSWORD is no fallback|LITELLM_MASTER_KEY is not set|JUPYTER_PASSWORD=$TOKEN"
+        )
+        run_rows expect_inference_refusal "$image" "${inference_refusals[@]}"
+    fi
 
     # 4. Two-node formation. CMD is overridden so only Ray runs. Each pod gets
     # its node-<rank> hostname, as on Runpod (the inherited monitoring stack

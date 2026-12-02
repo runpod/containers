@@ -164,6 +164,13 @@ class StartScript(unittest.TestCase):
              "LITELLM_MASTER_KEY is the same as RAY_DASHBOARD_PASSWORD"),
             ("key is GRAFANA_PASSWORD", {**serving, "GRAFANA_PASSWORD": KEY},
              "LITELLM_MASTER_KEY is the same as GRAFANA_PASSWORD"),
+            ("key of 15 characters, one short", {**serving, "LITELLM_MASTER_KEY": "k" * 15},
+             "LITELLM_MASTER_KEY is shorter than 16 characters"),
+            ("key of 1 character", {**serving, "LITELLM_MASTER_KEY": "%"},
+             "LITELLM_MASTER_KEY is shorter than 16 characters"),
+            ("pasted whitespace doesn't count toward the length",
+             {**serving, "LITELLM_MASTER_KEY": f"  {'k' * 15}\t\n"},
+             "LITELLM_MASTER_KEY is shorter than 16 characters"),
             ("--api-key", {**serving, "VLLM_EXTRA_ARGS": f"--api-key {KEY}"}, "sets --api-key"),
             ("--api-key=", {**serving, "VLLM_EXTRA_ARGS": f"--api-key={KEY}"}, "sets --api-key"),
             ("--api_key, vLLM's underscore spelling", {**serving, "VLLM_EXTRA_ARGS": f"--api_key={KEY}"},
@@ -207,6 +214,10 @@ class StartScript(unittest.TestCase):
                 self.assertIsNone(self.recorded("vllm.args"), "vLLM was started")
                 self.assertIsNone(self.recorded("litellm.args"), "LiteLLM was started")
                 self.assertNotIn(KEY, out, "the key reached the log")
+                key = env.get("LITELLM_MASTER_KEY", "").strip()
+                if key:
+                    self.assertNotIn(key, out, "the key reached the log")
+                self.assertNotIn("none", out, "a refusal must not suggest serving without a key")
 
     def test_cluster_refusals_after_the_download_start_nothing(self) -> None:
         """Known only once the nodes have joined, after the download: still
@@ -309,8 +320,13 @@ class StartScript(unittest.TestCase):
             ("none is allowed whatever the other secrets are",
              {**base, "LITELLM_MASTER_KEY": "none", "JUPYTER_PASSWORD": "none"}, None,
              "warn: LITELLM_MASTER_KEY=none"),
-            ("key with shell and JSON metacharacters", {**base, "LITELLM_MASTER_KEY": "a'b\"c$(id)`x`\\"},
-             "a'b\"c$(id)`x`\\", "(key from LITELLM_MASTER_KEY)"),
+            ("key of 16 characters, the minimum", {**base, "LITELLM_MASTER_KEY": "k" * 16}, "k" * 16,
+             "(key from LITELLM_MASTER_KEY)"),
+            ("16 characters after trimming", {**base, "LITELLM_MASTER_KEY": f" {'k' * 16}\n"}, "k" * 16,
+             "(key from LITELLM_MASTER_KEY)"),
+            ("key with shell and JSON metacharacters",
+             {**base, "LITELLM_MASTER_KEY": "a'b\"c$(id)`x`\\0123456789"},
+             "a'b\"c$(id)`x`\\0123456789", "(key from LITELLM_MASTER_KEY)"),
         ]
         for what, env, want, log in rows:
             with self.subTest(what):

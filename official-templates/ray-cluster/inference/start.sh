@@ -23,6 +23,7 @@ readonly LITELLM=/opt/litellm/bin/litellm
 readonly LITELLM_DIR=/etc/litellm
 readonly VLLM_PORT=8000
 readonly API_PORT=4000
+readonly MIN_KEY_LENGTH=16
 
 log() { echo "[ray-inference] $*"; }
 services() { exec /start.sh; }
@@ -54,8 +55,10 @@ fi
 # opens the rest of the pod. It used to fall back to JUPYTER_PASSWORD, which is
 # also the Ray token by default, so the API key ran jobs as root on every node
 # and opened Jupyter and Grafana (STO-1388). Without it nothing is started; a
-# key equal to the Ray token or to a password on this pod is refused too.
-# Pasted whitespace around it is trimmed. LiteLLM checks it on every route but
+# key equal to the Ray token or to a password on this pod is refused too, and
+# so is one shorter than MIN_KEY_LENGTH. Pasted whitespace around it is
+# trimmed. The not-set error doesn't mention none on purpose: it would be the
+# quickest way to a working pod, and it serves the API to anyone. LiteLLM checks it on every route but
 # its health checks, /metrics included; vLLM behind it takes no key, being
 # reachable only from this pod. Once every setting is accepted, the key also
 # goes, root-only, to $LITELLM_DIR/master_key, which the head's Prometheus
@@ -64,7 +67,7 @@ key=${LITELLM_MASTER_KEY:-}
 key="${key#"${key%%[![:space:]]*}"}"
 key="${key%"${key##*[![:space:]]}"}"
 if [[ -z "$key" ]]; then
-    log "error: LITELLM_MASTER_KEY is not set, so vLLM was not started. Set it to a new random key for API clients (not JUPYTER_PASSWORD or the Ray token), or to none to serve without authentication, and restart the pod."
+    log "error: LITELLM_MASTER_KEY is not set, so vLLM was not started. Set it to a new random key for API clients (not JUPYTER_PASSWORD or the Ray token), such as the output of openssl rand -hex 32, and restart the pod."
     services
 fi
 if [[ "${key,,}" != none ]]; then
@@ -81,6 +84,10 @@ if [[ "${key,,}" != none ]]; then
         fi
     done
     unset ray_token secret
+    if ((${#key} < MIN_KEY_LENGTH)); then
+        log "error: LITELLM_MASTER_KEY is shorter than $MIN_KEY_LENGTH characters, so vLLM was not started. Set it to a longer random key, such as the output of openssl rand -hex 32, and restart the pod."
+        services
+    fi
 fi
 mkdir -p "$LITELLM_DIR" && chmod 700 "$LITELLM_DIR"
 litellm_env=(DISABLE_ADMIN_UI=True LITELLM_LOCAL_MODEL_COST_MAP=True)
