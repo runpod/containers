@@ -76,6 +76,20 @@ export_env_vars() {
     fi
 }
 
+# Sets origin_args to the Origin Jupyter accepts besides its own Host.
+#
+# Jupyter refuses a cross-origin request or websocket unless Origin matches
+# Host or the allow list. Behind Runpod's proxy, Host is the node's internal
+# address, so the pod's public :8888 URL has to be allowed by name. Nothing
+# broader: other proxy origins must not reach this Jupyter (STO-1385).
+# Without a pod ID (plain docker run) only the same-origin check applies.
+jupyter_origin_args() {
+    origin_args=()
+    local pod_id=${RUNPOD_POD_ID,,}
+    [[ $pod_id =~ ^[a-z0-9]+$ ]] || return 0
+    origin_args=("--ServerApp.allow_origin_pat=https://${pod_id}-8888\.(dev-)?proxy\.runpod\.net$")
+}
+
 # Start jupyter lab
 #
 # JUPYTER_DISABLE_AUTH=true runs with no token, a set JUPYTER_PASSWORD becomes
@@ -101,7 +115,9 @@ start_jupyter() {
     # under it, so both are stated explicitly rather than left to wherever
     # start.sh was invoked from.
     mkdir -p /workspace || echo "could not create /workspace; JupyterLab will open at /" >&2
-    nohup python -m jupyter lab --allow-root --no-browser --port=8888 --ip=* --FileContentsManager.delete_to_trash=False --ServerApp.terminado_settings='{"shell_command":["/bin/bash"]}' --IdentityProvider.token="$JUPYTER_TOKEN" --ServerApp.allow_origin=* --ServerApp.root_dir=/ --ServerApp.preferred_dir=/workspace &> /jupyter.log &
+    local origin_args=()
+    jupyter_origin_args
+    nohup python -m jupyter lab --allow-root --no-browser --port=8888 --ip=* --FileContentsManager.delete_to_trash=False --ServerApp.terminado_settings='{"shell_command":["/bin/bash"]}' --IdentityProvider.token="$JUPYTER_TOKEN" "${origin_args[@]}" --ServerApp.root_dir=/ --ServerApp.preferred_dir=/workspace &> /jupyter.log &
     JUPYTER_PID=$!
     sleep 2
     if kill -0 "$JUPYTER_PID" 2>/dev/null; then
