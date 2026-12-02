@@ -44,6 +44,7 @@ RUN apt-get update \
  && curl -fsSLo /usr/local/lib/k3s-node/runc "https://github.com/opencontainers/runc/releases/download/${RUNC_VERSION}/runc.${TARGETARCH}" \
  && echo "${runc_sha}  /usr/local/lib/k3s-node/runc" | sha256sum -c - \
  && chmod 0755 /usr/local/lib/k3s-node/runc \
+ && printf '%s\n' "${RUNC_VERSION#v}" > /usr/local/lib/k3s-node/runc.version \
  && curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
     | gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg \
  && curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \

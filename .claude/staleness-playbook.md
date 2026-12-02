@@ -415,9 +415,12 @@ those checksums sit in the target's `args` block rather than in `variable`s.
   **temporary swap**: k3s bundles a runc below our security minimum, and
   `k3s-node.sh` replaces it at runtime. When you bump `K3S_VERSION`, check the
   "Runc" row of the k3s release notes: once a k3s release bundles runc >= the
-  version pinned here, the whole swap should be deleted (the ARGs, the download,
-  and the swap in `k3s-node.sh`). **Do not do that deletion yourself**; say in the
-  PR body that the swap has become removable.
+  version pinned here, the whole swap should be deleted (the `RUNC_*` variables and
+  checksums, the download and the `runc.version` line in the Dockerfile, the swap
+  in `k3s-node.sh`, and the `runc-*` checks in `k3s-node.yml`). **Do not do that
+  deletion yourself.** The Verify step of that bump fails with "remove the runc
+  swap", as expected: say in the PR body that the swap has become removable and
+  that a person must remove it in this PR before it can merge.
 - `NVIDIA_CTK_VERSION` is an **apt package version** (`1.20.1-1`), not a release
   tag, and pins four packages at once (`nvidia-container-toolkit`, `-base`,
   `libnvidia-container-tools`, `libnvidia-container1`). Only bump to a version all
