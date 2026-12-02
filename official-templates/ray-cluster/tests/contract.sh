@@ -23,10 +23,11 @@
 #      /api/authenticate sets the session cookie the UI rides, and so does
 #      nginx's front door on 8266 for a ?token= link, still checked by Ray. On
 #      Runpod (RUNPOD_POD_ID), a login at / bounces through Grafana's
-#      /runpod-login while a deep link keeps its path. The worker
+#      /runpod-login while a deep link keeps its path. The front door stays
+#      closed (403) on a worker. The worker
 #      takes its token from JUPYTER_PASSWORD, so its join (step 4) proves both
-#      fallbacks resolve to one cluster token. A boot with no secret is refused
-#      (step 2), and RAY_AUTH_MODE=disabled is the explicit opt-out.
+#      fallbacks resolve to one cluster token. A boot with no secret, or with
+#      RAY_AUTH_MODE=disabled, is refused (step 2): there is no opt-out.
 #   6. a restarted head is a new GCS: the worker, left running, must notice its
 #      raylet exited and rejoin the new head by itself.
 #
@@ -201,7 +202,8 @@ check_image() {
         "rank overflow|is not a node rank|NODE_RANK=99999999999999999999"
         "rank command injection|is not a node rank|NODE_RANK=0; id"
         "no shared secret (fail closed)|Ray token authentication needs a shared secret"
-        "auth mode Ray might read as off|is not 'token' or 'disabled'|RAY_AUTH_MODE=off|RAY_DASHBOARD_PASSWORD=$TOKEN"
+        "auth off is not supported, in any case|RAY_AUTH_MODE=disabled is not supported|RAY_AUTH_MODE=Disabled|RAY_DASHBOARD_PASSWORD=$TOKEN"
+        "auth mode Ray might read as off|is not 'token'|RAY_AUTH_MODE=off|RAY_DASHBOARD_PASSWORD=$TOKEN"
         "missing token file|is not a non-empty file|RAY_AUTH_TOKEN_PATH=/nonexistent"
         "empty token file|is not a non-empty file|RAY_AUTH_TOKEN_PATH=/dev/null"
     )
@@ -214,7 +216,6 @@ check_image() {
         "GCS port leading zeros dropped|GCS at node-0:80|RAY_GCS_PORT=00080|RAY_DASHBOARD_PASSWORD=$TOKEN"
         "rank leading zeros dropped|role=worker node=node-1 |NODE_RANK=01|RAY_DASHBOARD_PASSWORD=$TOKEN"
         "auth mode is case-insensitive|token authentication on (token from RAY_DASHBOARD_PASSWORD)|RAY_AUTH_MODE=TOKEN|RAY_DASHBOARD_PASSWORD=$TOKEN"
-        "Disabled is the opt-out|warn: RAY_AUTH_MODE=disabled|RAY_AUTH_MODE=Disabled"
         "RAY_AUTH_TOKEN outranks the passwords|(token from RAY_AUTH_TOKEN)|RAY_AUTH_TOKEN=$TOKEN|RAY_DASHBOARD_PASSWORD=b|JUPYTER_PASSWORD=c"
         "RAY_DASHBOARD_PASSWORD outranks JUPYTER_PASSWORD|(token from RAY_DASHBOARD_PASSWORD)|RAY_DASHBOARD_PASSWORD=$TOKEN|JUPYTER_PASSWORD=c"
         "JUPYTER_PASSWORD is the last fallback|(token from JUPYTER_PASSWORD)|JUPYTER_PASSWORD=$TOKEN"
@@ -222,21 +223,17 @@ check_image() {
     )
     run_rows expect_boot_log "$image" "${accepts[@]}"
 
-    # The explicit opt-out boots, with the dashboard reporting auth disabled.
-    local mode
-    mode=$(docker run --rm -e NODE_RANK=0 --add-host node-0:127.0.0.1 --shm-size=1g \
-        -e RAY_AUTH_MODE=disabled "$image" \
-        curl -fsS "http://127.0.0.1:$DASHBOARD_PORT/api/authentication_mode" 2> /dev/null | tail -n 1) ||
-        fail "RAY_AUTH_MODE=disabled did not boot"
-    [[ "$mode" == *'"disabled"'* ]] || fail "RAY_AUTH_MODE=disabled: dashboard reports $mode"
-    pass "RAY_AUTH_MODE=disabled opts out of token auth"
-
     # 3. Not a cluster pod: CMD runs, Ray does not.
     local plain
     plain=$(docker run --rm "$image" bash -c '[[ -e /tmp/ray ]] && echo ray || echo plain' | tail -n 1) ||
         fail "a pod without NODE_RANK did not boot"
     [[ "$plain" == plain ]] || fail "a pod without NODE_RANK started Ray"
     pass "no NODE_RANK boots CMD without Ray"
+    # The image ships the front door closed; only a head's entrypoint opens it.
+    plain=$(docker run --rm "$image" bash -c \
+        "nginx && curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$FRONT_PORT/" | tail -n 1)
+    [[ "$plain" == 403 ]] || fail "plain pod front door: want 403, got $plain"
+    pass "dashboard front door stays closed on a plain pod"
 
     # 4. Two-node formation. CMD is overridden so only Ray runs. Each pod gets
     # its node-<rank> hostname, as on Runpod (the inherited monitoring stack
@@ -328,6 +325,12 @@ check_image() {
     code=$("${in_worker[@]}" curl -s -o /dev/null -w '%{http_code}' "http://$HEAD_IP:$FRONT_PORT/api/version")
     [[ "$code" == 401 ]] || fail "front door without a token: want 401, got $code"
     pass "dashboard front door: ?token= becomes Ray's session cookie, and Ray still checks it"
+
+    # A worker has no dashboard behind its front door, so it stays closed.
+    "${in_worker[@]}" nginx || fail "nginx did not start on the worker"
+    code=$("${in_worker[@]}" curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$FRONT_PORT/?token=$TOKEN")
+    [[ "$code" == 403 ]] || fail "worker front door: want 403, got $code"
+    pass "dashboard front door stays closed on a worker"
 
     # On Runpod, a login at / bounces through Grafana's token proxy (8889) to
     # sign in the Metrics tab's panels; a deep link keeps its path. Only nginx
