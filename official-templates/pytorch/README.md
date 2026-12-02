@@ -38,7 +38,7 @@ What is new for distributed work:
 
 The CUDA 13.3 images carry the same PyTorch builds as the CUDA 13.2 ones: PyTorch publishes no CUDA 13.3 wheels, so 2.12.0, 2.12.1, 2.13.0 and 2.15.0 come from the cu132 index and bring their own CUDA 13.2 runtime. What 13.3 changes is the system toolkit (`nvcc` 13.3, cuDNN, and the CUDA libraries outside PyTorch), which is what extensions you compile in the pod build against. PyTorch older than 2.12 is not built on 13.3: those versions use cu126 to cu130 wheels and would gain nothing from it.
 
-These images need a host driver that supports CUDA 13.3. Use the CUDA 13.2 images if you don't need the newer toolkit.
+They run on hosts with a CUDA 13.0 or newer driver. The images ship NVIDIA's CUDA 13.3 forward-compatibility driver library (`cuda-compat`), which takes over the CUDA driver API on older drivers. NVIDIA supports forward compatibility on data center GPUs; if something fails on a consumer GPU, use the CUDA 13.2 images.
 
 ### torchaudio on CUDA 13.2 and 13.3
 

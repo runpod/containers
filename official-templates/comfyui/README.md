@@ -31,7 +31,7 @@ in both directions.
 | `-cuda12.8` | 2.10.0, CUDA 12.8 | any GPU on a host with a 12.8 or newer driver |
 | `-cuda13.0` | 2.10.0, CUDA 13.0 | hosts with a 13.0 or newer driver |
 | `-cuda13.2` | 2.13.0, CUDA 13.2 | hosts with a 13.2 or newer driver; no Volta (V100) |
-| `-cuda13.3` | 2.13.0, CUDA 13.3 | hosts with a 13.3 or newer driver; no Volta (V100) |
+| `-cuda13.3` | 2.13.0, CUDA 13.3 | hosts with a 13.0 or newer driver (CUDA forward compatibility); no Volta (V100) |
 
 `-cuda13.2` and `-cuda13.3` are on a newer PyTorch because there is no CUDA
 13.2 build older than 2.12, and their torchaudio is the CPU build. PyTorch has

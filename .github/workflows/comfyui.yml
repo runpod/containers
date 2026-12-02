@@ -176,11 +176,12 @@ jobs:
           runpod-api-key: ${{ secrets.TESTING_RUNPOD_API_KEY }}
           ssh-private-key: ${{ secrets.TESTING_RUNPOD_SSH_PRIVATE_KEY }}
           registry-auth-name: ${{ needs.versions.outputs.env == 'dev' && vars.TESTING_REGISTRY_AUTH_NAME || '' }}
-          # No host reports a CUDA 13.3+ driver yet, so the 13.3 shard can only
-          # SKIP: warn instead of failing, and don't retry for capacity that
-          # isn't there. Drop once 13.3 hosts exist.
-          on-skip: ${{ matrix.comfyui == 'cuda133' && 'warn' || 'fail' }}
-          skip-retries: ${{ matrix.comfyui == 'cuda133' && '0' || '5' }}
+          on-skip: "fail"
+          # No host reports CUDA 13.3 yet, so a floor taken from the tag finds
+          # none. -cuda13.3 runs on 13.0+ drivers: same cu132 torch as
+          # -cuda13.2, and its cuda-compat libcuda (610) takes over the driver
+          # API.
+          min-cuda-version: ${{ matrix.comfyui == 'cuda133' && '13.0' || '' }}
           manufacturer: "NVIDIA"
           budget-usd-per-hour: "3.0"
           min-vram-gb: "80"
