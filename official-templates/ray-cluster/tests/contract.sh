@@ -23,7 +23,9 @@
 #      /api/authenticate sets the session cookie the UI rides, and so does
 #      nginx's front door on 8266 for a ?token= link, still checked by Ray. On
 #      Runpod (RUNPOD_POD_ID), a login at / bounces through Grafana's
-#      /runpod-login while a deep link keeps its path. The worker
+#      /runpod-login while a deep link keeps its path. The front door stays
+#      closed (403) on a worker and, in step 2, on a head with
+#      RAY_AUTH_MODE=disabled. The worker
 #      takes its token from JUPYTER_PASSWORD, so its join (step 4) proves both
 #      fallbacks resolve to one cluster token. A boot with no secret is refused
 #      (step 2), and RAY_AUTH_MODE=disabled is the explicit opt-out.
@@ -231,6 +233,18 @@ check_image() {
     [[ "$mode" == *'"disabled"'* ]] || fail "RAY_AUTH_MODE=disabled: dashboard reports $mode"
     pass "RAY_AUTH_MODE=disabled opts out of token auth"
 
+    # With auth off, the front door must not reach the dashboard: an open
+    # dashboard runs any job it is sent, as root (STO-1383). Job submission is
+    # what an attacker would send, so it is the request checked.
+    local front
+    front=$(docker run --rm -e NODE_RANK=0 --add-host node-0:127.0.0.1 --shm-size=1g \
+        -e RAY_AUTH_MODE=disabled "$image" bash -c "nginx && curl -s -o /dev/null -w '%{http_code}\n' \
+            -X POST -H 'Content-Type: application/json' -d '{\"entrypoint\": \"true\"}' \
+            http://127.0.0.1:$FRONT_PORT/api/jobs/" | tail -n 1) ||
+        fail "RAY_AUTH_MODE=disabled did not boot"
+    [[ "$front" == 403 ]] || fail "RAY_AUTH_MODE=disabled: front door job submission: want 403, got $front"
+    pass "RAY_AUTH_MODE=disabled closes the dashboard front door ($FRONT_PORT)"
+
     # 3. Not a cluster pod: CMD runs, Ray does not.
     local plain
     plain=$(docker run --rm "$image" bash -c '[[ -e /tmp/ray ]] && echo ray || echo plain' | tail -n 1) ||
@@ -328,6 +342,12 @@ check_image() {
     code=$("${in_worker[@]}" curl -s -o /dev/null -w '%{http_code}' "http://$HEAD_IP:$FRONT_PORT/api/version")
     [[ "$code" == 401 ]] || fail "front door without a token: want 401, got $code"
     pass "dashboard front door: ?token= becomes Ray's session cookie, and Ray still checks it"
+
+    # A worker has no dashboard behind its front door, so it stays closed.
+    "${in_worker[@]}" nginx || fail "nginx did not start on the worker"
+    code=$("${in_worker[@]}" curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$FRONT_PORT/?token=$TOKEN")
+    [[ "$code" == 403 ]] || fail "worker front door: want 403, got $code"
+    pass "dashboard front door stays closed on a worker"
 
     # On Runpod, a login at / bounces through Grafana's token proxy (8889) to
     # sign in the Metrics tab's panels; a deep link keeps its path. Only nginx

@@ -101,7 +101,7 @@ RAY_AUTH_MODE=${RAY_AUTH_MODE,,}
 [[ "$RAY_AUTH_MODE" == token || "$RAY_AUTH_MODE" == disabled ]] ||
     die "RAY_AUTH_MODE '$RAY_AUTH_MODE' is not 'token' or 'disabled'"
 if [[ "$RAY_AUTH_MODE" == disabled ]]; then
-    log "warn: RAY_AUTH_MODE=disabled: the Ray dashboard and GCS accept unauthenticated requests, including job submission. Never map 8265 publicly."
+    log "warn: RAY_AUTH_MODE=disabled: the Ray dashboard and GCS accept unauthenticated requests, including job submission. The dashboard front door on 8266 stays closed; never map 8265, 52365 or the GCS port publicly."
 else
     if [[ -z "${RAY_AUTH_TOKEN:-}" && -z "${RAY_AUTH_TOKEN_PATH:-}" ]]; then
         if [[ -n "${RAY_DASHBOARD_PASSWORD:-}" ]]; then
@@ -148,6 +148,24 @@ for _ in $(seq 1 30); do
 done
 [[ -n "$node_ip" ]] || die "$self is not in /etc/hosts, which should list every cluster member"
 log "role=$role node=$self node_ip=$node_ip num_nodes=${NUM_NODES:-?}"
+
+# The dashboard front door on 8266 (config/nginx/ray-dashboard.conf) is the
+# dashboard's public entrance, so it opens only on a head whose Ray checks a
+# token. With auth off, anyone reaching it could submit a job, which runs as
+# root. The image ships it closed; every boot rewrites it (the container's
+# filesystem outlives a restart), so turning auth off closes it again.
+close_front_door() { # <reason>
+    printf '%s\n' 'default_type text/plain;' \
+        "return 403 \"The Ray dashboard front door is closed: $1\\n\";" \
+        > /etc/nginx/ray-dashboard-guard.conf
+}
+if [[ "$role" == worker ]]; then
+    close_front_door "the dashboard runs on the head node."
+elif [[ "$RAY_AUTH_MODE" == disabled ]]; then
+    close_front_door "RAY_AUTH_MODE=disabled, and an unauthenticated dashboard runs any job it is sent. Set RAY_DASHBOARD_PASSWORD and remove RAY_AUTH_MODE to open it."
+else
+    : > /etc/nginx/ray-dashboard-guard.conf
+fi
 
 # A derived image that upgraded Ray drifts from the version the image was tested with.
 if [[ -n "${RAY_CLUSTER_RAY_VERSION:-}" ]]; then
