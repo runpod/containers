@@ -329,6 +329,23 @@ check_image() {
     [[ "$code" == 401 ]] || fail "front door without a token: want 401, got $code"
     pass "dashboard front door: ?token= becomes Ray's session cookie, and Ray still checks it"
 
+    # The redirect keeps the path percent-encoded, so an encoded CR/LF can't
+    # add a header, and a path a browser would read as another host goes to /.
+    "${in_worker[@]}" curl -sS --path-as-is -o /dev/null -D /tmp/front-headers \
+        "http://$HEAD_IP:$FRONT_PORT/%0d%0aX-Injected:%201?token=$TOKEN" || fail "the front door refused an encoded CR/LF"
+    if "${in_worker[@]}" grep -qi '^x-injected' /tmp/front-headers; then
+        fail "an encoded CR/LF in the path added a response header"
+    fi
+    "${in_worker[@]}" grep -qi '^location: /%0d%0aX-Injected:%201\s*$' /tmp/front-headers ||
+        fail "the front door did not keep an encoded path encoded"
+    local path location
+    for path in '//example.invalid/' '/\example.invalid/'; do
+        location=$("${in_worker[@]}" curl -sS --path-as-is -o /dev/null -w '%{redirect_url}' \
+            "http://$HEAD_IP:$FRONT_PORT$path?token=$TOKEN")
+        [[ "$location" == "http://$HEAD_IP:$FRONT_PORT/" ]] || fail "$path?token= redirected off-site: $location"
+    done
+    pass "dashboard front door: the redirect can't inject a header or leave the host"
+
     # On Runpod, a login at / bounces through Grafana's token proxy (8889) to
     # sign in the Metrics tab's panels; a deep link keeps its path. Only nginx
     # answers these, so the head needs no Grafana.

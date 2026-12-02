@@ -194,8 +194,8 @@ if [[ "$role" == head ]]; then
             # through the proxy's /runpod-login, which sets it and returns to
             # the dashboard. A deep link keeps its path and skips the bounce.
             export LOGIN_RETURN_URL=https://${RUNPOD_POD_ID}-8266.$proxy_base/
-            # shellcheck disable=SC2016 # $uri, $after_login and $arg_token are nginx's
-            printf '%s\n' 'set $after_login $uri;' 'if ($uri = /) {' \
+            # shellcheck disable=SC2016 # $login_path, $after_login and $arg_token are nginx's
+            printf '%s\n' 'set $after_login $login_path;' 'if ($login_path = /) {' \
                 "    set \$after_login \"$RAY_GRAFANA_IFRAME_HOST/runpod-login?token=\$arg_token\";" '}' \
                 > /etc/nginx/ray-dashboard-login.conf
         fi
