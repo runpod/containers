@@ -144,10 +144,26 @@ class StartScript(unittest.TestCase):
             ("MODEL_REPO read as an option", {**serving, "MODEL_REPO": "--trust-remote-code"},
              "starts with '-'"),
             ("no key at all", {"MODEL_REPO": MODEL, "FAKE_GPUS": "1"},
-             "neither LITELLM_MASTER_KEY nor JUPYTER_PASSWORD is set"),
+             "LITELLM_MASTER_KEY is not set"),
             ("whitespace-only key is no key", {"MODEL_REPO": MODEL, "LITELLM_MASTER_KEY": " \t ",
                                                "FAKE_GPUS": "1"},
-             "neither LITELLM_MASTER_KEY nor JUPYTER_PASSWORD is set"),
+             "LITELLM_MASTER_KEY is not set"),
+            ("JUPYTER_PASSWORD is no longer a fallback (STO-1388)",
+             {"MODEL_REPO": MODEL, "JUPYTER_PASSWORD": KEY, "FAKE_GPUS": "1"},
+             "LITELLM_MASTER_KEY is not set"),
+            ("key is the Ray token", {**serving, "RAY_AUTH_TOKEN": KEY},
+             "LITELLM_MASTER_KEY is the same as the Ray token"),
+            ("key is the Ray token file", {**serving, "RAY_AUTH_TOKEN_PATH": "@TOKEN_FILE@"},
+             "LITELLM_MASTER_KEY is the same as the Ray token"),
+            ("key is JUPYTER_PASSWORD", {**serving, "JUPYTER_PASSWORD": KEY},
+             "LITELLM_MASTER_KEY is the same as JUPYTER_PASSWORD"),
+            ("key is JUPYTER_PASSWORD, modulo pasted whitespace",
+             {**serving, "LITELLM_MASTER_KEY": f" {KEY}\n", "JUPYTER_PASSWORD": f"{KEY} "},
+             "LITELLM_MASTER_KEY is the same as JUPYTER_PASSWORD"),
+            ("key is RAY_DASHBOARD_PASSWORD", {**serving, "RAY_DASHBOARD_PASSWORD": KEY},
+             "LITELLM_MASTER_KEY is the same as RAY_DASHBOARD_PASSWORD"),
+            ("key is GRAFANA_PASSWORD", {**serving, "GRAFANA_PASSWORD": KEY},
+             "LITELLM_MASTER_KEY is the same as GRAFANA_PASSWORD"),
             ("--api-key", {**serving, "VLLM_EXTRA_ARGS": f"--api-key {KEY}"}, "sets --api-key"),
             ("--api-key=", {**serving, "VLLM_EXTRA_ARGS": f"--api-key={KEY}"}, "sets --api-key"),
             ("--api_key, vLLM's underscore spelling", {**serving, "VLLM_EXTRA_ARGS": f"--api_key={KEY}"},
@@ -179,6 +195,10 @@ class StartScript(unittest.TestCase):
                     (self.work / name).unlink(missing_ok=True)
                 # One left from an earlier boot that served.
                 (self.work / "litellm/master_key").write_text("earlier-key")
+                if env.get("RAY_AUTH_TOKEN_PATH") == "@TOKEN_FILE@":
+                    token_file = self.work / "ray_token"
+                    token_file.write_text(f"{KEY}\n")
+                    env = {**env, "RAY_AUTH_TOKEN_PATH": str(token_file)}
                 out = self.run_start(env)
                 self.assertIn(want, out)
                 self.assertFalse((self.work / "litellm/master_key").exists(),
@@ -278,17 +298,17 @@ class StartScript(unittest.TestCase):
              "authentication on (key from LITELLM_MASTER_KEY)"),
             ("pasted whitespace trimmed", {**base, "LITELLM_MASTER_KEY": f" \t{KEY} \n"}, KEY,
              "(key from LITELLM_MASTER_KEY)"),
-            ("LITELLM_MASTER_KEY outranks JUPYTER_PASSWORD",
-             {**base, "LITELLM_MASTER_KEY": KEY, "JUPYTER_PASSWORD": "jupyter-pw"}, KEY,
+            ("separate from the pod's other secrets",
+             {**base, "LITELLM_MASTER_KEY": KEY, "JUPYTER_PASSWORD": "jupyter-pw",
+              "RAY_AUTH_TOKEN": "ray-token", "GRAFANA_PASSWORD": "grafana-pw"}, KEY,
              "(key from LITELLM_MASTER_KEY)"),
-            ("JUPYTER_PASSWORD fallback, verbatim", {**base, "JUPYTER_PASSWORD": f" {KEY} "}, f" {KEY} ",
-             "(key from JUPYTER_PASSWORD)"),
             ("none turns authentication off", {**base, "LITELLM_MASTER_KEY": "none"}, None,
              "warn: LITELLM_MASTER_KEY=none"),
             ("None, any case", {**base, "LITELLM_MASTER_KEY": " NoNe "}, None,
              "warn: LITELLM_MASTER_KEY=none"),
-            ("a JUPYTER_PASSWORD of none is a key, not the opt-out",
-             {**base, "JUPYTER_PASSWORD": "none"}, "none", "(key from JUPYTER_PASSWORD)"),
+            ("none is allowed whatever the other secrets are",
+             {**base, "LITELLM_MASTER_KEY": "none", "JUPYTER_PASSWORD": "none"}, None,
+             "warn: LITELLM_MASTER_KEY=none"),
             ("key with shell and JSON metacharacters", {**base, "LITELLM_MASTER_KEY": "a'b\"c$(id)`x`\\"},
              "a'b\"c$(id)`x`\\", "(key from LITELLM_MASTER_KEY)"),
         ]

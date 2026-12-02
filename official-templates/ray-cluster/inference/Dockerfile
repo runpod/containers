@@ -66,8 +66,8 @@ RUN perl -0pi -e 's/(?:^    #[^\n]*\n)?^    server \{\n(?:(?!^    \}\n).)*?proxy
     { ! grep -Eq 'proxy_pass +https?://[^;]*:8000\b' <<< "$conf" || { echo "nginx still proxies to vLLM's port 8000"; exit 1; }; }
 
 # 4000 the OpenAI-compatible API on the head: LiteLLM, in front of vLLM.
-#      Every route except LiteLLM's health checks needs LITELLM_MASTER_KEY
-#      (else JUPYTER_PASSWORD). Map this one in the Runpod template. vLLM
+#      Every route except LiteLLM's health checks needs LITELLM_MASTER_KEY,
+#      which must be set and differ from the pod's other secrets. Map this one in the Runpod template. vLLM
 #      itself (8000) listens on 127.0.0.1 only.
 EXPOSE 4000
 
