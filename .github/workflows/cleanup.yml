@@ -172,7 +172,9 @@ jobs:
               fi
               # Last column: the per-platform manifest digests of a multi-platform
               # tag. k3s-node's SBOM attestations sit on those, not on the index.
-              echo "${resp}" | jq -r '.results[] | [.name, (.digest // ""), .last_updated, ([.images[]?.digest // empty] | join(","))] | @tsv' >> "${tags}"
+              # Empty middle columns get "-": tab is IFS whitespace, so `read`
+              # would collapse an empty field and shift the ones after it.
+              echo "${resp}" | jq -r '.results[] | [.name, (.digest // "-"), (.last_updated // "-"), ([.images[]?.digest // empty] | join(","))] | @tsv' >> "${tags}"
               url=$(echo "${resp}" | jq -r '.next // empty')
             done
 
@@ -183,8 +185,10 @@ jobs:
             mark_live() {  # <digest> <comma-separated platform digests>
               local d
               for d in "$1" ${2//,/ }; do
-                [ -n "${d}" ] && LIVE["${d#sha256:}"]=1
+                case "${d}" in ""|-) continue ;; esac
+                LIVE["${d#sha256:}"]=1
               done
+              return 0
             }
             del_images=()
             while IFS=$'\t' read -r name digest updated children; do
