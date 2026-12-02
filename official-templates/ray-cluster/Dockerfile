@@ -79,8 +79,8 @@ RUN sed -i 's|^http {$|&\n    include /etc/nginx/ray-dashboard.conf;|' /etc/ngin
 
 #   8266  Ray dashboard for the cluster owner's browser: nginx turns the
 #         console's `?token=` into Ray's session cookie, then proxies to 8265.
-#         Map this one in the Runpod template. Answers 403 unless this is a
-#         head with token authentication (ray-dashboard-guard.conf).
+#         Map this one in the Runpod template. Answers 403 except on the
+#         head (ray-dashboard-guard.conf).
 #   8265  Ray dashboard (internal; browsers and API clients use 8266). Token-authenticated by Ray itself (the
 #         entrypoint sets RAY_AUTH_MODE=token).
 #   20217 Ray metrics: the head's Prometheus (internal)

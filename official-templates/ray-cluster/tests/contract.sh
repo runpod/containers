@@ -24,11 +24,10 @@
 #      nginx's front door on 8266 for a ?token= link, still checked by Ray. On
 #      Runpod (RUNPOD_POD_ID), a login at / bounces through Grafana's
 #      /runpod-login while a deep link keeps its path. The front door stays
-#      closed (403) on a worker and, in step 2, on a head with
-#      RAY_AUTH_MODE=disabled. The worker
+#      closed (403) on a worker. The worker
 #      takes its token from JUPYTER_PASSWORD, so its join (step 4) proves both
-#      fallbacks resolve to one cluster token. A boot with no secret is refused
-#      (step 2), and RAY_AUTH_MODE=disabled is the explicit opt-out.
+#      fallbacks resolve to one cluster token. A boot with no secret, or with
+#      RAY_AUTH_MODE=disabled, is refused (step 2): there is no opt-out.
 #   6. a restarted head is a new GCS: the worker, left running, must notice its
 #      raylet exited and rejoin the new head by itself.
 #
@@ -203,7 +202,9 @@ check_image() {
         "rank overflow|is not a node rank|NODE_RANK=99999999999999999999"
         "rank command injection|is not a node rank|NODE_RANK=0; id"
         "no shared secret (fail closed)|Ray token authentication needs a shared secret"
-        "auth mode Ray might read as off|is not 'token' or 'disabled'|RAY_AUTH_MODE=off|RAY_DASHBOARD_PASSWORD=$TOKEN"
+        "auth off is not supported|RAY_AUTH_MODE=disabled is not supported|RAY_AUTH_MODE=disabled|RAY_DASHBOARD_PASSWORD=$TOKEN"
+        "auth off in any case|RAY_AUTH_MODE=disabled is not supported|RAY_AUTH_MODE=Disabled|RAY_DASHBOARD_PASSWORD=$TOKEN"
+        "auth mode Ray might read as off|is not 'token'|RAY_AUTH_MODE=off|RAY_DASHBOARD_PASSWORD=$TOKEN"
         "missing token file|is not a non-empty file|RAY_AUTH_TOKEN_PATH=/nonexistent"
         "empty token file|is not a non-empty file|RAY_AUTH_TOKEN_PATH=/dev/null"
     )
@@ -216,34 +217,12 @@ check_image() {
         "GCS port leading zeros dropped|GCS at node-0:80|RAY_GCS_PORT=00080|RAY_DASHBOARD_PASSWORD=$TOKEN"
         "rank leading zeros dropped|role=worker node=node-1 |NODE_RANK=01|RAY_DASHBOARD_PASSWORD=$TOKEN"
         "auth mode is case-insensitive|token authentication on (token from RAY_DASHBOARD_PASSWORD)|RAY_AUTH_MODE=TOKEN|RAY_DASHBOARD_PASSWORD=$TOKEN"
-        "Disabled is the opt-out|warn: RAY_AUTH_MODE=disabled|RAY_AUTH_MODE=Disabled"
         "RAY_AUTH_TOKEN outranks the passwords|(token from RAY_AUTH_TOKEN)|RAY_AUTH_TOKEN=$TOKEN|RAY_DASHBOARD_PASSWORD=b|JUPYTER_PASSWORD=c"
         "RAY_DASHBOARD_PASSWORD outranks JUPYTER_PASSWORD|(token from RAY_DASHBOARD_PASSWORD)|RAY_DASHBOARD_PASSWORD=$TOKEN|JUPYTER_PASSWORD=c"
         "JUPYTER_PASSWORD is the last fallback|(token from JUPYTER_PASSWORD)|JUPYTER_PASSWORD=$TOKEN"
         "token file|(token from RAY_AUTH_TOKEN_PATH)|RAY_AUTH_TOKEN_PATH=/etc/hostname"
     )
     run_rows expect_boot_log "$image" "${accepts[@]}"
-
-    # The explicit opt-out boots, with the dashboard reporting auth disabled.
-    local mode
-    mode=$(docker run --rm -e NODE_RANK=0 --add-host node-0:127.0.0.1 --shm-size=1g \
-        -e RAY_AUTH_MODE=disabled "$image" \
-        curl -fsS "http://127.0.0.1:$DASHBOARD_PORT/api/authentication_mode" 2> /dev/null | tail -n 1) ||
-        fail "RAY_AUTH_MODE=disabled did not boot"
-    [[ "$mode" == *'"disabled"'* ]] || fail "RAY_AUTH_MODE=disabled: dashboard reports $mode"
-    pass "RAY_AUTH_MODE=disabled opts out of token auth"
-
-    # With auth off, the front door must not reach the dashboard: an open
-    # dashboard runs any job it is sent, as root (STO-1383). Job submission is
-    # what an attacker would send, so it is the request checked.
-    local front
-    front=$(docker run --rm -e NODE_RANK=0 --add-host node-0:127.0.0.1 --shm-size=1g \
-        -e RAY_AUTH_MODE=disabled "$image" bash -c "nginx && curl -s -o /dev/null -w '%{http_code}\n' \
-            -X POST -H 'Content-Type: application/json' -d '{\"entrypoint\": \"true\"}' \
-            http://127.0.0.1:$FRONT_PORT/api/jobs/" | tail -n 1) ||
-        fail "RAY_AUTH_MODE=disabled did not boot"
-    [[ "$front" == 403 ]] || fail "RAY_AUTH_MODE=disabled: front door job submission: want 403, got $front"
-    pass "RAY_AUTH_MODE=disabled closes the dashboard front door ($FRONT_PORT)"
 
     # 3. Not a cluster pod: CMD runs, Ray does not.
     local plain
