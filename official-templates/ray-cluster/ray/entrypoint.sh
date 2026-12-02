@@ -151,16 +151,8 @@ log "role=$role node=$self node_ip=$node_ip num_nodes=${NUM_NODES:-?}"
 # The dashboard front door on 8266 (config/nginx/ray-dashboard.conf) is the
 # dashboard's public entrance, so it opens only on the head, the node that runs
 # the dashboard; Ray checks the token on everything it passes on. The image
-# ships it closed, so a pod that never reaches this point (a plain pod, a
-# refused boot) keeps it shut.
-close_front_door() { # <reason>
-    printf '%s\n' 'default_type text/plain;' \
-        "return 403 \"The Ray dashboard front door is closed: $1\\n\";" \
-        > /etc/nginx/ray-dashboard-guard.conf
-}
-if [[ "$role" == worker ]]; then
-    close_front_door "the dashboard runs on the head node."
-else
+# ships it closed, so a worker or a plain pod keeps it shut.
+if [[ "$role" == head ]]; then
     : > /etc/nginx/ray-dashboard-guard.conf
 fi
 

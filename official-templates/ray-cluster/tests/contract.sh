@@ -202,8 +202,7 @@ check_image() {
         "rank overflow|is not a node rank|NODE_RANK=99999999999999999999"
         "rank command injection|is not a node rank|NODE_RANK=0; id"
         "no shared secret (fail closed)|Ray token authentication needs a shared secret"
-        "auth off is not supported|RAY_AUTH_MODE=disabled is not supported|RAY_AUTH_MODE=disabled|RAY_DASHBOARD_PASSWORD=$TOKEN"
-        "auth off in any case|RAY_AUTH_MODE=disabled is not supported|RAY_AUTH_MODE=Disabled|RAY_DASHBOARD_PASSWORD=$TOKEN"
+        "auth off is not supported, in any case|RAY_AUTH_MODE=disabled is not supported|RAY_AUTH_MODE=Disabled|RAY_DASHBOARD_PASSWORD=$TOKEN"
         "auth mode Ray might read as off|is not 'token'|RAY_AUTH_MODE=off|RAY_DASHBOARD_PASSWORD=$TOKEN"
         "missing token file|is not a non-empty file|RAY_AUTH_TOKEN_PATH=/nonexistent"
         "empty token file|is not a non-empty file|RAY_AUTH_TOKEN_PATH=/dev/null"
@@ -230,6 +229,11 @@ check_image() {
         fail "a pod without NODE_RANK did not boot"
     [[ "$plain" == plain ]] || fail "a pod without NODE_RANK started Ray"
     pass "no NODE_RANK boots CMD without Ray"
+    # The image ships the front door closed; only a head's entrypoint opens it.
+    plain=$(docker run --rm "$image" bash -c \
+        "nginx && curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$FRONT_PORT/" | tail -n 1)
+    [[ "$plain" == 403 ]] || fail "plain pod front door: want 403, got $plain"
+    pass "dashboard front door stays closed on a plain pod"
 
     # 4. Two-node formation. CMD is overridden so only Ray runs. Each pod gets
     # its node-<rank> hostname, as on Runpod (the inherited monitoring stack
