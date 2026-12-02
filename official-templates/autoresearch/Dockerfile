@@ -31,6 +31,13 @@ RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
     uv sync --frozen --no-build && \
     uv run --frozen --no-build prepare.py # Download data and train tokenizer (~2 min)
 
+# nvidia/cuda sets LD_LIBRARY_PATH=/usr/local/cuda/lib64, which outranks the
+# venv torch's RUNPATH. On the 12.9 base that pairs torch's cuBLAS 12.8 with
+# the system cuBLASLt 12.9, and every bf16 matmul fails with
+# CUBLAS_STATUS_INVALID_VALUE. Empty, torch loads its own pair; the system
+# CUDA libraries stay reachable through ldconfig.
+ENV LD_LIBRARY_PATH=
+
 # On first boot: copy source files to /workspace (lightweight, persists edits)
 # and symlink .venv back to /opt (12GB, stays on fast container layer)
 COPY pre_start.sh /pre_start.sh

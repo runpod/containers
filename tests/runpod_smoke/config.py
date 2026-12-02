@@ -227,15 +227,21 @@ LOG_API_TAIL_VERBOSE = int(os.environ.get("LOG_API_TAIL_VERBOSE", "5000"))
 # save file" once per state file. slurmd 26.05 logs "Cannot find slurmd
 # cpu/memory cgroup" because the platform's slurm.conf enables the cgroup
 # plugin and the pod is a cgroup v1 container with no slurmd cgroup to find;
-# jobs still run, just without cgroup limits. That is the platform config,
-# not the image, so only those two exact lines are dropped. Empty disables
-# the filter.
+# jobs still run, just without cgroup limits. Since 2026-12-02 slurmctld also
+# logs "Node node-N appears to have a different slurm.conf than the
+# slurmctld" on every Instant Cluster: the platform writes each node's
+# slurm.conf, and sinfo/srun still work across all nodes. Both are the
+# platform config, not the image, so only those exact lines are dropped.
+# Empty disables the filter.
 LOG_ERROR_IGNORE = os.environ.get(
     "LOG_ERROR_IGNORE",
     r"^\s*slurmctld: error: (?:Could not open \w+ state file"
     r"|NOTE: Trying backup state save file)"
     r"|^\s*(?:\[[^\]]+\]\s*)?(?:slurmd:\s*)?"
-    r"error: Cannot find slurmd (?:cpu|memory) cgroup\s*$",
+    r"error: Cannot find slurmd (?:cpu|memory) cgroup\s*$"
+    r"|^\s*(?:\[[^\]]+\]\s*)?(?:slurmctld:\s*)?"
+    r"error: Node [\w.-]+ appears to have a different slurm\.conf than the "
+    r"slurmctld\.",
 )
 
 # System logs contain host-side failures that never reach container stdout:

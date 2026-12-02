@@ -635,9 +635,10 @@ class SlurmOnlyOnSlurmClusters(unittest.TestCase):
 
 
 class SlurmLogScan(unittest.TestCase):
-    """Only a new slurmctld's missing-state lines and slurmd's container
-    cgroup lines are expected; the image ships the Slurm a SLURM cluster
-    runs, so its other errors are findings."""
+    """Only a new slurmctld's missing-state lines, slurmd's container cgroup
+    lines and the platform's per-node slurm.conf hash warning are expected;
+    the image ships the Slurm a SLURM cluster runs, so its other errors are
+    findings."""
 
     FIRST_BOOT = [
         "Starting Jupyter Lab...",
@@ -675,6 +676,23 @@ class SlurmLogScan(unittest.TestCase):
         ]
         ok, report = self._scan(variants)
         self.assertTrue(ok, report)
+
+    def test_platform_slurm_conf_hash_warning_is_ignored(self):
+        conf = ("[2026-12-02T16:17:40.242] error: Node node-1 appears to have "
+                "a different slurm.conf than the slurmctld.  This could cause "
+                "issues with communication and functionality.  Please review "
+                "both files and make sure they are the same.  If this is "
+                "expected ignore, and set DebugFlags=NO_CONF_HASH in your "
+                "slurm.conf.")
+        ok, report = self._scan(self.FIRST_BOOT + [conf])
+        self.assertTrue(ok, report)
+        self.assertIn("3 expected line(s) ignored", report)
+
+    def test_other_slurm_conf_errors_fail(self):
+        other = ("[2026-12-02T16:17:40.242] error: "
+                 "Node node-1 has low real_memory size")
+        ok, _ = self._scan([other])
+        self.assertFalse(ok)
 
     def test_other_cgroup_errors_fail(self):
         other = ("[2026-11-11T07:49:25.426] error: "
