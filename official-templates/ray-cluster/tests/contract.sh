@@ -437,6 +437,7 @@ a port on this pod's host still bounces|abc123-8266.proxy.runpod.net:443|/|$boun
 a proxy appended after this pod's host still bounces|abc123-8266.proxy.runpod.net, 10.0.0.1|/|$bounce
 a deep link keeps its path|abc123-8266.proxy.runpod.net|/jobs|/jobs
 env naming another pod (opened as xyz789) gets no bounce|xyz789-8266.proxy.runpod.net|/|/
+a path that spells this pod's host gets no bounce|xyz789-8266.proxy.runpod.net|/%20abc123-8266.proxy.runpod.net,|/%20abc123-8266.proxy.runpod.net,
 a host that only starts with this pod's gets no bounce|abc123-8266.proxy.runpod.net.evil.example|/|/
 a host that only ends with this pod's gets no bounce|evil-abc123-8266.proxy.runpod.net|/|/
 the other Runpod proxy gets no bounce|abc123-8266.dev-proxy.runpod.net|/|/

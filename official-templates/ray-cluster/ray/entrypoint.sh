@@ -222,10 +222,12 @@ if [[ "$role" == head ]]; then
             # names the host the browser opened in X-Forwarded-Host, which
             # env can't set. A template that sets RUNPOD_POD_ID to another
             # pod's id gets no bounce, rather than that pod getting the token.
+            # The header goes first and $login_path must be "/", so no path
+            # can spell this pod's host itself.
             cat > /etc/nginx/ray-dashboard-login.conf << EOF
 set \$after_login \$login_path;
-set \$login_key "\$login_path \$http_x_forwarded_host";
-if (\$login_key ~ "^/ ${RUNPOD_POD_ID}-8266\\.${proxy_base//./\\.}(:[0-9]+)?(,|\$)") {
+set \$login_key "\$http_x_forwarded_host \$login_path";
+if (\$login_key ~ "^${RUNPOD_POD_ID}-8266\\.${proxy_base//./\\.}(:[0-9]+)?(,.*)? /\$") {
     set \$after_login "$RAY_GRAFANA_IFRAME_HOST/runpod-login?token=\$arg_token";
 }
 EOF
