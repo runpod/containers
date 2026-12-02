@@ -170,7 +170,9 @@ jobs:
               elif [ "${rc}" -ne 0 ]; then
                 exit 1
               fi
-              echo "${resp}" | jq -r '.results[] | [.name, (.digest // ""), .last_updated] | @tsv' >> "${tags}"
+              # Last column: the per-platform manifest digests of a multi-platform
+              # tag. k3s-node's SBOM attestations sit on those, not on the index.
+              echo "${resp}" | jq -r '.results[] | [.name, (.digest // ""), .last_updated, ([.images[]?.digest // empty] | join(","))] | @tsv' >> "${tags}"
               url=$(echo "${resp}" | jq -r '.next // empty')
             done
 
@@ -178,8 +180,14 @@ jobs:
             # the digest of every tag we KEEP so pass 2 can tell which cosign
             # signatures still back a live image.
             declare -A LIVE=()
+            mark_live() {  # <digest> <comma-separated platform digests>
+              local d
+              for d in "$1" ${2//,/ }; do
+                [ -n "${d}" ] && LIVE["${d#sha256:}"]=1
+              done
+            }
             del_images=()
-            while IFS=$'\t' read -r name digest updated; do
+            while IFS=$'\t' read -r name digest updated children; do
               [ -z "${name}" ] && continue
               scanned=$((scanned + 1))
               case "${name}" in
@@ -194,12 +202,12 @@ jobs:
                 # and mark its digest live so pass 2 preserves any signature.
                 echo "::warning::${NAMESPACE}/${repo}:${name} has unparseable last_updated ('${updated}') — keeping"
                 kept=$((kept + 1))
-                [ -n "${digest}" ] && LIVE["${digest#sha256:}"]=1
+                mark_live "${digest}" "${children}"
               elif [ "${eligible}" = "true" ] && [ "${ts}" -lt "${CUTOFF}" ]; then
                 del_images+=("${name}")
               else
                 kept=$((kept + 1))
-                [ -n "${digest}" ] && LIVE["${digest#sha256:}"]=1
+                mark_live "${digest}" "${children}"
               fi
             done < "${tags}"
 
@@ -208,7 +216,7 @@ jobs:
             # deleted it, or it went in a previous run) the signature is
             # orphaned and safe to remove; release signatures stay in LIVE.
             del_sigs=()
-            while IFS=$'\t' read -r name digest updated; do
+            while IFS=$'\t' read -r name digest updated children; do
               [ -z "${name}" ] && continue
               case "${name}" in
                 *.sig|*.att) : ;;

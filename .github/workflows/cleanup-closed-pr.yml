@@ -142,30 +142,39 @@ jobs:
               elif [ "${rc}" -ne 0 ]; then
                 exit 1
               fi
-              echo "${resp}" | jq -r '.results[] | [.name, (.digest // "")] | @tsv' >> "${tags}"
+              # Last column: the per-platform manifest digests of a multi-platform
+              # tag. k3s-node's SBOM attestations sit on those, not on the index.
+              echo "${resp}" | jq -r '.results[] | [.name, (.digest // ""), ([.images[]?.digest // empty] | join(","))] | @tsv' >> "${tags}"
               url=$(echo "${resp}" | jq -r '.next // empty')
             done
+
+            set_digests() {  # <digest> <comma-separated platform digests>, one hex per line
+              local d
+              for d in "$1" ${2//,/ }; do
+                [ -n "${d}" ] && printf '%s\n' "${d#sha256:}"
+              done
+            }
 
             # Pass 1: delete this PR's RC image tags; record their digests
             # (delset) and the digests of everything we keep (liveset). The
             # -rc.${PR}- / -rc.${PR} match is boundary-safe (rc.42 != rc.420).
-            while IFS=$'\t' read -r name digest; do
+            while IFS=$'\t' read -r name digest children; do
               [ -z "${name}" ] && continue
               case "${name}" in *.sig|*.att) continue ;; esac  # signatures -> pass 2
               case "${name}" in
                 *-rc.${PR}-*|*-rc.${PR})
                   del "${repo}" "${name}"; img_del=$((img_del + 1))
-                  [ -n "${digest}" ] && printf '%s\n' "${digest#sha256:}" >> "${delset}"
+                  set_digests "${digest}" "${children}" >> "${delset}"
                   ;;
                 *)
-                  [ -n "${digest}" ] && printf '%s\n' "${digest#sha256:}" >> "${liveset}"
+                  set_digests "${digest}" "${children}" >> "${liveset}"
                   ;;
               esac
             done < "${tags}"
 
             # Pass 2: delete signatures that backed a removed RC image and are
             # not still referenced by a surviving tag.
-            while IFS=$'\t' read -r name digest; do
+            while IFS=$'\t' read -r name digest children; do
               [ -z "${name}" ] && continue
               case "${name}" in *.sig|*.att) : ;; *) continue ;; esac
               hex="${name#sha256-}"; hex="${hex%.*}"
