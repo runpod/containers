@@ -343,6 +343,10 @@ and https://blog.runpod.io
 BANNER
 EOF
 
+# Platform scripts in the pod run their own tini; without this they warn three
+# lines into the pod log. The ENTRYPOINT below passes -s regardless.
+ENV TINI_SUBREAPER=1
+
 # -s: a Runpod Pod does not start the image's entrypoint as PID 1, and without
 # it tini reaps nothing. nvidia-init then runs the CUDA/NGC parent entrypoint
 # when the parent has one, and the CMD below in either case.
