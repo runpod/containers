@@ -191,8 +191,25 @@ if [[ "$role" == head ]]; then
         # JUPYTER_PASSWORD, which the console's Grafana link carries) still works.
         GRAFANA_CLUSTER_TOKEN=${RAY_AUTH_TOKEN:-$(< "$RAY_AUTH_TOKEN_PATH")}
         export GRAFANA_CLUSTER_TOKEN
+        bounce=0
         if [[ -n "${RUNPOD_POD_ID:-}" && -z "${RAY_GRAFANA_IFRAME_HOST:-}" ]]; then
             proxy_base=${RUNPOD_PROXY_BASE:-proxy.runpod.net}
+            # The bounce below carries the cluster token, and a template's env
+            # can set RUNPOD_PROXY_BASE and RUNPOD_POD_ID, so the host is built
+            # only from a Runpod proxy and a plain pod id. Anything else skips
+            # the bounce: Ray still signs in, Grafana's panels ask for a token.
+            case $proxy_base in
+                proxy.runpod.net | dev-proxy.runpod.net)
+                    if [[ "$RUNPOD_POD_ID" =~ ^[a-z0-9]+$ ]]; then
+                        bounce=1
+                    else
+                        log "warn: RUNPOD_POD_ID '$RUNPOD_POD_ID' is not a pod id; not signing Grafana in from the dashboard link"
+                    fi
+                    ;;
+                *) log "warn: RUNPOD_PROXY_BASE '$proxy_base' is not a Runpod proxy; not signing Grafana in from the dashboard link" ;;
+            esac
+        fi
+        if ((bounce)); then
             export RAY_GRAFANA_IFRAME_HOST=https://${RUNPOD_POD_ID}-8889.$proxy_base
             # The panels are on Grafana's origin, so they need its cookie too:
             # the front door's ?token= login at / (the console's link) bounces

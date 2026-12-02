@@ -408,6 +408,21 @@ check_image() {
         fail "RUNPOD_POD_ID front door: want / to bounce through Grafana's /runpod-login and /jobs to stay, got: $locations"
     pass "dashboard front door on Runpod: / bounces through Grafana's login, a deep link keeps its path"
 
+    # The bounce carries the token, and a template's env can set the pieces of
+    # its host, so a proxy base or pod id that isn't Runpod's gets no bounce.
+    local env_args
+    for env_args in "-e RUNPOD_POD_ID=abc123 -e RUNPOD_PROXY_BASE=example.invalid" \
+        "-e RUNPOD_POD_ID=example.invalid/x"; do
+        # shellcheck disable=SC2086 # env_args is the two -e flags
+        locations=$(docker run --rm -e NODE_RANK=0 --add-host node-0:127.0.0.1 --shm-size=1g \
+            $env_args -e RAY_DASHBOARD_PASSWORD="$TOKEN" "$image" bash -c "nginx &&
+                curl -sS -o /dev/null -w '%{redirect_url}\n' \"http://127.0.0.1:$FRONT_PORT/?token=$TOKEN\"" |
+            tail -n 1) || fail "a head with $env_args did not boot"
+        [[ "$locations" == */ && "$locations" != *token* ]] ||
+            fail "$env_args: want / to redirect to itself without the token, got: $locations"
+    done
+    pass "dashboard front door: a proxy base or pod id that isn't Runpod's gets no token-carrying bounce"
+
     if [[ -n "${RAY_CONTRACT_FIXTURE_DIR:-}" ]]; then
         local dir
         dir="$RAY_CONTRACT_FIXTURE_DIR/$(tr '/:' '__' <<< "$image")"
