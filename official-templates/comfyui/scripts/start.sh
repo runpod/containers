@@ -132,11 +132,19 @@ export_env_vars() {
 # origin, never replaces it, so setting it cannot lock out the console. It
 # is anchored at the end: older jupyter_server matches only a prefix, so
 # colab\.research\.google\.com would also admit ….google.com.evil.com.
+# A pattern Python can't compile is ignored with a warning: Jupyter would
+# otherwise die on it at startup.
 jupyter_origin_args() {
     origin_args=()
     local pod_id=${RUNPOD_POD_ID,,} pats=()
     [[ $pod_id =~ ^[a-z0-9]+$ ]] && pats+=("https://${pod_id}-${1}\.(dev-)?proxy\.runpod\.net$")
-    [[ ${JUPYTER_ALLOW_ORIGIN_PAT:-} ]] && pats+=("(?:${JUPYTER_ALLOW_ORIGIN_PAT})$")
+    if [[ ${JUPYTER_ALLOW_ORIGIN_PAT:-} ]]; then
+        if python3.12 -c 'import re, sys; re.compile(sys.argv[1])' "$JUPYTER_ALLOW_ORIGIN_PAT" 2>/dev/null; then
+            pats+=("(?:${JUPYTER_ALLOW_ORIGIN_PAT})$")
+        else
+            echo "WARNING: JUPYTER_ALLOW_ORIGIN_PAT is not a valid regex; ignoring it (use .* to allow any origin)." >&2
+        fi
+    fi
     (( ${#pats[@]} )) || return 0
     local IFS='|'
     origin_args=("--ServerApp.allow_origin_pat=${pats[*]}")

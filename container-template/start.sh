@@ -91,11 +91,19 @@ export_env_vars() {
 # origin, never replaces it, so setting it cannot lock out the console. It
 # is anchored at the end: older jupyter_server matches only a prefix, so
 # colab\.research\.google\.com would also admit ….google.com.evil.com.
+# A pattern Python can't compile is ignored with a warning: Jupyter would
+# otherwise die on it at startup.
 jupyter_origin_args() {
     origin_args=()
     local pod_id=${RUNPOD_POD_ID,,} pats=()
     [[ $pod_id =~ ^[a-z0-9]+$ ]] && pats+=("https://${pod_id}-${1}\.(dev-)?proxy\.runpod\.net$")
-    [[ ${JUPYTER_ALLOW_ORIGIN_PAT:-} ]] && pats+=("(?:${JUPYTER_ALLOW_ORIGIN_PAT})$")
+    if [[ ${JUPYTER_ALLOW_ORIGIN_PAT:-} ]]; then
+        if python3 -c 'import re, sys; re.compile(sys.argv[1])' "$JUPYTER_ALLOW_ORIGIN_PAT" 2>/dev/null; then
+            pats+=("(?:${JUPYTER_ALLOW_ORIGIN_PAT})$")
+        else
+            echo "WARNING: JUPYTER_ALLOW_ORIGIN_PAT is not a valid regex; ignoring it (use .* to allow any origin)." >&2
+        fi
+    fi
     (( ${#pats[@]} )) || return 0
     local IFS='|'
     origin_args=("--ServerApp.allow_origin_pat=${pats[*]}")
@@ -128,6 +136,8 @@ start_jupyter() {
     mkdir -p /workspace || echo "could not create /workspace; JupyterLab will open at /" >&2
     # The proxy only reaches the port the template exposes, so Jupyter must not
     # drift to another one when it is taken: port_retries=0 makes it exit.
+    # That is deliberate, and like any startup failure caught below it can
+    # stop the boot: a /pre_start.sh must leave 8888 free.
     local port=8888 origin_args=()
     jupyter_origin_args "$port"
     nohup python -m jupyter lab --allow-root --no-browser --port="$port" --ServerApp.port_retries=0 --ip=* --FileContentsManager.delete_to_trash=False --ServerApp.terminado_settings='{"shell_command":["/bin/bash"]}' --IdentityProvider.token="$JUPYTER_TOKEN" "${origin_args[@]}" --ServerApp.root_dir=/ --ServerApp.preferred_dir=/workspace &> /jupyter.log &

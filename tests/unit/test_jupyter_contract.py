@@ -16,6 +16,7 @@ start.sh to SCRIPTS; the rules then apply to it too.
 
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -72,6 +73,9 @@ def run_start_jupyter(script_rel: str, env: dict, sandbox: Path) -> object:
         stub = bindir / name
         stub.write_text(STUB)
         stub.chmod(0o755)
+    # The scripts check JUPYTER_ALLOW_ORIGIN_PAT with a real interpreter,
+    # python3 or python3.12 depending on the image.
+    (bindir / "python3.12").symlink_to(shutil.which("python3"))
 
     func = extract_functions(REPO_ROOT / script_rel)
     for path in SANDBOXED_PATHS:
@@ -236,6 +240,18 @@ ORIGIN_CASES = [
      {"RUNPOD_POD_ID": "abc123", "JUPYTER_ALLOW_ORIGIN_PAT": "https://a\\.com|https://b\\.com"},
      {"https://a.com": True,
       "https://b.com": True,
+      "https://a.com.evil.com": False}),
+    # Jupyter's re.compile would raise at startup and take it down.
+    ("invalid opt-in (`*` meaning any) is ignored, pod's own kept",
+     {"RUNPOD_POD_ID": "abc123", "JUPYTER_ALLOW_ORIGIN_PAT": "*"},
+     {POD: True,
+      "https://colab.research.google.com": False}),
+    ("invalid opt-in alone gives no flag",
+     {"JUPYTER_ALLOW_ORIGIN_PAT": "*"}, None),
+    ("unbalanced parens cannot break out of the anchored group",
+     {"RUNPOD_POD_ID": "abc123",
+      "JUPYTER_ALLOW_ORIGIN_PAT": "https://a\\.com)|(?:https://b\\.com"},
+     {POD: True,
       "https://a.com.evil.com": False}),
 ]
 
