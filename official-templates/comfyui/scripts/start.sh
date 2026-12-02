@@ -117,18 +117,19 @@ export_env_vars() {
     chmod 600 "$SSH_ENV_DIR"
 }
 
-# Sets origin_args to the Origin Jupyter accepts besides its own Host.
+# Sets origin_args to the Origin Jupyter on port $1 accepts besides its own
+# Host.
 #
 # Jupyter refuses a cross-origin request or websocket unless Origin matches
 # Host or the allow list. Behind Runpod's proxy, Host is the node's internal
-# address, so the pod's public :8888 URL has to be allowed by name. Nothing
+# address, so the pod's public proxy URL has to be allowed by name. Nothing
 # broader: other proxy origins must not reach this Jupyter (STO-1385).
 # Without a pod ID (plain docker run) only the same-origin check applies.
 jupyter_origin_args() {
     origin_args=()
     local pod_id=${RUNPOD_POD_ID,,}
     [[ $pod_id =~ ^[a-z0-9]+$ ]] || return 0
-    origin_args=("--ServerApp.allow_origin_pat=https://${pod_id}-8888\.(dev-)?proxy\.runpod\.net$")
+    origin_args=("--ServerApp.allow_origin_pat=https://${pod_id}-${1}\.(dev-)?proxy\.runpod\.net$")
 }
 
 # Start Jupyter Lab server for remote access
@@ -152,13 +153,16 @@ start_jupyter() {
         return 0
     fi
 
-    echo "Starting Jupyter Lab on port 8888..."
-    local origin_args=()
-    jupyter_origin_args
+    # The proxy only reaches the port the template exposes, so Jupyter must not
+    # drift to another one when it is taken: port_retries=0 makes it exit.
+    local port=8888 origin_args=()
+    jupyter_origin_args "$port"
+    echo "Starting Jupyter Lab on port $port..."
     nohup jupyter lab \
         --allow-root \
         --no-browser \
-        --port=8888 \
+        --port="$port" \
+        --ServerApp.port_retries=0 \
         --ip=0.0.0.0 \
         --FileContentsManager.delete_to_trash=False \
         --FileContentsManager.preferred_dir=/workspace \
