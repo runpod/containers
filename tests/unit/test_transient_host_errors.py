@@ -150,6 +150,70 @@ class DwellReProbe(unittest.TestCase):
         self.assertEqual(calls, 3)
 
 
+BLACKWELL_OUTPUT = (
+    "torch=2.12.1+cu129 cuda=12.9 gpus=1 dev0='NVIDIA RTX PRO 4500 Blackwell' "
+    "compute=12.0\nTraceback (most recent call last):\ntorch.AcceleratorError: "
+    "CUDA error: no kernel image is available for execution on the device"
+)
+
+
+class WrongGpuPlacement(unittest.TestCase):
+    """CI asked for an RTX 3090 and Runpod handed over a Blackwell card."""
+
+    def _cuda_step(self, ok, output, instance="RTX 3090"):
+        endpoint = checks.SshEndpoint("1.2.3.4", 22)
+        with mock.patch.object(runner, "run_cuda_check", return_value=(ok, output)), \
+                mock.patch.object(runner, "cuda_check_command", return_value="python -"), \
+                mock.patch.object(runner, "resolve_gpu_id",
+                                  return_value="NVIDIA GeForce RTX 3090"), \
+                mock.patch.object(runner, "dump_pod_logs"), \
+                mock.patch.object(runner, "log"):
+            return runner._run_cuda_step(endpoint, IMAGE, "base_gpu", "pod1", instance)
+
+    def test_no_kernels_on_another_gpu_is_unverified(self):
+        outcome = self._cuda_step(False, BLACKWELL_OUTPUT)
+        self.assertEqual(outcome[0], "UNVERIFIED")
+        self.assertIn("RTX PRO 4500 Blackwell", outcome[1])
+        self.assertIn("RTX 3090", outcome[1])
+
+    def test_no_kernels_on_the_requested_gpu_still_fails(self):
+        outcome = self._cuda_step(False, BLACKWELL_OUTPUT.replace(
+            "NVIDIA RTX PRO 4500 Blackwell", "NVIDIA GeForce RTX 3090"))
+        self.assertEqual(outcome[0], "FAIL")
+
+    def test_other_errors_on_another_gpu_still_fail(self):
+        outcome = self._cuda_step(False, BLACKWELL_OUTPUT.replace(
+            "no kernel image is available", "out of memory"))
+        self.assertEqual(outcome[0], "FAIL")
+
+    def test_without_a_requested_instance_nothing_changes(self):
+        outcome = self._cuda_step(False, BLACKWELL_OUTPUT, instance="")
+        self.assertEqual(outcome[0], "FAIL")
+
+    def test_catalog_names_match_the_driver_names(self):
+        for gpu_id, driver in (
+            ("NVIDIA GeForce RTX 3090", "NVIDIA GeForce RTX 3090"),
+            ("NVIDIA A100-SXM4-80GB", "NVIDIA A100-SXM4-80GB"),
+            ("NVIDIA RTX 4000 Ada Generation", "NVIDIA RTX 4000 Ada Generation"),
+            ("NVIDIA RTX A5000", "NVIDIA RTX A5000"),
+        ):
+            with mock.patch.object(runner, "resolve_gpu_id", return_value=gpu_id):
+                self.assertEqual(
+                    runner._landed_on_other_gpu("x", f"dev0='{driver}' compute=8.6"), "",
+                    gpu_id)
+
+
+class InPodProbes(unittest.TestCase):
+    def test_curl_probe_retries_a_dns_miss(self):
+        self.assertIn("--retry-all-errors", checks._TLS_PROBE)
+
+    def test_certifi_probe_retries_network_but_not_certificate_errors(self):
+        program = checks.python_tls_check_command()
+        self.assertIn("isinstance(e.reason, ssl.SSLError)", program)
+        source = program.split("<<'PY'\n", 1)[1].rsplit("PY", 1)[0]
+        compile(source, "certifi_probe", "exec")
+
+
 class LogScan(unittest.TestCase):
     def _scan(self, ok, report):
         with mock.patch.object(runner, "scan_pod_logs_for_errors",

@@ -13,6 +13,7 @@ Two functions, both called from `test_images.py:main`:
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from typing import Optional
@@ -343,8 +344,32 @@ def _classify_non_running(
     return "FAIL", f"pod entered {state} state: {detail}"
 
 
+_NO_KERNEL_IMAGE = "no kernel image is available for execution on the device"
+_DEVICE_NAME_RE = re.compile(r"dev0='([^']+)'")
+
+
+def _normalize_gpu(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower().replace("nvidia", "").replace("geforce", ""))
+
+
+def _landed_on_other_gpu(instance: str, output: str) -> str:
+    """The GPU the pod got, when Runpod placed it on a different model than
+    the one requested; '' otherwise.
+
+    CI asked for an RTX 3090 and got an RTX PRO 4500 Blackwell, where a
+    cu129 torch has no kernels: that verdict is about a GPU the test never
+    meant to cover, so the caller moves on instead of failing the image."""
+    match = _DEVICE_NAME_RE.search(output)
+    if not (instance and match):
+        return ""
+    wanted = _normalize_gpu(resolve_gpu_id(instance))
+    got = match.group(1)
+    return "" if wanted and wanted in _normalize_gpu(got) else got
+
+
 def _run_cuda_step(
     endpoint: SshEndpoint, image: str, group: str, pod_id: str,
+    instance: str = "",
 ) -> Optional[_Outcome]:
     """Per-group CUDA/GPU functional check — the real "does this image
     actually work" gate, distinct from "did it boot". Returns the FAIL
@@ -358,6 +383,17 @@ def _run_cuda_step(
     for line in (output or "").splitlines():
         log(f"  {line}", indent=2)
     if not ok:
+        other = (
+            _landed_on_other_gpu(instance, output)
+            if _NO_KERNEL_IMAGE in (output or "") else ""
+        )
+        if other:
+            detail = (
+                f"requested {instance} but Runpod placed the pod on {other}, "
+                "where this image has no CUDA kernels"
+            )
+            log(f"cuda check: {detail} -- UNVERIFIED (trying next instance type)", indent=2)
+            return "UNVERIFIED", detail
         log("cuda check FAILED -- image broken", indent=2)
         dump_pod_logs(pod_id, image)
         return "FAIL", "CUDA/GPU functional check failed"
@@ -832,7 +868,7 @@ def test_pair(
 
     outcome: _Outcome = ("FAIL", "")
     try:
-        outcome = _check_pod(pod_id, image, group)
+        outcome = _check_pod(pod_id, image, group, instance)
     except Exception:
         if not expired.is_set():
             raise
@@ -864,7 +900,9 @@ def test_pair(
 
 
 
-def _check_pod(pod_id: str, image: str, group: str) -> _Outcome:
+def _check_pod(
+    pod_id: str, image: str, group: str, instance: str = "",
+) -> _Outcome:
     """Wait for the pod and run every check in order. The caller owns the
     pod's deletion and its spend."""
     state, wait_detail, endpoint = wait_for_running(pod_id)
@@ -901,7 +939,7 @@ def _check_pod(pod_id: str, image: str, group: str) -> _Outcome:
         )
     else:
         label = ""
-    outcome = _run_cuda_step(endpoint, image, group, pod_id)
+    outcome = _run_cuda_step(endpoint, image, group, pod_id, instance)
     if label:
         _record_step(label, outcome)
     if outcome is not None:

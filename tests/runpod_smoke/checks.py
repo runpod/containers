@@ -658,8 +658,10 @@ def _sh_quote_list(values: tuple[str, ...] | list[str]) -> str:
 _TLS_PROBE = (
     # HEAD, not GET: this only has to validate the TLS chain against the
     # trust store, and pypi.org/simple/ is a ~50MB index that times out on a
-    # slow pod if downloaded in full.
-    "curl -fsS --max-time 30 -I https://pypi.org/simple/ -o /dev/null; "
+    # slow pod if downloaded in full. Retried: CI saw a pod's DNS miss
+    # pypi.org once; a trust-store failure still fails, just after retries.
+    "curl -fsS --max-time 30 --retry 3 --retry-all-errors --retry-delay 5 "
+    "-I https://pypi.org/simple/ -o /dev/null; "
     "echo 'https fetch ok'"
 )
 
@@ -796,7 +798,7 @@ def python_tls_check_command(
     whose application runs in a virtualenv with its own certifi.
     """
     program = (
-        "import ssl, sys, urllib.request\n"
+        "import ssl, sys, time, urllib.error, urllib.request\n"
         "import certifi\n"
         "bundle = certifi.where()\n"
         "print('certifi', certifi.__version__, bundle)\n"
@@ -815,9 +817,18 @@ def python_tls_check_command(
         "    sys.exit(1)\n"
         "print(f'certifi bundle clean ({len(revoked)} name(s) checked)')\n"
         "ctx = ssl.create_default_context(cafile=bundle)\n"
-        "with urllib.request.urlopen('https://pypi.org/simple/',\n"
-        "                            context=ctx, timeout=30) as r:\n"
-        "    assert r.status == 200, f'pypi returned {r.status}'\n"
+        # A network miss is retried; a certificate error is the finding.
+        "for attempt in range(1, 5):\n"
+        "    try:\n"
+        "        with urllib.request.urlopen('https://pypi.org/simple/',\n"
+        "                                    context=ctx, timeout=30) as r:\n"
+        "            assert r.status == 200, f'pypi returned {r.status}'\n"
+        "        break\n"
+        "    except urllib.error.URLError as e:\n"
+        "        if isinstance(e.reason, ssl.SSLError) or attempt == 4:\n"
+        "            raise\n"
+        "        print(f'pypi fetch failed ({e.reason}), retrying in 5s')\n"
+        "        time.sleep(5)\n"
         "print('https fetch via certifi ok')\n"
     )
     if venv_activate:
