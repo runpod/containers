@@ -142,6 +142,15 @@ carried over. Once it works, you can delete `filebrowser.db` and
 `JUPYTER_PASSWORD` is the login token; "Start Jupyter notebook" sets it for
 you. With `JUPYTER_DISABLE_AUTH=true`, anyone with the URL gets a root shell.
 
+Browser pages may call JupyterLab only from the pod's own `:8888` proxy URL.
+Pages on other origins, including this pod's `:8188` and `:8080`, get `403`.
+To allow more, set `JUPYTER_ALLOW_ORIGIN_PAT` to a regex of their origins,
+e.g. `https://colab\.research\.google\.com`. Non-browser clients are not
+affected.
+
+If something else already holds port 8888, JupyterLab exits (see
+`/jupyter.log`) instead of moving to another port the proxy can't reach.
+
 ## Pre-installed custom nodes
 
 - ComfyUI-KJNodes

@@ -1,4 +1,5 @@
-"""Every template's start.sh must treat the JupyterLab token the same way.
+"""Every template's start.sh must treat the JupyterLab token and allowed
+origins the same way.
 
 Two independent scripts launch Jupyter: container-template/start.sh (copied
 into official-templates/base, so pytorch, rocm, autoresearch and
@@ -42,20 +43,27 @@ printf '%s\\n' "$*" >> "$RECORD"
 """
 
 
-def extract_start_jupyter(script: Path) -> str:
-    body = re.search(
-        r"^start_jupyter\(\) \{.*?^\}", script.read_text(), re.S | re.M
-    )
-    if not body:
-        raise AssertionError(
-            f"{script}: no start_jupyter() function found. If it was renamed, "
-            "update this test — the Jupyter token rules still have to hold."
-        )
-    return body.group(0)
+# start_jupyter and the helpers it calls. A helper left out is "command not
+# found" in `bash -c`, which has no set -e, so its rule would silently pass.
+FUNCTIONS = ["jupyter_origin_args", "start_jupyter"]
+
+
+def extract_functions(script: Path) -> str:
+    text = script.read_text()
+    bodies = []
+    for name in FUNCTIONS:
+        body = re.search(rf"^{name}\(\) \{{.*?^\}}", text, re.S | re.M)
+        if not body:
+            raise AssertionError(
+                f"{script}: no {name}() function found. If it was renamed, "
+                "update this test — the Jupyter rules still have to hold."
+            )
+        bodies.append(body.group(0))
+    return "\n".join(bodies)
 
 
 def run_start_jupyter(script_rel: str, env: dict, sandbox: Path) -> object:
-    """Run the real start_jupyter under `env`; return the token, or NOT_STARTED."""
+    """Run the real start_jupyter under `env`; return its argv, or NOT_STARTED."""
     work = Path(tempfile.mkdtemp(dir=sandbox))
     record = work / "argv"
     bindir = work / "bin"
@@ -65,7 +73,7 @@ def run_start_jupyter(script_rel: str, env: dict, sandbox: Path) -> object:
         stub.write_text(STUB)
         stub.chmod(0o755)
 
-    func = extract_start_jupyter(REPO_ROOT / script_rel)
+    func = extract_functions(REPO_ROOT / script_rel)
     for path in SANDBOXED_PATHS:
         func = func.replace(path, str(work) + path)
 
@@ -88,18 +96,11 @@ def run_start_jupyter(script_rel: str, env: dict, sandbox: Path) -> object:
 
     if not record.exists() or not record.read_text().strip():
         return NOT_STARTED
-    argv = record.read_text()
-    token = re.search(r"--IdentityProvider\.token=(\S*)", argv)
-    if not token:
-        raise AssertionError(
-            f"{script_rel}: jupyter was started without an "
-            f"--IdentityProvider.token argument at all: {argv!r}"
-        )
-    return token.group(1)
+    return record.read_text()
 
 
-class JupyterTokenContract(unittest.TestCase):
-    """The same rules, asserted against every template start script."""
+class StartJupyterCase(unittest.TestCase):
+    """Runs start_jupyter from each script in a shared sandbox."""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -110,8 +111,33 @@ class JupyterTokenContract(unittest.TestCase):
     def tearDownClass(cls) -> None:
         cls._tmp.cleanup()
 
+    def argv_for(self, script: str, env: dict) -> str:
+        argv = run_start_jupyter(script, env, self.sandbox)
+        self.assertIsNot(argv, NOT_STARTED, f"{script}: jupyter did not start")
+        return argv
+
     def token_for(self, script: str, env: dict) -> object:
-        return run_start_jupyter(script, env, self.sandbox)
+        argv = run_start_jupyter(script, env, self.sandbox)
+        if argv is NOT_STARTED:
+            return argv
+        token = re.search(r"--IdentityProvider\.token=(\S*)", argv)
+        if not token:
+            raise AssertionError(
+                f"{script}: jupyter was started without an "
+                f"--IdentityProvider.token argument at all: {argv!r}"
+            )
+        return token.group(1)
+
+    def origin_pat_for(self, script: str, env: dict) -> object:
+        """The allow_origin_pat value, or None. Fails on allow_origin=."""
+        argv = self.argv_for(script, {"JUPYTER_PASSWORD": "x", **env})
+        self.assertNotIn("--ServerApp.allow_origin=", argv)
+        pat = re.search(r"--ServerApp\.allow_origin_pat=(\S*)", argv)
+        return pat.group(1) if pat else None
+
+
+class JupyterTokenContract(StartJupyterCase):
+    """The same rules, asserted against every template start script."""
 
     def test_no_password_does_not_start_jupyter(self) -> None:
         """Rule 1. The regression TEM-89 introduced: with nothing set, the
@@ -175,6 +201,65 @@ class JupyterTokenContract(unittest.TestCase):
                     "",
                 )
 
+
+POD = "https://abc123-8888.proxy.runpod.net"
+COLAB = r"https://colab\.research\.google\.com"
+
+# (description, env, {origin: accepted}). None instead of a dict means no
+# allow_origin_pat flag at all, leaving only Jupyter's same-origin check.
+ORIGIN_CASES = [
+    ("pod's own proxy URL, prod and dev, ID case-folded",
+     {"RUNPOD_POD_ID": "ABC123"},
+     {POD: True,
+      "https://abc123-8888.dev-proxy.runpod.net": True,
+      "https://xyz789-8888.proxy.runpod.net": False,
+      "https://abc123-8188.proxy.runpod.net": False,
+      "https://xabc123-8888.proxy.runpod.net": False,
+      "http://abc123-8888.proxy.runpod.net": False,
+      POD + ".evil.com": False}),
+    ("no pod ID", {}, None),
+    ("empty pod ID", {"RUNPOD_POD_ID": ""}, None),
+    ("regex metacharacters in pod ID are not spliced in",
+     {"RUNPOD_POD_ID": "a.b|*"}, None),
+    ("opt-in adds an origin and keeps the pod's own",
+     {"RUNPOD_POD_ID": "abc123", "JUPYTER_ALLOW_ORIGIN_PAT": COLAB},
+     {POD: True,
+      "https://colab.research.google.com": True,
+      "https://colab.research.google.com.evil.com": False,
+      "https://xyz789-8888.proxy.runpod.net": False}),
+    ("opt-in alone, without a pod ID",
+     {"JUPYTER_ALLOW_ORIGIN_PAT": COLAB},
+     {"https://colab.research.google.com": True,
+      "https://colab.research.google.com.evil.com": False,
+      POD: False}),
+    ("opt-in alternation cannot escape the anchor",
+     {"RUNPOD_POD_ID": "abc123", "JUPYTER_ALLOW_ORIGIN_PAT": "https://a\\.com|https://b\\.com"},
+     {"https://a.com": True,
+      "https://b.com": True,
+      "https://a.com.evil.com": False}),
+]
+
+
+class JupyterOriginContract(StartJupyterCase):
+    """Rules for which browser origins JupyterLab accepts (STO-1385)."""
+
+    def test_allowed_origins(self) -> None:
+        """Rule 6. Only the pod's own :8888 proxy URL, plus whatever
+        JUPYTER_ALLOW_ORIGIN_PAT names, may make cross-origin calls.
+        re.match, not fullmatch: jupyter_server before the CVE-2026-40110 fix
+        only anchors the start, so the pattern must anchor its own end."""
+        for script in SCRIPTS:
+            for desc, env, origins in ORIGIN_CASES:
+                with self.subTest(script=script, case=desc):
+                    pat = self.origin_pat_for(script, env)
+                    if origins is None:
+                        self.assertIsNone(pat)
+                        continue
+                    self.assertIsNotNone(pat)
+                    for origin, accepted in origins.items():
+                        self.assertEqual(
+                            bool(re.match(pat, origin)), accepted, origin
+                        )
 
 if __name__ == "__main__":
     unittest.main()

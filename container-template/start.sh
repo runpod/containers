@@ -82,13 +82,23 @@ export_env_vars() {
 # Jupyter refuses a cross-origin request or websocket unless Origin matches
 # Host or the allow list. Behind Runpod's proxy, Host is the node's internal
 # address, so the pod's public proxy URL has to be allowed by name. Nothing
-# broader: other proxy origins must not reach this Jupyter (STO-1385).
-# Without a pod ID (plain docker run) only the same-origin check applies.
+# broader by default: other proxy origins must not reach this Jupyter
+# (STO-1385). Without a pod ID (plain docker run) only the same-origin check
+# applies.
+#
+# JUPYTER_ALLOW_ORIGIN_PAT is a regex of further origins to accept (Colab's
+# local runtime, a dashboard on another port). It is added to the pod's own
+# origin, never replaces it, so setting it cannot lock out the console. It
+# is anchored at the end: older jupyter_server matches only a prefix, so
+# colab\.research\.google\.com would also admit ….google.com.evil.com.
 jupyter_origin_args() {
     origin_args=()
-    local pod_id=${RUNPOD_POD_ID,,}
-    [[ $pod_id =~ ^[a-z0-9]+$ ]] || return 0
-    origin_args=("--ServerApp.allow_origin_pat=https://${pod_id}-${1}\.(dev-)?proxy\.runpod\.net$")
+    local pod_id=${RUNPOD_POD_ID,,} pats=()
+    [[ $pod_id =~ ^[a-z0-9]+$ ]] && pats+=("https://${pod_id}-${1}\.(dev-)?proxy\.runpod\.net$")
+    [[ ${JUPYTER_ALLOW_ORIGIN_PAT:-} ]] && pats+=("(?:${JUPYTER_ALLOW_ORIGIN_PAT})$")
+    (( ${#pats[@]} )) || return 0
+    local IFS='|'
+    origin_args=("--ServerApp.allow_origin_pat=${pats[*]}")
 }
 
 # Start jupyter lab
