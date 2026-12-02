@@ -34,8 +34,9 @@ inputs:
     default: "30"
   retry-on:
     description: >-
-      Extended regex matched against the last 80 lines of bake output; only a
-      matching failure is retried.
+      Extended regex matched against bake output from the first `ERROR:`
+      line on (the whole output if there is none); only a matching failure
+      is retried.
     required: false
     default: >-
       Failed to fetch .*(5[0-9][0-9] |[Cc]onnection|timed out|unexpected size|Hash Sum mismatch)|Mirror sync in progress|(500 Internal Server Error|502 Bad Gateway|503 Service Unavailable|504 Gateway Time-?out)|returned error: 5[0-9][0-9]|unexpected status( code)?:? 5[0-9][0-9]|unexpected commit digest|unknown blob|lease "[^"]*": not found|IncompleteRead|ReadTimeoutError|Read timed out|i/o timeout|TLS handshake timeout|connection reset by peer|Temporary failure (in name resolution|resolving)|Could not resolve host|Connection timed out|error reading from server: EOF|rpc error: code = Unavailable|connect: connection refused|does not have a Release file
