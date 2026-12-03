@@ -22,6 +22,7 @@ from unittest import mock
 
 from runpod_smoke import (
     api, checks, cluster, cluster_checks, cluster_report, cluster_runner, config,
+    runner,
 )
 
 
@@ -75,6 +76,17 @@ class GraphqlErrors(unittest.TestCase):
         with mock.patch.object(api, "_send", return_value=(200, payload)):
             status, data = api.graphql("q")
         self.assertEqual(api.classify_error(status, data), "UNAVAILABLE")
+
+    def test_account_gpu_cap_is_quota(self):
+        """Not FATAL: it clears as other jobs' pods are terminated."""
+        detail = ("This account's plan allows 48 concurrent GPUs across Pods "
+                  "and Serverless; 48 are in use. Upgrade the plan or free "
+                  "capacity to deploy more.")
+        for status in (400, 409):
+            with self.subTest(status=status):
+                self.assertEqual(
+                    api.classify_error(status, {"detail": detail}), "QUOTA"
+                )
 
     def test_server_error_stays_transient(self):
         payload = {"errors": [{"message": "boom"}]}
@@ -579,6 +591,51 @@ class ClusterTypes(unittest.TestCase):
         self.assertEqual(out[:2], (None, "UNAVAILABLE"))
 
 
+class GpuQuotaWait(unittest.TestCase):
+    """The account's GPU cap is waited out without spending CREATE_RETRIES."""
+
+    QUOTA = (None, "QUOTA", "plan allows 48 concurrent GPUs")
+
+    def _patches(self, max_wait=180):
+        return (
+            mock.patch.object(config, "QUOTA_WAIT", 60),
+            mock.patch.object(config, "QUOTA_MAX_WAIT", max_wait),
+            mock.patch.object(config, "CREATE_RETRIES", 1),
+            mock.patch.object(runner.time, "sleep"),
+        )
+
+    def _pod(self, results, max_wait=180):
+        create = mock.Mock(side_effect=results)
+        p = self._patches(max_wait)
+        with p[0], p[1], p[2], p[3] as sleep, \
+             mock.patch.object(runner, "create_pod", create):
+            out = runner._create_pod_with_retries("img", "gpu1", "g", False, "g")
+        return out, create.call_count, sleep
+
+    def test_pod_waits_then_creates(self):
+        out, calls, sleep = self._pod([self.QUOTA, self.QUOTA, ("p1", "", "")])
+        self.assertEqual(out, ("p1", "", ""))
+        self.assertEqual(calls, 3)
+        self.assertEqual(sleep.call_count, 2)
+
+    def test_pod_gives_up_after_max_wait(self):
+        out, calls, _ = self._pod([self.QUOTA] * 10, max_wait=120)
+        self.assertEqual(out[1], "CREATE_FAIL")
+        self.assertIn("concurrent GPUs", out[2])
+        self.assertEqual(calls, 3)
+
+    def test_cluster_waits_then_creates(self):
+        create = mock.Mock(side_effect=[self.QUOTA, ("c1", "", "")])
+        p = self._patches()
+        with p[0], p[1], p[2], p[3], \
+             mock.patch.object(cluster_runner, "create_cluster", create):
+            out = cluster_runner._create_one_type(
+                "img", "NVIDIA L4", "g", 2, 1, "SLURM",
+            )
+        self.assertEqual(out, ("c1", "", ""))
+        self.assertEqual(create.call_count, 2)
+
+
 class ExcludedDataCenter(unittest.TestCase):
     """createCluster still places on a stopped dev host (K3S-POC)."""
 
@@ -675,6 +732,29 @@ class SlurmLogScan(unittest.TestCase):
         ]
         ok, report = self._scan(variants)
         self.assertTrue(ok, report)
+
+    def test_unmounted_cgroup_controller_lines_are_ignored(self):
+        """Hosts whose cgroup v1 container lacks cpuset/memory (STO-1385 CI)."""
+        unmounted = [
+            "[2026-12-03T18:20:44.694] error: unable to open "
+            "'/sys/fs/cgroup/cpuset/tasks' for reading : No such file or directory",
+            "[2026-12-03T18:20:44.694] error: cgroup namespace 'cpuset' "
+            "not mounted. aborting",
+            "[2026-12-03T18:20:44.694] error: unable to open "
+            "'/sys/fs/cgroup/memory/tasks' for reading : No such file or directory",
+            "[2026-12-03T18:20:44.694] error: cgroup namespace 'memory' "
+            "not mounted. aborting",
+        ]
+        ok, report = self._scan(unmounted)
+        self.assertTrue(ok, report)
+        self.assertIn("4 expected line(s) ignored", report)
+
+    def test_other_unmounted_cgroup_controllers_fail(self):
+        ok, _ = self._scan([
+            "[2026-12-03T18:20:44.694] error: cgroup namespace 'devices' "
+            "not mounted. aborting",
+        ])
+        self.assertFalse(ok)
 
     def test_other_cgroup_errors_fail(self):
         other = ("[2026-11-11T07:49:25.426] error: "

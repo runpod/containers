@@ -197,15 +197,22 @@ _TRANSIENT_RE = re.compile(
     re.IGNORECASE,
 )
 
+# The account-wide cap on concurrent GPUs. A full test matrix plus other
+# PRs' runs reaches it, and it clears as their pods are terminated, which
+# takes minutes rather than the seconds a TRANSIENT retry waits.
+_QUOTA_RE = re.compile(r"plan\s+allows\s+\d+\s+concurrent\s+GPUs", re.IGNORECASE)
+
 # Retry these regardless of body: 429 is rate limiting, 5xx is the API
 # itself, 0 is a transport failure that may not have reached the API.
 _TRANSIENT_STATUSES = {_TRANSPORT_ERROR, 429, 500, 502, 503, 504}
 
 
 def classify_error(status: int, data: object) -> str:
-    """Map a failed response to 'UNAVAILABLE', 'TRANSIENT' or 'FATAL'.
+    """Map a failed response to 'UNAVAILABLE', 'QUOTA', 'TRANSIENT' or 'FATAL'.
 
     UNAVAILABLE — no capacity for this instance; caller tries the next one.
+    QUOTA       — the account's concurrent-GPU cap; wait for other tests to
+                  free GPUs, then retry the same request.
     TRANSIENT   — worth retrying the same request.
     FATAL       — bad request, auth, missing image; retrying won't help.
 
@@ -220,6 +227,8 @@ def classify_error(status: int, data: object) -> str:
     if status in _TRANSIENT_STATUSES:
         return "TRANSIENT"
     detail = str(data.get("detail") or "") if isinstance(data, dict) else ""
+    if detail and _QUOTA_RE.search(detail):
+        return "QUOTA"
     if detail and _UNAVAILABLE_RE.search(detail):
         return "UNAVAILABLE"
     if detail and _TRANSIENT_RE.search(detail):

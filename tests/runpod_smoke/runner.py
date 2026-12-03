@@ -159,6 +159,24 @@ def _log_attempt_header(
     return False, gpu_id
 
 
+def _wait_for_gpu_quota(raw: str, waited: int) -> Optional[int]:
+    """Sleep once while the account is at its concurrent-GPU cap.
+
+    Returns the total seconds waited so far, or None once QUOTA_MAX_WAIT is
+    spent and the caller should give up. Shared by the pod and cluster
+    create loops."""
+    if waited >= config.QUOTA_MAX_WAIT:
+        return None
+    log(
+        f"account GPU limit reached ({raw[:120]}), waiting "
+        f"{config.QUOTA_WAIT}s for other tests to free GPUs "
+        f"({waited}/{config.QUOTA_MAX_WAIT}s waited)",
+        indent=2,
+    )
+    time.sleep(config.QUOTA_WAIT)
+    return waited + config.QUOTA_WAIT
+
+
 def _create_pod_with_retries(
     image: str, instance: str, gpu_id: str, is_cpu: bool, group: str,
     cuda_pin: str = "", cloud: str = "",
@@ -187,7 +205,10 @@ def _create_pod_with_retries(
     )
     dc_ids = cpu_candidate.data_center_ids if cpu_candidate else ""
     raw = ""
-    for attempt in range(1, config.CREATE_RETRIES + 1):
+    attempt = 0
+    quota_waited = 0
+    while attempt < config.CREATE_RETRIES:
+        attempt += 1
         # New name on each attempt — Runpod may keep a server-side record
         # of rejected names briefly, and unique names also make logs
         # unambiguous.
@@ -217,6 +238,12 @@ def _create_pod_with_retries(
         if kind == "UNAVAILABLE":
             log(f"instance unavailable, will try next ({raw[:120]})", indent=2)
             return None, "UNAVAILABLE", ""
+        if kind == "QUOTA":
+            waited = _wait_for_gpu_quota(raw, quota_waited)
+            if waited is not None:
+                quota_waited = waited
+                attempt -= 1
+                continue
         if kind == "TRANSIENT" and attempt < config.CREATE_RETRIES:
             backoff = config.CREATE_RETRY_BACKOFF * attempt
             log(

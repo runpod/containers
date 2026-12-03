@@ -118,6 +118,12 @@ ON_SKIP: str = _coerce_on_skip(os.environ.get("ON_SKIP", "fail"))
 # shortage errors are NOT retried (we move on to the next instance instead).
 CREATE_RETRIES = int(os.environ.get("CREATE_RETRIES", "3"))
 CREATE_RETRY_BACKOFF = int(os.environ.get("CREATE_RETRY_BACKOFF", "10"))
+# The account's concurrent-GPU cap (api.classify_error's QUOTA) is waited
+# out separately and does not use up CREATE_RETRIES: it clears as other
+# jobs' pods are terminated. Poll every QUOTA_WAIT seconds for at most
+# QUOTA_MAX_WAIT, well inside the 90-minute test job timeout.
+QUOTA_WAIT = int(os.environ.get("QUOTA_WAIT", "60"))
+QUOTA_MAX_WAIT = int(os.environ.get("QUOTA_MAX_WAIT", "1200"))
 
 # Whole-job retries for SKIP / UNVERIFIED (every candidate had no capacity,
 # or the host never answered). After the first pass, those jobs — and only
@@ -223,15 +229,21 @@ LOG_API_TAIL_VERBOSE = int(os.environ.get("LOG_API_TAIL_VERBOSE", "5000"))
 # save file" once per state file. slurmd 26.05 logs "Cannot find slurmd
 # cpu/memory cgroup" because the platform's slurm.conf enables the cgroup
 # plugin and the pod is a cgroup v1 container with no slurmd cgroup to find;
-# jobs still run, just without cgroup limits. That is the platform config,
-# not the image, so only those two exact lines are dropped. Empty disables
-# the filter.
+# jobs still run, just without cgroup limits. On hosts whose cgroup v1
+# container lacks the cpuset and memory controllers altogether, the same
+# plugin logs "unable to open '/sys/fs/cgroup/<c>/tasks'" and "cgroup
+# namespace '<c>' not mounted. aborting" instead, and srun still runs on
+# every node. That is the platform config and the host, not the image, so
+# only those exact lines are dropped. Empty disables the filter.
 LOG_ERROR_IGNORE = os.environ.get(
     "LOG_ERROR_IGNORE",
     r"^\s*slurmctld: error: (?:Could not open \w+ state file"
     r"|NOTE: Trying backup state save file)"
     r"|^\s*(?:\[[^\]]+\]\s*)?(?:slurmd:\s*)?"
-    r"error: Cannot find slurmd (?:cpu|memory) cgroup\s*$",
+    r"error: (?:Cannot find slurmd (?:cpu|memory) cgroup"
+    r"|unable to open '/sys/fs/cgroup/(?:cpuset|memory)/tasks' for reading"
+    r" : No such file or directory"
+    r"|cgroup namespace '(?:cpuset|memory)' not mounted\. aborting)\s*$",
 )
 
 # System logs contain host-side failures that never reach container stdout:

@@ -59,6 +59,7 @@ from .runner import (
     _run_jupyter_steps,
     _run_log_scan_step,
     _set_host_cuda,
+    _wait_for_gpu_quota,
 )
 
 
@@ -121,7 +122,10 @@ def _create_one_type(
 ) -> tuple[Optional[str], str, str]:
     """One cluster type, with runner._create_pod_with_retries' policy."""
     raw = ""
-    for attempt in range(1, config.CREATE_RETRIES + 1):
+    attempt = 0
+    quota_waited = 0
+    while attempt < config.CREATE_RETRIES:
+        attempt += 1
         # `smoketest-<epoch>-` is what reap_clusters.py keys on.
         name = (
             f"smoketest-{int(time.time())}-"
@@ -136,6 +140,12 @@ def _create_one_type(
         if kind == "UNAVAILABLE":
             log(f"no {cluster_type} capacity ({raw[:160]})", indent=2)
             return None, "UNAVAILABLE", ""
+        if kind == "QUOTA":
+            waited = _wait_for_gpu_quota(raw, quota_waited)
+            if waited is not None:
+                quota_waited = waited
+                attempt -= 1
+                continue
         if kind == "TRANSIENT" and attempt < config.CREATE_RETRIES:
             backoff = config.CREATE_RETRY_BACKOFF * attempt
             log(
