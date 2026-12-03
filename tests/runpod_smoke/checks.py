@@ -1465,6 +1465,21 @@ def run_jupyter_static_check(pod_id: str) -> tuple[bool, str]:
     return False, "\n".join(lines)
 
 
+def foreign_origins(pod_id: str) -> list[str]:
+    """Origins the pod's Jupyter must refuse, attacker's view first.
+
+    The STO-1385 attack is a page on another pod behind the same proxy, so
+    the sibling pod's `:8888` and this pod's other ports go through the real
+    proxy domain, not only an unrelated site.
+    """
+    sibling = "zzzzzzzzzzzzzz" if pod_id != "zzzzzzzzzzzzzz" else "yyyyyyyyyyyyyy"
+    return [
+        config.proxy_url(sibling, 8888),
+        config.proxy_url(pod_id, 8188),
+        "https://evil.example",
+    ]
+
+
 def run_jupyter_origin_check(pod_id: str) -> tuple[bool, str]:
     """Check Jupyter's origin allow list the way a browser meets it.
 
@@ -1474,8 +1489,8 @@ def run_jupyter_origin_check(pod_id: str) -> tuple[bool, str]:
     cookie requests are origin-checked — for API calls (404 on refusal) and
     kernel/terminal websockets (403) by the same rule. So: log in with the
     token, then send `/api/status` with the cookie and an Origin. The pod's
-    own proxy origin must get 200 (else kernels never connect), and a
-    foreign origin must not (STO-1385). Returns (ok, log).
+    own proxy origin must get 200 (else kernels never connect), and none of
+    `foreign_origins` may (STO-1385). Returns (ok, log).
     """
     base = config.proxy_url(pod_id, 8888)
     opener = urllib.request.build_opener(
@@ -1509,12 +1524,12 @@ def run_jupyter_origin_check(pod_id: str) -> tuple[bool, str]:
                 "terminals will not connect from the console"
             )
             return False, "\n".join(lines)
-        foreign = "https://evil.example"
-        code = status(foreign)
-        lines.append(f"Origin {foreign}: HTTP {code}")
-        if code == 200:
-            lines.append("FAIL: a foreign origin is accepted -- allow list not applied")
-            return False, "\n".join(lines)
+        for foreign in foreign_origins(pod_id):
+            code = status(foreign)
+            lines.append(f"Origin {foreign}: HTTP {code}")
+            if code == 200:
+                lines.append("FAIL: a foreign origin is accepted -- allow list not applied")
+                return False, "\n".join(lines)
     except OSError as exc:
         lines.append(f"FAIL: {type(exc).__name__}: {exc}")
         return False, "\n".join(lines)

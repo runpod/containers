@@ -12,11 +12,13 @@ import urllib.error
 from unittest import mock
 
 from runpod_smoke import config
-from runpod_smoke.checks import run_jupyter_origin_check
+from runpod_smoke.checks import foreign_origins, run_jupyter_origin_check
 
 
 POD = "abc123"
 OWN = config.proxy_url(POD, 8888)
+FOREIGN = foreign_origins(POD)
+REFUSED = {o: 404 for o in FOREIGN}
 
 
 class _Opener:
@@ -45,26 +47,38 @@ def _run(codes):
 
 
 class JupyterOriginCheck(unittest.TestCase):
+    def test_foreign_origins_include_the_proxy_attackers(self):
+        """The ticket's attacker is another pod on the same proxy domain."""
+        self.assertIn(config.proxy_url("zzzzzzzzzzzzzz", 8888), FOREIGN)
+        self.assertIn(config.proxy_url(POD, 8188), FOREIGN)
+        self.assertNotIn(OWN, FOREIGN)
+        self.assertNotIn(config.proxy_url("zzzzzzzzzzzzzz", 8888),
+                         foreign_origins("zzzzzzzzzzzzzz"))
+
     def test_own_origin_allowed_foreign_refused_passes(self):
-        ok, log, _ = _run({None: 200, OWN: 200, "https://evil.example": 404})
+        ok, log, _ = _run({None: 200, OWN: 200, **REFUSED})
         self.assertTrue(ok, log)
 
     def test_origin_requests_ride_the_cookie_not_the_token(self):
         """A token on the origin requests would skip the check under test."""
-        _, _, reqs = _run({None: 200, OWN: 200, "https://evil.example": 404})
+        _, _, reqs = _run({None: 200, OWN: 200, **REFUSED})
         self.assertIn("token=", reqs[0].full_url)
         self.assertEqual([r.get_header("Origin") for r in reqs[1:]],
-                         [OWN, "https://evil.example"])
+                         [OWN, *FOREIGN])
         for r in reqs[1:]:
             self.assertNotIn("token", r.full_url)
 
-    def test_allow_origin_star_fails(self):
-        ok, log, _ = _run({None: 200, OWN: 200, "https://evil.example": 200})
-        self.assertFalse(ok)
-        self.assertIn("foreign origin is accepted", log)
+    def test_any_accepted_foreign_origin_fails(self):
+        """allow_origin=*, or a pattern loose enough to admit a sibling pod."""
+        for accepted in FOREIGN:
+            with self.subTest(origin=accepted):
+                ok, log, _ = _run({None: 200, OWN: 200, **REFUSED, accepted: 200})
+                self.assertFalse(ok)
+                self.assertIn(f"Origin {accepted}: HTTP 200", log)
+                self.assertIn("foreign origin is accepted", log)
 
     def test_own_origin_refused_fails(self):
-        ok, log, _ = _run({None: 200, OWN: 404, "https://evil.example": 404})
+        ok, log, _ = _run({None: 200, OWN: 404, **REFUSED})
         self.assertFalse(ok)
         self.assertIn("own proxy origin is refused", log)
 
