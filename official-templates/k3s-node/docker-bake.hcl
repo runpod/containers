@@ -12,7 +12,7 @@ variable "RUNC_VERSION" {
 
 # The apt package version of nvidia-container-toolkit and its libraries.
 variable "NVIDIA_CTK_VERSION" {
-  default = "1.20.1-1"
+  default = "1.20.2-1"
 }
 
 group "default" {
