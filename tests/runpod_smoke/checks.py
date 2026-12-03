@@ -1542,6 +1542,25 @@ def run_jupyter_origin_check(pod_id: str) -> tuple[bool, str]:
     return True, "\n".join(lines)
 
 
+def jupyter_origin_diag_command() -> str:
+    """Shell snippet showing what the running Jupyter was given for origins.
+
+    Read from the Jupyter process itself, not the SSH session, whose env can
+    differ from what start.sh saw: whether RUNPOD_POD_ID reached it, and the
+    allow_origin flags it got. Only those flags are printed; the rest of the
+    command line carries the token.
+    """
+    return (
+        "pid=$(pgrep -o -f 'jupyter[- ]lab'); "
+        "if [ -z \"$pid\" ]; then echo 'no JupyterLab process'; else "
+        "echo \"jupyter pid $pid\"; "
+        "tr '\\0' '\\n' < /proc/$pid/environ | grep '^RUNPOD_POD_ID=' "
+        "|| echo 'RUNPOD_POD_ID not in jupyter env'; "
+        "tr '\\0' '\\n' < /proc/$pid/cmdline | grep -- '--ServerApp.allow_origin' "
+        "|| echo 'no allow_origin flags on jupyter command line'; fi"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Container logs via REST API (v2) + error scan
 # ---------------------------------------------------------------------------

@@ -31,6 +31,7 @@ from .checks import (
     dump_pod_logs,
     fetch_pod_cuda_version,
     host_incompatibility,
+    jupyter_origin_diag_command,
     pip_check_command,
     python_path_check_command,
     python_tls_check_command,
@@ -473,6 +474,9 @@ def _run_jupyter_steps(
             log("jupyter origin check passed", indent=2)
             return None
         log("jupyter origin check FAILED", indent=2)
+        _, diag = run_simple_check(endpoint, jupyter_origin_diag_command(), timeout=30)
+        for line in (diag or "").splitlines():
+            log(f"  {line}", indent=2)
         dump_pod_logs(pod_id, image)
         return "FAIL", "Jupyter origin allow list wrong (kernels/terminals break)"
 

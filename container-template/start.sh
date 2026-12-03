@@ -90,7 +90,10 @@ export_env_vars() {
 jupyter_origin_args() {
     origin_args=()
     local pod_id=${RUNPOD_POD_ID,,}
-    [[ $pod_id =~ ^[a-z0-9]+$ ]] || return 0
+    if [[ ! $pod_id =~ ^[a-z0-9]+$ ]]; then
+        echo "RUNPOD_POD_ID is unset or malformed: Jupyter will accept only same-origin requests" >&2
+        return 0
+    fi
     origin_args=("--ServerApp.allow_origin_pat=https://${pod_id}-${1}\.(dev-)?proxy\.runpod\.net$")
 }
 
