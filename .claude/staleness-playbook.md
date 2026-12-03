@@ -402,7 +402,7 @@ Three pins in `official-templates/k3s-node/docker-bake.hcl`. The image is built
 for **amd64 and arm64**, so the binary pins need a checksum per architecture, and
 those checksums sit in the target's `args` block rather than in `variable`s.
 
-- `K3S_VERSION` (`v1.37.1+k3s1`) plus the `K3S_SHA256_AMD64` / `K3S_SHA256_ARM64`
+- `K3S_VERSION` (`v1.37.2+k3s1`) plus the `K3S_SHA256_AMD64` / `K3S_SHA256_ARM64`
   args. The release assets are `k3s` (amd64) and `k3s-arm64` (arm64); upstream
   publishes their checksums as `sha256sum-amd64.txt` and `sha256sum-arm64.txt` on
   the same release, or run `sha256-url` against each binary.
@@ -426,7 +426,7 @@ those checksums sit in the target's `args` block rather than in `variable`s.
   `libnvidia-container-tools`, `libnvidia-container1`). Only bump to a version all
   four carry in NVIDIA's `libnvidia-container/stable/deb` repo.
 
-The README states "**runc 1.4.3**, in place of the 1.4.2 that this k3s release
+The README states "**runc 1.4.4**, in place of the 1.4.2 that this k3s release
 bundles". Update both numbers whenever the runc pin or the k3s release moves.
 
 ## sandbox-ubuntu
