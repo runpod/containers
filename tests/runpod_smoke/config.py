@@ -658,6 +658,11 @@ MAX_CUDA_COMBOS = int(os.environ.get("MAX_CUDA_COMBOS", "120"))
 # the Jupyter probes after the CUDA functional check.
 GROUP_TEST_JUPYTER: dict[str, bool] = {}
 
+# Per-group `exclude_instances` patterns (GPU display names, fnmatch), kept
+# after planning so a pod Runpod placed on an excluded GPU can be told apart
+# from a GPU the image is supposed to run on.
+GROUP_EXCLUDE_INSTANCES: dict[str, list[str]] = {}
+
 # Per-group opt-in for the torchvision/torchaudio/torchcodec part of the
 # CUDA check, from the `test_torch_packages:` manifest field.
 GROUP_TEST_TORCH_PACKAGES: dict[str, bool] = {}

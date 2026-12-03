@@ -42,11 +42,13 @@ retry() {
 # retry_if <attempts> <base-delay-seconds> <label> <ere> <command...>
 #   Like retry, but a failure is only retried when the command's output
 #   (stdout+stderr) matches the extended regex <ere>, so a deterministic
-#   error is not paid for twice. The match starts at the first line with
-#   `ERROR:`: buildx prints the failing step's last lines and its final
-#   `failed to solve` from there on, while a parallel bake keeps printing the
-#   other targets after it, so a fixed tail window can miss the cause. No
-#   `ERROR:` line (a killed or hung build) means the whole output is matched.
+#   error is not paid for twice. The match starts at buildx's own first error
+#   line (`#12 ERROR: ...` or `ERROR: ...`): from there on it prints the
+#   failing step's last lines and its final `failed to solve`, while a
+#   parallel bake keeps printing the other targets, so a fixed tail window can
+#   miss the cause. A step's own output carries a timestamp (`#12 3.4 ERROR:`),
+#   so pip noise from a step that succeeded does not move the start. No such
+#   line (a killed or hung build) means the whole output is matched.
 #   Output streams as it runs, for long builds; do not capture it with $(...).
 retry_if() {
   local max_attempts="$1" base_delay="$2" label="$3" pattern="$4"
@@ -61,8 +63,8 @@ retry_if() {
       rm -f "${log}"
       return 0
     fi
-    if grep -q 'ERROR:' "${log}"; then
-      cause="$(sed -n '/ERROR:/,$p' "${log}" | grep -Eo -m1 -- "${pattern}" || true)"
+    if grep -Eq '^(#[0-9]+ )?ERROR: ' "${log}"; then
+      cause="$(sed -nE '/^(#[0-9]+ )?ERROR: /,$p' "${log}" | grep -Eo -m1 -- "${pattern}" || true)"
     else
       cause="$(grep -Eo -m1 -- "${pattern}" "${log}" || true)"
     fi

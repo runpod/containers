@@ -190,6 +190,16 @@ _UNAVAILABLE_RE = re.compile(
     re.IGNORECASE,
 )
 
+_ACCOUNT_GPU_QUOTA_RE = re.compile(r"allows\s+\d+\s+concurrent\s+gpus", re.IGNORECASE)
+
+
+def is_account_gpu_quota(text: str) -> bool:
+    """The account-wide GPU cap, which reads as no capacity but is not one:
+    it frees up as other jobs' pods end, yet if it never does the image went
+    untested for a reason that has nothing to do with Runpod's stock."""
+    return bool(_ACCOUNT_GPU_QUOTA_RE.search(text or ""))
+
+
 _TRANSIENT_RE = re.compile(
     r"something\s+went\s+wrong"
     r"|please\s+try\s+again\s+later"

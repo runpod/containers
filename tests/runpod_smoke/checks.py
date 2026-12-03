@@ -284,11 +284,30 @@ def ssh_probe(endpoint: SshEndpoint, timeout: int = 8) -> tuple[bool, str]:
     return False, (r.stderr or r.stdout).strip()[:200]
 
 
-# ssh exits 255 on its own errors. Matching the message too keeps a remote
-# command that happens to exit 255 from being re-run as if it never started.
+def pid1_start_ticks(endpoint: SshEndpoint) -> str:
+    """When the container's PID 1 started (/proc/1/stat field 22), or '' if
+    it could not be read. A restarted container gets a new PID 1, so this
+    changes even when the container is back before the next probe."""
+    # Drop everything up to the comm field's ") " first: comm may hold spaces.
+    cmd = "sed 's/^.*) //' /proc/1/stat | cut -d' ' -f20"
+    try:
+        r = run_ssh(endpoint, cmd, 15)
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        return ""
+    lines = (r.stdout or "").strip().splitlines()
+    if r.returncode != 0 or not lines or not lines[-1].strip().isdigit():
+        return ""
+    return lines[-1].strip()
+
+
+# ssh exits 255 on its own errors. Only errors raised before the remote
+# command starts are listed: a connection reset or closed mid-run can come
+# after the check already ran, and re-running it would hide that. Matching the
+# message too keeps a command that happens to exit 255 from being re-run.
 _SSH_TRANSPORT_ERROR_RE = re.compile(
-    r"^ssh: |Permission denied \(publickey|Connection (?:timed out|refused"
-    r"|reset|closed)|kex_exchange_identification|Could not resolve hostname",
+    r"^ssh: connect to host |Permission denied \(publickey"
+    r"|Connection (?:timed out|refused)|kex_exchange_identification"
+    r"|Could not resolve hostname",
     re.IGNORECASE | re.MULTILINE,
 )
 

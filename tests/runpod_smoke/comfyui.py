@@ -594,10 +594,11 @@ def _manager_task_landed(base: str) -> bool:
     return False
 
 
-# Runpod's proxy is behind Cloudflare, which answers 524 once the pod takes
-# over 100s and 502/504 when it cannot reach it. The pod may still have done
-# the work, so these are handled like a timeout, not as the pod's answer.
-_PROXY_GAVE_UP = (502, 504, 524)
+# Runpod's proxy is behind Cloudflare, which answers 524 once the pod has
+# taken over 100s: the request reached ComfyUI and may still have been done,
+# so it is handled like a timeout. 502/504 can mean ComfyUI itself went
+# down mid-install, so they stay the pod's answer.
+_PROXY_GAVE_UP = (524,)
 
 
 def _manager_install_node(

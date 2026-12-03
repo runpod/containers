@@ -36,16 +36,37 @@ def _proc(returncode, stdout="", stderr=""):
 
 
 class HostStartFailure(unittest.TestCase):
-    def _classify(self, state, sys_lines):
-        diagnostics = PodDiagnostics(list(sys_lines), [], list(sys_lines))
+    def _classify(self, state, sys_lines, container_lines=(), auth="reg-123"):
+        diagnostics = PodDiagnostics(list(sys_lines), list(container_lines), list(sys_lines))
         with mock.patch.object(runner, "dump_pod_logs", return_value=diagnostics), \
+                mock.patch.object(runner.config, "REGISTRY_AUTH_ID", auth), \
                 mock.patch.object(runner, "log"):
             return runner._classify_non_running(state, "detail", "pod1", IMAGE)
 
     def test_refused_private_image_pull_is_unverified(self):
+        """With registry auth attached, the refusal is Runpod's dev key."""
         status, note = self._classify("TERMINAL", [PULL_REFUSED])
         self.assertEqual(status, "UNVERIFIED")
         self.assertIn("insufficient scopes", note)
+
+    def test_refused_pull_without_registry_auth_is_a_config_fail(self):
+        status, note = self._classify("TERMINAL", [PULL_REFUSED], auth="")
+        self.assertEqual(status, "FAIL")
+        self.assertIn("registry-auth-name", note)
+
+    def test_image_fault_after_the_host_error_still_fails(self):
+        status, note = self._classify("TERMINAL", [
+            PULL_REFUSED,
+            "exec /start.sh: exec format error",
+        ])
+        self.assertEqual(status, "FAIL")
+        self.assertIn("failed to start", note)
+
+    def test_container_that_ran_is_not_a_host_start_failure(self):
+        status, _ = self._classify(
+            "TERMINAL", [PULL_REFUSED], container_lines=["Starting Jupyter Lab..."],
+        )
+        self.assertEqual(status, "FAIL")
 
     def test_host_out_of_keyrings_is_unverified_not_an_oci_fail(self):
         status, note = self._classify("TERMINAL", [KEYRING_FULL])
@@ -92,6 +113,18 @@ class SshTransportRetry(unittest.TestCase):
         (r, _), calls = self._run([_proc(255, stdout="script exited 255")])
         self.assertEqual((r.returncode, calls), (255, 1))
 
+    def test_a_reset_mid_command_is_not_retried(self):
+        """The check may already have run; re-running would hide that."""
+        (r, notes), calls = self._run([
+            _proc(255, stdout="running CA check...",
+                  stderr="Connection to 1.2.3.4 closed by remote host."),
+        ])
+        self.assertEqual((r.returncode, calls, notes), (255, 1, []))
+        (r, _), calls = self._run([
+            _proc(255, stderr="client_loop: send disconnect: Connection reset by peer"),
+        ])
+        self.assertEqual((r.returncode, calls), (255, 1))
+
     def test_gives_up_after_the_attempts(self):
         err = _proc(255, stderr="ssh: connect to host h port 1: Connection refused")
         (r, notes), calls = self._run([err, err, err])
@@ -128,9 +161,10 @@ class SshTransportRetry(unittest.TestCase):
 
 
 class DwellReProbe(unittest.TestCase):
-    def _dwell(self, probes):
+    def _dwell(self, probes, starts=("100", "100")):
         endpoint = checks.SshEndpoint("1.2.3.4", 22)
         with mock.patch.object(runner, "ssh_probe", side_effect=probes) as probe, \
+                mock.patch.object(runner, "pid1_start_ticks", side_effect=list(starts)), \
                 mock.patch.object(runner, "dump_pod_logs"), \
                 mock.patch.object(runner, "log"), \
                 mock.patch.object(runner.time, "sleep"), \
@@ -142,6 +176,17 @@ class DwellReProbe(unittest.TestCase):
         outcome, calls = self._dwell([(False, "ssh probe timed out"), (True, "")])
         self.assertIsNone(outcome)
         self.assertEqual(calls, 2)
+
+    def test_a_restart_inside_the_retry_window_fails(self):
+        """Crashed and came back before a re-probe: PID 1 is new."""
+        outcome, _ = self._dwell([(False, "ssh probe timed out"), (True, "")],
+                                 starts=("100", "5100"))
+        self.assertEqual(outcome[0], "FAIL")
+        self.assertIn("restarted during", outcome[1])
+
+    def test_unreadable_start_time_does_not_fail(self):
+        outcome, _ = self._dwell([(True, "")], starts=("", ""))
+        self.assertIsNone(outcome)
 
     def test_a_crashed_container_still_fails(self):
         outcome, calls = self._dwell([(False, "ssh probe timed out")] * 3)
@@ -160,9 +205,14 @@ BLACKWELL_OUTPUT = (
 class WrongGpuPlacement(unittest.TestCase):
     """CI asked for an RTX 3090 and Runpod handed over a Blackwell card."""
 
-    def _cuda_step(self, ok, output, instance="RTX 3090"):
+    def _cuda_step(self, ok, output, instance="RTX 3090", excluded=("RTX PRO *", "B200*")):
         endpoint = checks.SshEndpoint("1.2.3.4", 22)
         with mock.patch.object(runner, "run_cuda_check", return_value=(ok, output)), \
+                mock.patch.dict(runner.config.GROUP_EXCLUDE_INSTANCES,
+                                {"base_gpu": list(excluded)}, clear=True), \
+                mock.patch.dict(runner.config.GPU_ID_MAP, {
+                    "RTX PRO 4500": "NVIDIA RTX PRO 4500 Blackwell",
+                    "RTX 3090": "NVIDIA GeForce RTX 3090"}, clear=True), \
                 mock.patch.object(runner, "cuda_check_command", return_value="python -"), \
                 mock.patch.object(runner, "resolve_gpu_id",
                                   return_value="NVIDIA GeForce RTX 3090"), \
@@ -170,11 +220,31 @@ class WrongGpuPlacement(unittest.TestCase):
                 mock.patch.object(runner, "log"):
             return runner._run_cuda_step(endpoint, IMAGE, "base_gpu", "pod1", instance)
 
-    def test_no_kernels_on_another_gpu_is_unverified(self):
+    def test_no_kernels_on_a_gpu_the_image_is_kept_off_is_unverified(self):
+        """exclude-instances-for keeps cu129 torch 2.12/2.13 off RTX PRO *."""
         outcome = self._cuda_step(False, BLACKWELL_OUTPUT)
         self.assertEqual(outcome[0], "UNVERIFIED")
         self.assertIn("RTX PRO 4500 Blackwell", outcome[1])
         self.assertIn("RTX 3090", outcome[1])
+
+    def test_no_kernels_on_a_gpu_the_image_should_support_fails(self):
+        """Nothing excludes Blackwell for this image, so it claims support:
+        a wheel without sm_120 kernels must not pass on the next instance."""
+        outcome = self._cuda_step(False, BLACKWELL_OUTPUT, excluded=("RTX 2000 Ada",))
+        self.assertEqual(outcome[0], "FAIL")
+
+    def test_manifest_exclusions_reach_the_runner(self):
+        import test_images as T
+        with mock.patch.dict(T.config.GROUP_EXCLUDE_INSTANCES, {}, clear=True), \
+                mock.patch.object(T, "log"):
+            T._apply_manifest_overrides(
+                {"base_gpu_scoped1": {"exclude_instances": ["RTX PRO *", "B200*"]}})
+            self.assertEqual(T.config.GROUP_EXCLUDE_INSTANCES["base_gpu_scoped1"],
+                             ["RTX PRO *", "B200*"])
+
+    def test_no_exclusions_at_all_fails(self):
+        outcome = self._cuda_step(False, BLACKWELL_OUTPUT, excluded=())
+        self.assertEqual(outcome[0], "FAIL")
 
     def test_no_kernels_on_the_requested_gpu_still_fails(self):
         outcome = self._cuda_step(False, BLACKWELL_OUTPUT.replace(
@@ -225,8 +295,17 @@ class LogScan(unittest.TestCase):
 
     def test_log_api_down_is_unverified(self):
         outcome = self._scan(False, "log scan UNVERIFIED — the log API returned "
-                                    "no container logs after 3 attempts")
+                                    "no container logs after 3 attempts (attempt #1: "
+                                    "fetch failed; attempt #2: fetch failed; attempt #3: "
+                                    "fetch failed)")
         self.assertEqual(outcome[0], "UNVERIFIED")
+
+    def test_an_image_that_logs_nothing_still_fails(self):
+        outcome = self._scan(False, "log scan UNVERIFIED — the log API returned "
+                                    "no container logs after 3 attempts (attempt #1: "
+                                    "fetch failed; attempt #2: 0 log lines; attempt #3: "
+                                    "0 log lines)")
+        self.assertEqual(outcome[0], "FAIL")
 
     def test_error_markers_still_fail(self):
         outcome = self._scan(False, "Traceback (most recent call last):")
@@ -288,6 +367,49 @@ class SweepSummary(unittest.TestCase):
     def test_release_gates_still_fail(self):
         code, _ = self._summary(f"{runner.HOST_START_FAILURE_NOTE}: x", "warn")
         self.assertEqual(code, 1)
+
+
+class AccountGpuQuota(unittest.TestCase):
+    QUOTA = ("This account's plan allows 48 concurrent GPUs across Pods and "
+             "Serverless; 48 are in use.")
+
+    def test_quota_is_recognised(self):
+        from runpod_smoke import api
+        self.assertTrue(api.is_account_gpu_quota(self.QUOTA))
+        self.assertFalse(api.is_account_gpu_quota("There are no longer any instances available"))
+
+    def test_skip_note_names_the_quota(self):
+        calls = iter([("UNAVAILABLE", runner.ACCOUNT_GPU_QUOTA_NOTE), ("UNAVAILABLE", "")])
+        with mock.patch.object(runner, "test_pair", lambda *a, **k: next(calls)), \
+                mock.patch.object(runner, "log"), \
+                mock.patch.object(runner, "set_worker_context"):
+            status, note, _, _ = runner.test_image(IMAGE, ["RTX 3090", "A40"], "base_gpu")
+        self.assertEqual(status, "SKIP")
+        self.assertIn(runner.ACCOUNT_GPU_QUOTA_NOTE, note)
+
+    def _summary(self, note, on_skip):
+        import test_images as T
+        rows = [(IMAGE, "SKIP", note, "", "", "", "SECURE")]
+        with mock.patch.object(T.config, "ON_SKIP", on_skip), \
+                mock.patch.object(T, "_emit_step_summary"), \
+                mock.patch.object(T, "_write_results_json"), \
+                mock.patch("builtins.print") as out:
+            code = T._print_summary(rows)
+        return code, "\n".join(" ".join(map(str, c.args)) for c in out.call_args_list)
+
+    def test_quota_skip_is_fatal_under_warn(self):
+        code, printed = self._summary(f"{runner.ACCOUNT_GPU_QUOTA_NOTE} on any of 2", "warn")
+        self.assertEqual(code, 1)
+        self.assertIn("GPU quota", printed)
+
+    def test_capacity_skip_is_still_a_warning_under_warn(self):
+        code, _ = self._summary("no capacity on any of 2 candidate instance types", "warn")
+        self.assertEqual(code, 0)
+
+    def test_quota_skip_only_warns_in_the_sweep(self):
+        code, printed = self._summary(runner.ACCOUNT_GPU_QUOTA_NOTE, "pass")
+        self.assertEqual(code, 0)
+        self.assertIn("::warning::", printed)
 
 
 if __name__ == "__main__":

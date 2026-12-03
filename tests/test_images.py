@@ -52,7 +52,9 @@ from runpod_smoke.manifest import (
     parse_manifest,
 )
 from runpod_smoke.pod import list_registries
-from runpod_smoke.runner import HOST_START_FAILURE_NOTE, pod_run, test_image
+from runpod_smoke.runner import (
+    ACCOUNT_GPU_QUOTA_NOTE, HOST_START_FAILURE_NOTE, pod_run, test_image,
+)
 
 
 # Each entry: (image, group, instances-to-try, cuda_pin, cloud). One pod is
@@ -430,6 +432,10 @@ def _apply_manifest_overrides(manifest: dict[str, dict]) -> None:
                 f"group '{grp}': min_cuda_version={normalized} "
                 "(applied when image tag has no embedded CUDA)"
             )
+    for grp, contents in manifest.items():
+        patterns = [str(p) for p in contents.get("exclude_instances") or []]
+        if patterns:
+            config.GROUP_EXCLUDE_INSTANCES[grp] = patterns
     for grp, contents in manifest.items():
         if _normalize_bool(contents.get("test_jupyter")):
             config.GROUP_TEST_JUPYTER[grp] = True
@@ -1237,6 +1243,25 @@ def _print_summary(results: list[Result]) -> int:
         return 1
     if config.ON_SKIP == "pass":
         _warn_host_start_failures(results)
+    quota_skips = sorted({
+        img for img, status, note, *_rest in results
+        if status == "SKIP" and ACCOUNT_GPU_QUOTA_NOTE in note
+    })
+    if quota_skips:
+        msg = (
+            f"{len(quota_skips)} image(s) not tested because the account's GPU "
+            "quota stayed reached through every retry round — not a Runpod "
+            "capacity gap. Free GPUs on the CI account or raise its quota, "
+            "then re-run: " + ", ".join(quota_skips)
+        )
+        print()
+        if config.ON_SKIP == "pass":
+            print(f"::warning::{msg}")
+        else:
+            # Under 'warn' a capacity SKIP keeps the release going; an untested
+            # image must not ship on a quota that nobody is told about.
+            print(f"::error::{msg}")
+            return 1
     if counts["SKIP"] == 0 or config.ON_SKIP == "pass":
         return 0
 
