@@ -17,9 +17,9 @@ ARG K3S_VERSION
 ARG K3S_SHA256_AMD64
 ARG K3S_SHA256_ARM64
 ARG NVIDIA_CTK_VERSION
-# runc for k3s: v1.37.1+k3s1 bundles runc 1.4.2, below the security minimum 1.4.3. k3s-node.sh
+# runc for k3s: v1.37.2+k3s1 bundles runc 1.4.2, below the security minimum 1.4.4. k3s-node.sh
 # swaps it in. REMOVE these, the download below and the swap in k3s-node.sh once a k3s release
-# bundles runc >= 1.4.3 (check the "Runc" row in the k3s release notes).
+# bundles runc >= 1.4.4 (check the "Runc" row in the k3s release notes).
 ARG RUNC_VERSION
 ARG RUNC_SHA256_AMD64
 ARG RUNC_SHA256_ARM64
@@ -44,6 +44,7 @@ RUN apt-get update \
  && curl -fsSLo /usr/local/lib/k3s-node/runc "https://github.com/opencontainers/runc/releases/download/${RUNC_VERSION}/runc.${TARGETARCH}" \
  && echo "${runc_sha}  /usr/local/lib/k3s-node/runc" | sha256sum -c - \
  && chmod 0755 /usr/local/lib/k3s-node/runc \
+ && printf '%s\n' "${RUNC_VERSION#v}" > /usr/local/lib/k3s-node/runc.version \
  && curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
     | gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg \
  && curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
