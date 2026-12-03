@@ -23,6 +23,7 @@ readonly LITELLM=/opt/litellm/bin/litellm
 readonly LITELLM_DIR=/etc/litellm
 readonly VLLM_PORT=8000
 readonly API_PORT=4000
+readonly MIN_KEY_LENGTH=16
 
 log() { echo "[ray-inference] $*"; }
 services() { exec /start.sh; }
@@ -49,10 +50,15 @@ if [[ "$MODEL_REPO" == -* ]]; then
 fi
 
 # --- Authentication --------------------------------------------------------- #
-# LiteLLM's master key is LITELLM_MASTER_KEY (LiteLLM's own variable), else the
-# head's JUPYTER_PASSWORD (the console's password for the pod), used verbatim
-# so it matches Jupyter's. With neither, nothing is started. Pasted whitespace
-# around LITELLM_MASTER_KEY is trimmed. LiteLLM checks it on every route but
+# LiteLLM's master key is LITELLM_MASTER_KEY (LiteLLM's own variable), and
+# nothing else: it goes to API clients, so it must not be a secret that also
+# opens the rest of the pod. It used to fall back to JUPYTER_PASSWORD, which is
+# also the Ray token by default, so the API key ran jobs as root on every node
+# and opened Jupyter and Grafana (STO-1388). Without it nothing is started; a
+# key equal to the Ray token or to a password on this pod is refused too, and
+# so is one shorter than MIN_KEY_LENGTH. Pasted whitespace around it is
+# trimmed. The not-set error doesn't mention none on purpose: it would be the
+# quickest way to a working pod, and it serves the API to anyone. LiteLLM checks it on every route but
 # its health checks, /metrics included; vLLM behind it takes no key, being
 # reachable only from this pod. Once every setting is accepted, the key also
 # goes, root-only, to $LITELLM_DIR/master_key, which the head's Prometheus
@@ -60,18 +66,32 @@ fi
 key=${LITELLM_MASTER_KEY:-}
 key="${key#"${key%%[![:space:]]*}"}"
 key="${key%"${key##*[![:space:]]}"}"
-if [[ -n "$key" ]]; then
-    key_source=LITELLM_MASTER_KEY
-elif [[ -n "${JUPYTER_PASSWORD:-}" ]]; then
-    key=$JUPYTER_PASSWORD
-    key_source=JUPYTER_PASSWORD
-else
-    log "error: neither LITELLM_MASTER_KEY nor JUPYTER_PASSWORD is set, so vLLM was not started. Set LITELLM_MASTER_KEY, or LITELLM_MASTER_KEY=none to serve without authentication, and restart the pod."
+if [[ -z "$key" ]]; then
+    log "error: LITELLM_MASTER_KEY is not set, so vLLM was not started. Set it to a new random key for API clients (not JUPYTER_PASSWORD or the Ray token), such as the output of openssl rand -hex 32, and restart the pod."
     services
+fi
+if [[ "${key,,}" != none ]]; then
+    ray_token=${RAY_AUTH_TOKEN:-}
+    [[ -z "$ray_token" && -s "${RAY_AUTH_TOKEN_PATH:-}" ]] && ray_token=$(< "$RAY_AUTH_TOKEN_PATH")
+    for name in ray_token JUPYTER_PASSWORD RAY_DASHBOARD_PASSWORD GRAFANA_PASSWORD; do
+        secret=${!name:-}
+        secret="${secret#"${secret%%[![:space:]]*}"}"
+        secret="${secret%"${secret##*[![:space:]]}"}"
+        if [[ -n "$secret" && "$key" == "$secret" ]]; then
+            [[ "$name" == ray_token ]] && name="the Ray token"
+            log "error: LITELLM_MASTER_KEY is the same as $name, so anyone with the API key could also run code on the cluster or sign in to the pod. vLLM was not started. Set LITELLM_MASTER_KEY to a different random key and restart the pod."
+            services
+        fi
+    done
+    unset ray_token secret
+    if ((${#key} < MIN_KEY_LENGTH)); then
+        log "error: LITELLM_MASTER_KEY is shorter than $MIN_KEY_LENGTH characters, so vLLM was not started. Set it to a longer random key, such as the output of openssl rand -hex 32, and restart the pod."
+        services
+    fi
 fi
 mkdir -p "$LITELLM_DIR" && chmod 700 "$LITELLM_DIR"
 litellm_env=(DISABLE_ADMIN_UI=True LITELLM_LOCAL_MODEL_COST_MAP=True)
-if [[ "$key_source" == LITELLM_MASTER_KEY && "${key,,}" == none ]]; then
+if [[ "${key,,}" == none ]]; then
     unset LITELLM_MASTER_KEY
     key=none
     # LiteLLM refuses to start without a master key unless told to.
@@ -79,7 +99,7 @@ if [[ "$key_source" == LITELLM_MASTER_KEY && "${key,,}" == none ]]; then
     log "warn: LITELLM_MASTER_KEY=none: the API on $API_PORT answers every request without authentication"
 else
     export LITELLM_MASTER_KEY=$key
-    log "authentication on (key from $key_source): every route on $API_PORT except LiteLLM's health checks needs 'Authorization: Bearer <key>'"
+    log "authentication on (key from LITELLM_MASTER_KEY): every route on $API_PORT except LiteLLM's health checks needs 'Authorization: Bearer <key>'"
 fi
 # vLLM reads VLLM_API_KEY itself, and LiteLLM sends it none.
 unset VLLM_API_KEY
