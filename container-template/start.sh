@@ -122,10 +122,12 @@ start_jupyter() {
     # The proxy only reaches the port the template exposes, so Jupyter must not
     # drift to another one when it is taken: port_retries=0 makes it exit.
     # That is deliberate, and like any startup failure caught below it can
-    # stop the boot: a /pre_start.sh must leave 8888 free.
+    # stop the boot: a /pre_start.sh must leave 8888 free. allow_origin is
+    # set empty because it beats allow_origin_pat, and a config file setting
+    # it to * would otherwise undo the origin restriction.
     local port=8888 origin_args=()
     jupyter_origin_args "$port"
-    nohup python -m jupyter lab --allow-root --no-browser --port="$port" --ServerApp.port_retries=0 --ip=* --FileContentsManager.delete_to_trash=False --ServerApp.terminado_settings='{"shell_command":["/bin/bash"]}' --IdentityProvider.token="$JUPYTER_TOKEN" "${origin_args[@]}" --ServerApp.root_dir=/ --ServerApp.preferred_dir=/workspace &> /jupyter.log &
+    nohup python -m jupyter lab --allow-root --no-browser --port="$port" --ServerApp.port_retries=0 --ip=* --FileContentsManager.delete_to_trash=False --ServerApp.terminado_settings='{"shell_command":["/bin/bash"]}' --IdentityProvider.token="$JUPYTER_TOKEN" --ServerApp.allow_origin= "${origin_args[@]}" --ServerApp.root_dir=/ --ServerApp.preferred_dir=/workspace &> /jupyter.log &
     JUPYTER_PID=$!
     sleep 2
     if kill -0 "$JUPYTER_PID" 2>/dev/null; then

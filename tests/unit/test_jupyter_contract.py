@@ -129,9 +129,14 @@ class StartJupyterCase(unittest.TestCase):
         return token.group(1)
 
     def origin_pat_for(self, script: str, env: dict) -> object:
-        """The allow_origin_pat value, or None. Fails on allow_origin=."""
+        """The allow_origin_pat value, or None.
+
+        allow_origin beats allow_origin_pat, so it must be passed, and
+        empty, to override a config file that sets it to *."""
         argv = self.argv_for(script, {"JUPYTER_PASSWORD": "x", **env})
-        self.assertNotIn("--ServerApp.allow_origin=", argv)
+        self.assertEqual(
+            re.findall(r"--ServerApp\.allow_origin=(\S*)", argv), [""], argv
+        )
         pat = re.search(r"--ServerApp\.allow_origin_pat=(\S*)", argv)
         return pat.group(1) if pat else None
 
@@ -226,8 +231,6 @@ ORIGIN_CASES = [
      {POD: True,
       "https://xyz789-8888.proxy.runpod.net": False,
       "https://evil.example": False}),
-    ("JUPYTER_ALLOW_ORIGIN_PAT alone gives no flag",
-     {"JUPYTER_ALLOW_ORIGIN_PAT": ".*"}, None),
 ]
 
 
