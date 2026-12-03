@@ -479,7 +479,21 @@ Dockerfile. Bump to the latest `harbor` release on PyPI. Update the
 `ghcr.io/openclaw/openclaw:<ver>@<digest>`). Bump to the latest openclaw release
 tag and update the digest together
 (`docker buildx imagetools inspect ghcr.io/openclaw/openclaw:<ver>`); the two must
-stay in lockstep. Update the "OpenClaw <version>" line in the README.
+stay in lockstep. Update the "OpenClaw <version>" line in the README. The
+"Verify sandbox-openclaw" step in `.github/workflows/sandbox.yml` asserts
+upstream's exact ENTRYPOINT; compare the linux/amd64 image config of the old
+and new release, and if the ENTRYPOINT changed, update that assertion and say so
+in the PR body.
+
+- **Node**: `NODE_VERSION` + `NODE_SHA256` in the Dockerfile replace only the
+  `node` binary of the upstream image, and only when upstream's Node is older. Bump
+  to the latest Node 24 LTS release, with the SHA-256 from
+  `https://nodejs.org/dist/v<ver>/SHASUMS256.txt` for the asset
+  `node-v<ver>-linux-x64.tar.gz` (`.tar.gz`, not `.tar.xz`: the upstream image may
+  have no `xz`). Never pin below the Node of the OpenClaw release you bump to;
+  a newer upstream Node is kept anyway. If upstream's Node is already at or above
+  the latest 24 LTS, say in the PR body that the swap block and these two ARGs can
+  be removed.
 
 ## PR body
 
