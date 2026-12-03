@@ -58,6 +58,21 @@ pip and uv still see every package as installed. To put pip's own files back, re
 
 The symlinks point at the image's library by its stable name. cuBLAS, cuDNN and NCCL are held in apt, so `apt-get upgrade` leaves them alone. If you unhold one and upgrade it to a newer minor release (cuDNN 9.10 to 9.11), PyTorch loads that one, which can change its speed. If a pod is slower than expected after such an upgrade, check for this first; the reinstall above restores the versions PyTorch shipped with.
 
+#### Troubleshooting the shared CUDA libraries
+
+List which pip CUDA libraries are symlinks, and any that are broken:
+
+```bash
+NV="$(python -c 'import nvidia; print(list(nvidia.__path__)[0])')"
+find "$NV" -type l -name 'lib*.so*' -printf '%p -> %l\n'
+find "$NV" -xtype l   # prints nothing when every link resolves
+```
+
+- **`ImportError: libcublas.so.12: cannot open shared object file`** (or `libcudnn`, `libnccl`) when importing torch: the system library the symlink points to is gone, usually after `apt purge` or `apt remove` of a `cuda-*`, `libcublas*`, `libcudnn*` or `libnccl*` package. Reinstall the pip package at its version (command above), or reinstall the apt package.
+- **Broken symlinks in an image built `FROM runpod/pytorch`** that copies `site-packages`/`dist-packages` into another stage (`COPY --from=...`): the links point into `/usr/local/cuda` and `/usr/lib/x86_64-linux-gnu`, which the other stage does not have. Copy those libraries too, or reinstall the `nvidia-*` packages in the final stage.
+- **`CUBLAS_STATUS_INVALID_VALUE` on BF16 matmuls in a virtualenv**: `/usr/local/cuda/lib64` is on `LD_LIBRARY_PATH`, so the venv's PyTorch loads the system cuBLASLt next to its own cuBLAS. Remove it from `LD_LIBRARY_PATH`. See the base README.
+- **Building this Dockerfile yourself**: `--build-arg DEDUPE_CUDA=false` keeps pip's own files. With it on, the build log has one `link` or `keep` line per `nvidia-*` package, with the reason.
+
 ### Blackwell (B200, B300, RTX 50-series, RTX PRO 6000)
 
 PyTorch 2.6.0 does not run on Blackwell in any image: it is built against CUDA 12.6, which predates the architecture, and the first tensor operation fails with `no kernel image is available for execution on the device`.

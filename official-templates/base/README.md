@@ -25,6 +25,30 @@ The Runpod Base images provide a clean, developer friendly environment for every
 > CUDA packages also no longer move to a newer patch release than the tag names (12.9.0 used to ship parts of 12.9.1).
 >
 > The devel image's `NV_*_DEV*` build variables (such as `NV_CUDNN_PACKAGE_DEV` and `NV_LIBNCCL_DEV_PACKAGE`) are no longer set; runtime variables such as `CUDA_VERSION`, `NV_CUDNN_VERSION` and `NVIDIA_REQUIRE_CUDA` are unchanged. A Dockerfile that installs `${NV_..._DEV_PACKAGE}` needs the package name written out.
+>
+> `LD_LIBRARY_PATH` is now `/usr/local/nvidia/lib:/usr/local/nvidia/lib64`, without `/usr/local/cuda/lib64`. The CUDA libraries are still found through the loader cache (`/etc/ld.so.conf.d`). On `LD_LIBRARY_PATH` they took priority over the CUDA libraries that pip wheels bring, so a PyTorch in a virtualenv could mix two cuBLAS versions and fail. A library you add to `/usr/local/cuda/lib64` yourself needs `ldconfig` afterwards.
+>
+> The `cuda-compat-*` package is held at the version NVIDIA's image ships, also after `apt-get upgrade`. Newer forward-compatibility libraries break CUDA on GeForce/RTX hosts (error 804). See Troubleshooting below.
+
+### Troubleshooting (CUDA images)
+
+Quick check of what the image and the host provide:
+
+```bash
+nvidia-smi --query-gpu=name,driver_version --format=csv
+nvcc --version | tail -n 2
+echo "CUDA_VERSION=$CUDA_VERSION LD_LIBRARY_PATH=$LD_LIBRARY_PATH"
+ldconfig -p | grep -E 'libcuda\.so\.1|libcublas\.so\.|libcudnn\.so\.'
+apt-mark showhold
+```
+
+- **`cannot find -lcublas_static`** (or another `-l<lib>_static`), or CMake cannot find `CUDA::<lib>_static`: the static library is not in the image. Reinstall its package at the installed version, e.g. `apt-get install --reinstall "libcublas-dev-12-9=$(dpkg-query -W -f='${Version}' libcublas-dev-12-9)"`. Look up the package name with `dpkg -l '*-dev-*' | grep -i cublas`.
+- **Empty `${NV_..._DEV_PACKAGE}` in your Dockerfile** (`apt-get install` with no package, or `Unable to locate package`): write the package name and version out, e.g. `libnccl-dev`.
+- **`error while loading shared libraries: libfoo.so: cannot open shared object file`** for a library you placed in `/usr/local/cuda/lib64`: run `ldconfig`, or add the directory to `LD_LIBRARY_PATH` for that one program only. Setting `LD_LIBRARY_PATH=/usr/local/cuda/lib64` globally brings back the cuBLAS mix-up described above.
+- **`CUBLAS_STATUS_INVALID_VALUE` on BF16 matmuls in a virtualenv** (Ampere and newer): something put `/usr/local/cuda/lib64` back on `LD_LIBRARY_PATH`. Check `echo $LD_LIBRARY_PATH` and remove it.
+- **Static link of FFmpeg, x264/Xvid or BLAS/LAPACK fails** (`cannot find -lavcodec` with `-static`): reinstall the `-dev` package, e.g. `apt-get install --reinstall libavcodec-dev`.
+- **`nvcc --version` shows an older patch than before** (12.9.0 instead of 12.9.1): expected, the toolkit now matches the tag. `apt-get upgrade` in the pod moves it forward.
+- **`CUDA error 804: forward compatibility was attempted on non supported HW`**, or `torch.cuda.is_available()` is `False` on a GeForce/RTX card: the `cuda-compat` package was unheld and upgraded. GeForce/RTX cards do not support forward compatibility, so on them it is safe to remove it: `apt-get remove 'cuda-compat-*'`. On data-center GPUs (A100, H100, ...) redeploy the pod instead. To prevent this, don't run `apt-mark unhold` on `cuda-compat-*`.
 
 ### Available configurations
 - **Ubuntu**: 24.04 (Noble); CPU-only also on 26.04 (Resolute)
