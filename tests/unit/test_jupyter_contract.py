@@ -16,7 +16,6 @@ start.sh to SCRIPTS; the rules then apply to it too.
 
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -73,9 +72,6 @@ def run_start_jupyter(script_rel: str, env: dict, sandbox: Path) -> object:
         stub = bindir / name
         stub.write_text(STUB)
         stub.chmod(0o755)
-    # The scripts check JUPYTER_ALLOW_ORIGIN_PAT with a real interpreter,
-    # python3 or python3.12 depending on the image.
-    (bindir / "python3.12").symlink_to(shutil.which("python3"))
 
     func = extract_functions(REPO_ROOT / script_rel)
     for path in SANDBOXED_PATHS:
@@ -207,7 +203,6 @@ class JupyterTokenContract(StartJupyterCase):
 
 
 POD = "https://abc123-8888.proxy.runpod.net"
-COLAB = r"https://colab\.research\.google\.com"
 
 # (description, env, {origin: accepted}). None instead of a dict means no
 # allow_origin_pat flag at all, leaving only Jupyter's same-origin check.
@@ -225,40 +220,14 @@ ORIGIN_CASES = [
     ("empty pod ID", {"RUNPOD_POD_ID": ""}, None),
     ("regex metacharacters in pod ID are not spliced in",
      {"RUNPOD_POD_ID": "a.b|*"}, None),
-    ("opt-in adds an origin and keeps the pod's own",
-     {"RUNPOD_POD_ID": "abc123", "JUPYTER_ALLOW_ORIGIN_PAT": COLAB},
+    # A template setting an env var must not be able to widen the list.
+    ("JUPYTER_ALLOW_ORIGIN_PAT is not honoured",
+     {"RUNPOD_POD_ID": "abc123", "JUPYTER_ALLOW_ORIGIN_PAT": ".*"},
      {POD: True,
-      "https://colab.research.google.com": True,
-      "https://colab.research.google.com.evil.com": False,
-      "https://xyz789-8888.proxy.runpod.net": False}),
-    ("opt-in alone, without a pod ID",
-     {"JUPYTER_ALLOW_ORIGIN_PAT": COLAB},
-     {"https://colab.research.google.com": True,
-      "https://colab.research.google.com.evil.com": False,
-      POD: False}),
-    ("opt-in alternation cannot escape the anchor",
-     {"RUNPOD_POD_ID": "abc123", "JUPYTER_ALLOW_ORIGIN_PAT": "https://a\\.com|https://b\\.com"},
-     {"https://a.com": True,
-      "https://b.com": True,
-      "https://a.com.evil.com": False}),
-    # Jupyter's re.compile would raise at startup and take it down.
-    ("invalid opt-in (`*` meaning any) is ignored, pod's own kept",
-     {"RUNPOD_POD_ID": "abc123", "JUPYTER_ALLOW_ORIGIN_PAT": "*"},
-     {POD: True,
-      "https://colab.research.google.com": False}),
-    ("invalid opt-in alone gives no flag",
-     {"JUPYTER_ALLOW_ORIGIN_PAT": "*"}, None),
-    # Valid alone, but Python 3.11+ rejects a global flag after the start.
-    ("opt-in with (?i) is ignored, pod's own kept",
-     {"RUNPOD_POD_ID": "abc123",
-      "JUPYTER_ALLOW_ORIGIN_PAT": "(?i)" + COLAB},
-     {POD: True,
-      "https://colab.research.google.com": False}),
-    ("unbalanced parens cannot break out of the anchored group",
-     {"RUNPOD_POD_ID": "abc123",
-      "JUPYTER_ALLOW_ORIGIN_PAT": "https://a\\.com)|(?:https://b\\.com"},
-     {POD: True,
-      "https://a.com.evil.com": False}),
+      "https://xyz789-8888.proxy.runpod.net": False,
+      "https://evil.example": False}),
+    ("JUPYTER_ALLOW_ORIGIN_PAT alone gives no flag",
+     {"JUPYTER_ALLOW_ORIGIN_PAT": ".*"}, None),
 ]
 
 
@@ -266,8 +235,8 @@ class JupyterOriginContract(StartJupyterCase):
     """Rules for which browser origins JupyterLab accepts (STO-1385)."""
 
     def test_allowed_origins(self) -> None:
-        """Rule 6. Only the pod's own :8888 proxy URL, plus whatever
-        JUPYTER_ALLOW_ORIGIN_PAT names, may make cross-origin calls.
+        """Rule 6. Only the pod's own :8888 proxy URL may make cross-origin
+        calls, whatever the environment says.
         re.match, not fullmatch: jupyter_server before the CVE-2026-40110 fix
         only anchors the start, so the pattern must anchor its own end."""
         for script in SCRIPTS:

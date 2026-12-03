@@ -123,34 +123,16 @@ export_env_vars() {
 # Jupyter refuses a cross-origin request or websocket unless Origin matches
 # Host or the allow list. Behind Runpod's proxy, Host is the node's internal
 # address, so the pod's public proxy URL has to be allowed by name. Nothing
-# broader by default: other proxy origins must not reach this Jupyter
-# (STO-1385). Without a pod ID (plain docker run) only the same-origin check
-# applies.
-#
-# JUPYTER_ALLOW_ORIGIN_PAT is a regex of further origins to accept (Colab's
-# local runtime, a dashboard on another port). It is added to the pod's own
-# origin, never replaces it, so setting it cannot lock out the console. It
-# is anchored at the end: older jupyter_server matches only a prefix, so
-# colab\.research\.google\.com would also admit ….google.com.evil.com.
-# A pattern Python can't compile is ignored with a warning: Jupyter would
-# otherwise die on it at startup. It must compile alone, so unbalanced
-# parens can't escape the anchoring group, and joined to the pod's own,
-# because a global flag like (?i) is only valid at the very start.
+# broader: other proxy origins must not reach this Jupyter (STO-1385). There
+# is deliberately no env var to widen it: a template could set one for
+# everyone who deploys it and quietly reopen the hole. The pattern ends in $
+# because older jupyter_server matches only a prefix. Without a pod ID (plain
+# docker run) only the same-origin check applies.
 jupyter_origin_args() {
     origin_args=()
-    local pod_id=${RUNPOD_POD_ID,,} pats=()
-    [[ $pod_id =~ ^[a-z0-9]+$ ]] && pats+=("https://${pod_id}-${1}\.(dev-)?proxy\.runpod\.net$")
-    local IFS='|'
-    if [[ ${JUPYTER_ALLOW_ORIGIN_PAT:-} ]]; then
-        local cand=("${pats[@]}" "(?:${JUPYTER_ALLOW_ORIGIN_PAT})$")
-        if python3.12 -c 'import re, sys; [re.compile(p) for p in sys.argv[1:]]' "$JUPYTER_ALLOW_ORIGIN_PAT" "${cand[*]}" 2>/dev/null; then
-            pats=("${cand[@]}")
-        else
-            echo "WARNING: JUPYTER_ALLOW_ORIGIN_PAT is not a valid regex; ignoring it (use .* to allow any origin)." >&2
-        fi
-    fi
-    (( ${#pats[@]} )) || return 0
-    origin_args=("--ServerApp.allow_origin_pat=${pats[*]}")
+    local pod_id=${RUNPOD_POD_ID,,}
+    [[ $pod_id =~ ^[a-z0-9]+$ ]] || return 0
+    origin_args=("--ServerApp.allow_origin_pat=https://${pod_id}-${1}\.(dev-)?proxy\.runpod\.net$")
 }
 
 # Start Jupyter Lab server for remote access
