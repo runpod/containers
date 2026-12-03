@@ -253,98 +253,100 @@ ignore:
   # Go stdlib go1.26.10 and klauspost/compress v1.20.0 compiled into the k3s
   # v1.37.2+k3s1 release binary (k3s-node). Fixed in go1.26.11 and compress
   # 1.20.2, which only v1.37.3+k3s1 has, and that is still a pre-release and
-  # moves to runc 1.5.3 (see the runc swap in k3s-node.sh). Scoped to /bin/k3s.
+  # moves to runc 1.5.3 (see the runc swap in k3s-node.sh). Scoped to
+  # /usr/bin/k3s: /bin links to /usr/bin, and Grype reports the real path.
   # Review when v1.37.3+k3s1 or later is a full release.
   - vulnerability: CVE-2026-97033
     package:
       name: stdlib
       type: go-module
-      location: "/bin/k3s"
+      location: "/usr/bin/k3s"
   - vulnerability: CVE-2026-97034
     package:
       name: stdlib
       type: go-module
-      location: "/bin/k3s"
+      location: "/usr/bin/k3s"
   - vulnerability: CVE-2026-97035
     package:
       name: stdlib
       type: go-module
-      location: "/bin/k3s"
+      location: "/usr/bin/k3s"
   - vulnerability: CVE-2026-97036
     package:
       name: stdlib
       type: go-module
-      location: "/bin/k3s"
+      location: "/usr/bin/k3s"
   - vulnerability: CVE-2026-97037
     package:
       name: stdlib
       type: go-module
-      location: "/bin/k3s"
+      location: "/usr/bin/k3s"
   - vulnerability: CVE-2026-97038
     package:
       name: stdlib
       type: go-module
-      location: "/bin/k3s"
+      location: "/usr/bin/k3s"
   - vulnerability: CVE-2026-97039
     package:
       name: stdlib
       type: go-module
-      location: "/bin/k3s"
+      location: "/usr/bin/k3s"
   - vulnerability: CVE-2026-97043
     package:
       name: stdlib
       type: go-module
-      location: "/bin/k3s"
+      location: "/usr/bin/k3s"
   - vulnerability: GO-2026-6865
     package:
       name: github.com/klauspost/compress
       type: go-module
-      location: "/bin/k3s"
+      location: "/usr/bin/k3s"
 
   # Go stdlib go1.27.3 compiled into the nvidia-container-toolkit 1.20.2
-  # binaries (nvidia-ctk, nvidia-cdi-hook, nvidia-container-runtime[-hook]) in
-  # k3s-node. Fixed in go1.27.4; 1.20.2 is the latest release. Scoped to those
-  # binaries. Review on the next nvidia-container-toolkit release.
+  # binaries (nvidia-ctk, nvidia-cdi-hook, nvidia-container-runtime[-hook]) and
+  # libnvidia-container-go.so in k3s-node. Fixed in go1.27.4; 1.20.2 is the
+  # latest release. Scoped to those files (the lib directory differs per arch).
+  # Review on the next nvidia-container-toolkit release.
   - vulnerability: CVE-2026-97033
     package:
       name: stdlib
       type: go-module
-      location: "/usr/bin/nvidia-*"
+      location: "/usr/{bin/nvidia-*,lib/*/libnvidia-container-go.so*}"
   - vulnerability: CVE-2026-97034
     package:
       name: stdlib
       type: go-module
-      location: "/usr/bin/nvidia-*"
+      location: "/usr/{bin/nvidia-*,lib/*/libnvidia-container-go.so*}"
   - vulnerability: CVE-2026-97035
     package:
       name: stdlib
       type: go-module
-      location: "/usr/bin/nvidia-*"
+      location: "/usr/{bin/nvidia-*,lib/*/libnvidia-container-go.so*}"
   - vulnerability: CVE-2026-97036
     package:
       name: stdlib
       type: go-module
-      location: "/usr/bin/nvidia-*"
+      location: "/usr/{bin/nvidia-*,lib/*/libnvidia-container-go.so*}"
   - vulnerability: CVE-2026-97037
     package:
       name: stdlib
       type: go-module
-      location: "/usr/bin/nvidia-*"
+      location: "/usr/{bin/nvidia-*,lib/*/libnvidia-container-go.so*}"
   - vulnerability: CVE-2026-97038
     package:
       name: stdlib
       type: go-module
-      location: "/usr/bin/nvidia-*"
+      location: "/usr/{bin/nvidia-*,lib/*/libnvidia-container-go.so*}"
   - vulnerability: CVE-2026-97039
     package:
       name: stdlib
       type: go-module
-      location: "/usr/bin/nvidia-*"
+      location: "/usr/{bin/nvidia-*,lib/*/libnvidia-container-go.so*}"
   - vulnerability: CVE-2026-97043
     package:
       name: stdlib
       type: go-module
-      location: "/usr/bin/nvidia-*"
+      location: "/usr/{bin/nvidia-*,lib/*/libnvidia-container-go.so*}"
 
   # golang.org/x/net v0.43.0 compiled into runc 1.4.4, which k3s-node swaps in
   # for k3s's bundled runc. 1.4.4 is the latest 1.4.x and runc 1.5.3 is still on

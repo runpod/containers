@@ -54,7 +54,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
     "nvidia-container-toolkit=${NVIDIA_CTK_VERSION}" "nvidia-container-toolkit-base=${NVIDIA_CTK_VERSION}" \
     "libnvidia-container-tools=${NVIDIA_CTK_VERSION}" "libnvidia-container1=${NVIDIA_CTK_VERSION}" \
-    wireguard-tools iproute2 openssl \
+    wireguard-tools iproute2 openssl apt libapt-pkg6.0t64 \
  && apt-get purge -y curl gnupg && apt-get autoremove -y \
  && rm -rf /var/lib/apt/lists/*
 
