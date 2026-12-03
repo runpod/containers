@@ -32,6 +32,19 @@ RUN apt-get update --yes && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
+# Upstream's Node 24.22.1 carries HIGH advisories fixed in 24.22.3. Only the
+# binary is swapped for the official build of the same line; upstream's npm and
+# corepack stay. Drop this once an upstream release ships Node >= 24.22.3.
+ARG NODE_VERSION=24.22.3
+ARG NODE_SHA256=061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2
+RUN curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/node.tar.gz \
+        "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.gz" && \
+    echo "${NODE_SHA256}  /tmp/node.tar.gz" | sha256sum -c - && \
+    tar -xzf /tmp/node.tar.gz -C /usr/local --strip-components=1 \
+        "node-v${NODE_VERSION}-linux-x64/bin/node" && \
+    rm /tmp/node.tar.gz && \
+    test "$(node --version)" = "v${NODE_VERSION}"
+
 # Upstream runs as `node` with no route to root, so nothing can be installed
 # from inside a sandbox.
 RUN echo "node ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/node && \
