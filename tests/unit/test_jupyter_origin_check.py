@@ -77,6 +77,14 @@ class JupyterOriginCheck(unittest.TestCase):
                 self.assertIn(f"Origin {accepted}: HTTP 200", log)
                 self.assertIn("foreign origin is accepted", log)
 
+    def test_foreign_origin_failing_for_another_reason_fails(self):
+        """A proxy error is not Jupyter refusing the origin."""
+        for code in (403, 500, 502, 503):
+            with self.subTest(code=code):
+                ok, log, _ = _run({None: 200, OWN: 200, **REFUSED, FOREIGN[0]: code})
+                self.assertFalse(ok)
+                self.assertIn(f"expected Jupyter's 404 refusal, got HTTP {code}", log)
+
     def test_own_origin_refused_fails(self):
         ok, log, _ = _run({None: 200, OWN: 404, **REFUSED})
         self.assertFalse(ok)

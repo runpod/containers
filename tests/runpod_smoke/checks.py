@@ -1489,8 +1489,9 @@ def run_jupyter_origin_check(pod_id: str) -> tuple[bool, str]:
     cookie requests are origin-checked — for API calls (404 on refusal) and
     kernel/terminal websockets (403) by the same rule. So: log in with the
     token, then send `/api/status` with the cookie and an Origin. The pod's
-    own proxy origin must get 200 (else kernels never connect), and none of
-    `foreign_origins` may (STO-1385). Returns (ok, log).
+    own proxy origin must get 200 (else kernels never connect), and each of
+    `foreign_origins` must get Jupyter's 404 refusal (STO-1385). Returns
+    (ok, log).
     """
     base = config.proxy_url(pod_id, 8888)
     opener = urllib.request.build_opener(
@@ -1527,8 +1528,13 @@ def run_jupyter_origin_check(pod_id: str) -> tuple[bool, str]:
         for foreign in foreign_origins(pod_id):
             code = status(foreign)
             lines.append(f"Origin {foreign}: HTTP {code}")
+            # Jupyter refuses an origin-checked API call with exactly 404;
+            # anything else (a proxy 502, a 500) proves nothing either way.
             if code == 200:
                 lines.append("FAIL: a foreign origin is accepted -- allow list not applied")
+                return False, "\n".join(lines)
+            if code != 404:
+                lines.append(f"FAIL: expected Jupyter's 404 refusal, got HTTP {code}")
                 return False, "\n".join(lines)
     except OSError as exc:
         lines.append(f"FAIL: {type(exc).__name__}: {exc}")
