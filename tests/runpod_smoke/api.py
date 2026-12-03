@@ -180,6 +180,9 @@ _UNAVAILABLE_RE = re.compile(
     r"|no\s+(?:machines|capacity|hosts|gpus|instances)\s+available"
     # createCluster's wording when no host set can fit the whole cluster.
     r"|insufficient\s+(?:capacity|resources)"
+    # Account-wide GPU cap: the CI key is shared by every family's tests,
+    # so this frees up as their pods end and must retry, not fail the image.
+    r"|allows\s+\d+\s+concurrent\s+gpus"
     r"|unavailable"
     r"|out\s+of\s+stock"
     r"|sold\s+out"

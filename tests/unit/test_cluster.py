@@ -76,6 +76,14 @@ class GraphqlErrors(unittest.TestCase):
             status, data = api.graphql("q")
         self.assertEqual(api.classify_error(status, data), "UNAVAILABLE")
 
+    def test_account_gpu_quota_is_capacity(self):
+        detail = (
+            "This account's plan allows 48 concurrent GPUs across Pods and "
+            "Serverless; 37 are in use. Upgrade the plan or free capacity to "
+            "deploy more."
+        )
+        self.assertEqual(api.classify_error(400, {"detail": detail}), "UNAVAILABLE")
+
     def test_server_error_stays_transient(self):
         payload = {"errors": [{"message": "boom"}]}
         with mock.patch.object(api, "_send", return_value=(502, payload)):
