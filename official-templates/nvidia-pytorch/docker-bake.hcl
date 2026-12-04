@@ -1,3 +1,7 @@
+variable "APT_REFRESH" {
+  default = ""
+}
+
 variable "TORCH_COMBINATIONS" {
   default = [
     { pytorch = "25.11", ubuntu = "24.04" }
@@ -26,6 +30,7 @@ target "nvidia-base" {
   }
   args = {
     RP_SKIP_PYTHON = "1"
+    APT_REFRESH = APT_REFRESH
   }
   labels = {
     "org.opencontainers.image.title"       = "Runpod NVIDIA PyTorch"

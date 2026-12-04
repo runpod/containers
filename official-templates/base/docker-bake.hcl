@@ -1,3 +1,7 @@
+variable "APT_REFRESH" {
+  default = ""
+}
+
 group "cpu" {
   targets = ["cpu-ubuntu2404", "cpu-ubuntu2604"]
 }
@@ -17,6 +21,9 @@ target "common-base" {
     logo    = "container-template"
     requirements = "official-templates/base"
     scrub_stale_metadata = "scripts"
+  }
+  args = {
+    APT_REFRESH = APT_REFRESH
   }
   labels = {
     "org.opencontainers.image.title"       = "Runpod Base"
@@ -68,8 +75,12 @@ target "cuda-matrix" {
     "runpod/base${REPO_SUFFIX}:${RELEASE_VERSION}${RELEASE_SUFFIX}-cuda${combo.cuda_code}-${combo.ubuntu_name}",
   ]
   
+  # -cudnn-runtime plus the devel image's dev packages (the cuda-dev stage), not
+  # -cudnn-devel: same toolchain without the static libraries. See the cuda-dev
+  # stage in the Dockerfile.
   args = {
-    BASE_IMAGE = "nvidia/cuda:${combo.cuda_version}-cudnn-devel-ubuntu${combo.ubuntu_version}"
+    BASE_IMAGE = "nvidia/cuda:${combo.cuda_version}-cudnn-runtime-ubuntu${combo.ubuntu_version}"
+    ROOT_STAGE = "cuda-dev"
     UBUNTU_VERSION = combo.ubuntu_version
   }
 }
