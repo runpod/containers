@@ -73,9 +73,15 @@ group "cuda1331" {
 }
 
 target "burn-base" {
+  inherits   = ["_oci-labels"]
   context    = "official-templates/burn"
   dockerfile = "Dockerfile"
   platforms  = ["linux/amd64"]
+
+  labels = {
+    "org.opencontainers.image.title"       = "Runpod Burn"
+    "org.opencontainers.image.description" = "Runpod image for the Burn deep learning framework: runpod/base plus the Rust toolchain and a pre-compiled Burn starter project."
+  }
 }
 
 target "burn-matrix" {

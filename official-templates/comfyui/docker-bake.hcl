@@ -178,9 +178,14 @@ group "cuda133" {
 
 # Common settings for all targets (defaults to regular CUDA 12.8 / cu128)
 target "common" {
+  inherits   = ["_oci-labels"]
   context    = "official-templates/comfyui"
   dockerfile = "Dockerfile"
   platforms  = ["linux/amd64"]
+  labels = {
+    "org.opencontainers.image.title"       = "Runpod ComfyUI"
+    "org.opencontainers.image.description" = "Runpod ComfyUI image: ComfyUI, ComfyUI-Manager and a curated node set on an Ubuntu 24.04 CUDA runtime."
+  }
 }
 
 target "comfyui-matrix" {

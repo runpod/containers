@@ -403,7 +403,7 @@ Three pins in `official-templates/k3s-node/docker-bake.hcl`. The image is built
 for **amd64 and arm64**, so the binary pins need a checksum per architecture, and
 those checksums sit in the target's `args` block rather than in `variable`s.
 
-- `K3S_VERSION` (`v1.37.1+k3s1`) plus the `K3S_SHA256_AMD64` / `K3S_SHA256_ARM64`
+- `K3S_VERSION` (`v1.37.2+k3s1`) plus the `K3S_SHA256_AMD64` / `K3S_SHA256_ARM64`
   args. The release assets are `k3s` (amd64) and `k3s-arm64` (arm64); upstream
   publishes their checksums as `sha256sum-amd64.txt` and `sha256sum-arm64.txt` on
   the same release, or run `sha256-url` against each binary.
@@ -416,15 +416,18 @@ those checksums sit in the target's `args` block rather than in `variable`s.
   **temporary swap**: k3s bundles a runc below our security minimum, and
   `k3s-node.sh` replaces it at runtime. When you bump `K3S_VERSION`, check the
   "Runc" row of the k3s release notes: once a k3s release bundles runc >= the
-  version pinned here, the whole swap should be deleted (the ARGs, the download,
-  and the swap in `k3s-node.sh`). **Do not do that deletion yourself**; say in the
-  PR body that the swap has become removable.
+  version pinned here, the whole swap should be deleted (the `RUNC_*` variables and
+  checksums, the download and the `runc.version` line in the Dockerfile, the swap
+  in `k3s-node.sh`, and the `runc-*` checks in `k3s-node.yml`). **Do not do that
+  deletion yourself.** The Verify step of that bump fails with "remove the runc
+  swap", as expected: say in the PR body that the swap has become removable and
+  that a person must remove it in this PR before it can merge.
 - `NVIDIA_CTK_VERSION` is an **apt package version** (`1.20.1-1`), not a release
   tag, and pins four packages at once (`nvidia-container-toolkit`, `-base`,
   `libnvidia-container-tools`, `libnvidia-container1`). Only bump to a version all
   four carry in NVIDIA's `libnvidia-container/stable/deb` repo.
 
-The README states "**runc 1.4.3**, in place of the 1.4.2 that this k3s release
+The README states "**runc 1.4.4**, in place of the 1.4.2 that this k3s release
 bundles". Update both numbers whenever the runc pin or the k3s release moves.
 
 ## sandbox-ubuntu

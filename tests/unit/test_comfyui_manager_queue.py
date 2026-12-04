@@ -111,6 +111,44 @@ class QueueTaskTimeout(unittest.TestCase):
         self.assertFalse(detail.startswith(comfyui.MANAGER_UNVERIFIED))
         self.assertIn("400", detail)
 
+    def test_proxy_524_is_a_timeout_not_the_answer(self):
+        """CI run 46944933143: queue/task outlived Cloudflare's 100s and the
+        proxy answered 524. The task can still have been queued."""
+        ok, detail, posted = self._install({
+            "queue/task": [(524, b"error code: 524\n")],
+            "queue/status": [(200, _status(total=1, processing=True)),
+                             (200, _status(done=1))],
+            "queue/start": [(200, b"")],
+        })
+        self.assertTrue(ok, detail)
+        self.assertEqual(posted.count("queue/task"), 1)
+
+    def test_proxy_524_with_nothing_queued_is_unverified(self):
+        ok, detail, _ = self._install({
+            "queue/task": [(524, b"error code: 524\n")],
+            "queue/status": [(200, _status())],
+        })
+        self.assertFalse(ok)
+        self.assertTrue(detail.startswith(comfyui.MANAGER_UNVERIFIED), detail)
+
+    def test_queue_start_proxy_524_is_retried(self):
+        ok, detail, posted = self._install({
+            "queue/task": [(200, b"")],
+            "queue/start": [(524, b"error code: 524\n"), (200, b"")],
+            "queue/status": [(200, _status(done=1))],
+        })
+        self.assertTrue(ok, detail)
+        self.assertEqual(posted.count("queue/start"), 2)
+
+    def test_502_from_a_crashed_comfyui_still_fails(self):
+        """A 502 can be ComfyUI dying mid-install; that is the image's answer."""
+        ok, detail, _ = self._install({
+            "queue/task": [(502, b"Bad Gateway")],
+        })
+        self.assertFalse(ok)
+        self.assertFalse(detail.startswith(comfyui.MANAGER_UNVERIFIED), detail)
+        self.assertIn("502", detail)
+
 
 class RegistryBlame(unittest.TestCase):
     def test_network_error_in_history_reads_as_registry(self):
