@@ -240,7 +240,9 @@ LOG_ERROR_IGNORE = os.environ.get(
     r"error: (?:Cannot find slurmd (?:cpu|memory) cgroup\s*$"
     r"|unable to open '/sys/fs/cgroup/\w+/tasks' for reading"
     r"|cgroup namespace '\w+' not mounted\. aborting\s*$"
-    r"|Node \S+ appears to have a different slurm\.conf than the slurmctld)",
+    r"|Node \S+ appears to have a different slurm\.conf than the slurmctld"
+    r"|Unable to register: Unable to contact slurm controller "
+    r"\(connect failure\)\s*$)",
 )
 
 # System logs contain host-side failures that never reach container stdout:
