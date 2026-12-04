@@ -81,9 +81,15 @@ group "cuda" {
 }
 
 target "filebrowser-base" {
+  inherits   = ["_oci-labels"]
   context    = "official-templates/filebrowser"
   dockerfile = "Dockerfile"
   platforms  = ["linux/amd64"]
+
+  labels = {
+    "org.opencontainers.image.title"       = "Runpod FileBrowser"
+    "org.opencontainers.image.description" = "Runpod image serving a web file manager for a pod's /workspace with FileBrowser Quantum, alongside JupyterLab and SSH."
+  }
 }
 
 target "filebrowser-matrix" {
