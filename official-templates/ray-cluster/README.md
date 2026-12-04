@@ -11,7 +11,7 @@ Ray cluster pods run only on this image or one built `FROM` it. Runpod provides 
 | Concern | Owner | Mechanism |
 |---|---|---|
 | Ray, Python, CUDA, torch versions | Image | Pinned at build time; head and workers share one image |
-| Launch (`ray start --head` / `--address`) | Image | `ENTRYPOINT` `/opt/runpod/ray/entrypoint`, then `exec` into the CMD |
+| Launch (`ray start --head` / `--address`) | Image | `ENTRYPOINT` `/opt/runpod/ray/entrypoint`, then `exec` into tini and the CMD |
 | Static defaults (`RAY_GCS_PORT=6379`, `RAY_USAGE_STATS_ENABLED=0`, `NCCL_SOCKET_FAMILY=AF_INET`, `NCCL_DEBUG=WARN`, `NCCL_NET_GDR_LEVEL=PHB`) | Image | Dockerfile `ENV` |
 | Topology the image depends on: `NODE_RANK`, `NUM_NODES`, cluster membership in `/etc/hosts` (`node-0` … `node-N`) | Runpod | Environment variables; `/etc/hosts` is kept current while the pod runs, with members added as they start |
 | Topology passed through, not used by the image (`PRIMARY_ADDR`, `MASTER_ADDR`, `NODE_ADDR`, `NODE_ROLE`, `WORLD_SIZE`, …) and NIC/RDMA (`NCCL_SOCKET_IFNAME`, `GLOO_SOCKET_IFNAME`, `NCCL_IB_*`) | Runpod | Environment variables. The addresses are fixed at create, and unset when the head isn't running then, which is why the image uses `node-0` instead |
@@ -56,13 +56,13 @@ Configuration, all environment variables:
 |---|---|---|
 | `MODEL_REPO` | none | Hugging Face model to serve, such as `Qwen/Qwen3-235B-A22B`; also the model name clients send. Unset: the head logs that it is skipping vLLM and stays up for interactive use. A value starting with `-` is refused. |
 | `HF_TOKEN` | none | Token for gated or private models; vLLM reads it from the environment. |
-| `LITELLM_MASTER_KEY` | `JUPYTER_PASSWORD` | Bearer token required on every route on 4000 except LiteLLM's health checks (`/health/liveliness`, `/health/readiness`), `/metrics` included. With neither set, the head logs an error and starts neither. `none` turns authentication off. |
+| `LITELLM_MASTER_KEY` | none, required | The API key: the bearer token required on every route on 4000 except LiteLLM's health checks (`/health/liveliness`, `/health/readiness`), `/metrics` included. This is the key to give API clients. Unset, shorter than 16 characters, or the same as the Ray token, `JUPYTER_PASSWORD`, `RAY_DASHBOARD_PASSWORD` or `GRAFANA_PASSWORD`, the head logs an error and starts neither vLLM nor LiteLLM. `none` turns authentication off. |
 | `MAX_MODEL_LENGTH` | vLLM's | Passed as `--max-model-len`. |
 | `VLLM_EXTRA_ARGS` | none | Appended to `vllm serve`, after the derived parallelism, so it can override it. Split like a shell command line, so quote a value with spaces (`--speculative-config '{"method": "ngram"}'`); nothing in it is expanded or run. `--host` and `--port` are always `127.0.0.1` and `8000`; a `--served-model-name` is the model's name on the API too (its first name, if it has several); `--api-key` (or `--api_key`, or an abbreviation vLLM accepts, such as `--api-k`) is refused (LiteLLM can't send it), and so is `--config` (its file could set the options above without the head seeing them; put them in `VLLM_EXTRA_ARGS`). |
 
 The API on 4000 is LiteLLM's proxy (`/opt/litellm`, its own venv, hash-locked in `inference/litellm/requirements.txt`; LTS line, 1.108.11), configured with one model, `MODEL_REPO` (or its first `--served-model-name`), served by vLLM. vLLM listens on `127.0.0.1:8000` only, so it is not reachable from outside the head pod: the image strips the base's unused 8001 → `localhost:8000` nginx relay, and the build fails if nginx still proxies to 8000. LiteLLM runs with only a master key and no database:
 
-- the master key is `LITELLM_MASTER_KEY`, else the head's `JUPYTER_PASSWORD`, so the pod's console password works for the API too. Any string works (no `sk-` prefix needed), except a publicly known default such as `sk-1234`, which LiteLLM refuses to start with;
+- the master key is `LITELLM_MASTER_KEY`, with no fallback: it is the one secret given to API clients, so it must not also be the Ray token (which runs jobs as root on every node) or a password that opens Jupyter or Grafana. Generate a new random value for it, such as `openssl rand -hex 32`. Any other string of at least 16 characters works (no `sk-` prefix needed), except a publicly known default such as `sk-1234`, which LiteLLM refuses to start with;
 - a missing key gets `401`; a wrong key gets LiteLLM's `400 "No connected db."` (it looks keys up in a database it doesn't have), still refused;
 - the admin UI is disabled (`DISABLE_ADMIN_UI`; it needs the database), and LiteLLM uses its bundled model price map instead of fetching one.
 
