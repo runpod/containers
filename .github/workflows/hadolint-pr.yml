@@ -56,7 +56,7 @@ jobs:
         uses: ./.github/actions/hadolint
         with:
           dockerfile: ${{ matrix.dockerfile }}
-          failure-threshold: warning
+          failure-threshold: style
           format: tty
           output-file: /dev/stdout
           ignore: ${{ matrix.ignore }}

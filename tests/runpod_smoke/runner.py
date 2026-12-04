@@ -203,7 +203,7 @@ def _create_pod_with_retries(
             name += f"-{config.POD_NAME_SUFFIX}"
         test_ports = [port for port, _path in config.GROUP_TEST_PORTS.get(group) or []]
         if config.GROUP_TEST_COMFYUI.get(group, False):
-            test_ports.append(config.COMFYUI_PORT)
+            test_ports += [config.COMFYUI_PORT, config.FILEBROWSER_PORT]
         if config.GROUP_TEST_VLLM.get(group, False):
             test_ports.append(config.VLLM_PORT)
         pod_id, kind, raw = create_pod(

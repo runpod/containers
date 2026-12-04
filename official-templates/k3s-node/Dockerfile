@@ -17,9 +17,9 @@ ARG K3S_VERSION
 ARG K3S_SHA256_AMD64
 ARG K3S_SHA256_ARM64
 ARG NVIDIA_CTK_VERSION
-# runc for k3s: v1.37.1+k3s1 bundles runc 1.4.2, below the security minimum 1.4.3. k3s-node.sh
+# runc for k3s: v1.37.2+k3s1 bundles runc 1.4.2, below the security minimum 1.4.4. k3s-node.sh
 # swaps it in. REMOVE these, the download below and the swap in k3s-node.sh once a k3s release
-# bundles runc >= 1.4.3 (check the "Runc" row in the k3s release notes).
+# bundles runc >= 1.4.4 (check the "Runc" row in the k3s release notes).
 ARG RUNC_VERSION
 ARG RUNC_SHA256_AMD64
 ARG RUNC_SHA256_ARM64
@@ -44,6 +44,7 @@ RUN apt-get update \
  && curl -fsSLo /usr/local/lib/k3s-node/runc "https://github.com/opencontainers/runc/releases/download/${RUNC_VERSION}/runc.${TARGETARCH}" \
  && echo "${runc_sha}  /usr/local/lib/k3s-node/runc" | sha256sum -c - \
  && chmod 0755 /usr/local/lib/k3s-node/runc \
+ && printf '%s\n' "${RUNC_VERSION#v}" > /usr/local/lib/k3s-node/runc.version \
  && curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
     | gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg \
  && curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
@@ -53,7 +54,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
     "nvidia-container-toolkit=${NVIDIA_CTK_VERSION}" "nvidia-container-toolkit-base=${NVIDIA_CTK_VERSION}" \
     "libnvidia-container-tools=${NVIDIA_CTK_VERSION}" "libnvidia-container1=${NVIDIA_CTK_VERSION}" \
-    wireguard-tools iproute2 openssl \
+    wireguard-tools iproute2 openssl tini \
  && apt-get purge -y curl gnupg && apt-get autoremove -y \
  && rm -rf /var/lib/apt/lists/*
 
@@ -65,5 +66,8 @@ ENV PATH="/var/lib/rancher/k3s/data/cni:/usr/local/sbin:/usr/local/bin:/usr/sbin
 
 # Sets the kubelet's system-reserved to what the Runpod pod does not rent (see k3s-node.sh).
 COPY --chmod=0755 k3s-node.sh /usr/local/bin/k3s-node
-ENTRYPOINT ["/usr/local/bin/k3s-node"]
+# tini reaps reparented children; -s because the runtime does not always start
+# the entrypoint as PID 1. No -g: the script ends in `exec k3s`, so SIGTERM
+# reaches k3s alone and it stops containerd in its own order.
+ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/usr/local/bin/k3s-node"]
 CMD ["agent"]

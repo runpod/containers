@@ -15,7 +15,7 @@ RUN . /etc/os-release && \
       openssl libssl3t64 apt apt-utils libapt-pkg6.0t64 \
       dirmngr gnupg gnupg-utils gnupg2 gpg gpg-agent gpgconf gpgsm gpgv keyboxd && \
     DEBIAN_FRONTEND=noninteractive apt-get "${apt_fix[@]}" install --yes --no-install-recommends \
-      openssh-server openssh-client && \
+      openssh-server openssh-client tini && \
     rm -rf /tmp/fixes.list /var/lib/apt/lists/* && \
     sed -i 's/^#*PasswordAuthentication .*/PasswordAuthentication no/' /etc/ssh/sshd_config && \
     grep -q '^PasswordAuthentication no$' /etc/ssh/sshd_config && \
@@ -73,4 +73,9 @@ ENV HF_HOME=/workspace/.huggingface
 
 EXPOSE 8000
 
-ENTRYPOINT ["/start.sh"]
+# sshd daemonizes, so its session children are reparented away and vLLM does
+# not reap them; -s makes tini the subreaper even when a Pod does not start the
+# entrypoint as PID 1. No -g: start.sh ends in `exec vllm serve`, so SIGTERM
+# reaches vLLM alone and it shuts its own EngineCore and workers down. start.sh
+# stays in the ENTRYPOINT because CMD carries the model and serving flags.
+ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/start.sh"]
