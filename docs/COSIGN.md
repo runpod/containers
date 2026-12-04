@@ -124,7 +124,6 @@ workflow name, ref, commit SHA, and trigger. This is exactly what
 | `.github/actions/image-name/action.yml` | Extracts image refs, signable digests, and ref-to-digest mappings from `docker buildx bake` metadata. |
 | `.github/actions/docker-push/action.yml` | Pushes tags and verifies Docker Hub resolved each exact ref to the expected digest. |
 | `.github/workflows/base.yml`            | Builds and signs `runpod/base`, `runpod/pytorch`, `runpod/pytorch-cluster`, `runpod/ray-cluster`, `runpod/autoresearch`, `runpod/burn`, `runpod/filebrowser`. |
-| `.github/workflows/nvidia.yml`          | Builds and signs `runpod/nvidia-*` images.                                   |
 | `.github/workflows/rocm.yml`            | Builds and signs `runpod/rocm` images.                                       |
 
 
@@ -331,7 +330,7 @@ images, and no key escrow**. The maintenance surface is small but not zero.
 ### 5.1 Cosign version upgrade (every 6–12 months, or on CVE)
 
 - Bump `cosign-release: vX.Y.Z` in every workflow that installs cosign:
-`base.yml`, `nvidia.yml`, `rocm.yml`.
+`base.yml`, `rocm.yml`.
 - Watch `[sigstore/cosign` releases](https://github.com/sigstore/cosign/releases)
 for security advisories; treat any cosign GHSA as a P1 bump.
 - A PR build covers the validation: a regressed sign or verify step fails

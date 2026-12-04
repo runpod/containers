@@ -12,8 +12,8 @@ picks the **grouping strategy**, not an image kind:
         in a single matrix.
   gpu   All refs into a single `base_gpu` group with the budget / vRAM /
         manufacturer filter applied. Used by every pure-GPU workflow
-        (autoresearch, pytorch, nvidia-pytorch, rocm) since they don't
-        need the CPU split.
+        (autoresearch, pytorch, rocm) since they don't need the CPU
+        split.
 
 Note: the manifest group name is informational only. tests/runpod_smoke
 selects the per-image functional check (nvidia-smi vs torch.cuda vs

@@ -17,7 +17,6 @@ on:
       # The graph names jobs inside these; a rename must fail here, not in a
       # break-glass release at 2am.
       - ".github/workflows/base.yml"
-      - ".github/workflows/nvidia.yml"
       - ".github/workflows/rocm.yml"
       - ".github/workflows/comfyui.yml"
       - ".github/workflows/vllm.yml"
