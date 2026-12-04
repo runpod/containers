@@ -15,6 +15,7 @@ group name: new groups added in the future won't silently skip the check.
 from __future__ import annotations
 
 import base64
+import gzip
 import json
 import os
 import re
@@ -135,16 +136,32 @@ def _strip_cr(text: str) -> str:
 # can never be mistaken for the marker itself.
 _PTY_BEGIN = "__SMOKE_BEGIN__"
 _PTY_RC_RE = re.compile(r"^__SMOKE_RC=(\d+)__$", re.MULTILINE)
+_PTY_MAX_LINE = 4000
 
 
 def _pty_script(remote_cmd: str) -> str:
     """The keystrokes that run `remote_cmd` in an interactive shell."""
-    b64 = base64.b64encode(remote_cmd.encode()).decode()
-    return (
-        f'echo "__SMOKE_""BEGIN__"; '
-        f'bash -c "$(echo {b64} | base64 -d)" </dev/null 2>&1; '
-        f'echo "__SMOKE_""RC=$?__"; exit\n'
-    )
+    def line(payload: bytes, decode: str) -> str:
+        b64 = base64.b64encode(payload).decode()
+        return (
+            f'echo "__SMOKE_""BEGIN__"; '
+            # An empty decode (no gunzip) must fail: `bash -c ""` exits 0.
+            f'SMOKE_S=$(echo {b64} | {decode}); '
+            'if [ -n "$SMOKE_S" ]; then bash -c "$SMOKE_S" </dev/null 2>&1; '
+            "else echo 'FAIL: could not decode the check'; false; fi; "
+            f'echo "__SMOKE_""RC=$?__"; exit\n'
+        )
+
+    script = line(remote_cmd.encode(), "base64 -d")
+    if len(script) > _PTY_MAX_LINE:
+        script = line(gzip.compress(remote_cmd.encode(), mtime=0),
+                      "base64 -d | gunzip")
+    if len(script) > _PTY_MAX_LINE:
+        raise ValueError(
+            f"command is {len(script)} characters typed even gzipped; a "
+            f"terminal line holds {_PTY_MAX_LINE}: shorten the check"
+        )
+    return script
 
 
 def _pty_result(stdout: str) -> tuple[Optional[int], str]:
@@ -157,6 +174,24 @@ def _pty_result(stdout: str) -> tuple[Optional[int], str]:
     if m is None:
         return None, body
     return int(m.group(1)), body[:m.start()]
+
+
+def _partial_output(exc: subprocess.TimeoutExpired) -> str:
+    """What a timed-out command printed before it was killed: for a
+    multi-stage check, the only record of the stage it was stuck in."""
+    def text(data) -> str:
+        if isinstance(data, bytes):
+            return data.decode("utf-8", "replace")
+        return data or ""
+
+    # Direct SSH keeps stderr apart; a PTY session has already merged it.
+    out, err = text(exc.output), text(exc.stderr)
+    if out and err and not out.endswith("\n"):
+        out += "\n"
+    _, body = _pty_result(out + err)
+    return "\n".join(
+        line for line in body.splitlines() if "__SMOKE_" not in line
+    ).strip()
 
 
 def _run_pty(argv: list[str], keys: str, timeout: float) -> tuple[int, str, str]:
@@ -184,9 +219,12 @@ def _run_pty(argv: list[str], keys: str, timeout: float) -> tuple[int, str, str]
         proc.stdin.write(keys)
         proc.stdin.flush()
         proc.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
         proc.kill()
         proc.wait()
+        for t in readers:
+            t.join(timeout=5)
+        exc.output = "".join(out)
         raise
     except BrokenPipeError:
         proc.wait(timeout=timeout)   # the session ended before reading
@@ -1074,8 +1112,11 @@ def run_simple_check(
     """Run one opt-in hygiene check over SSH. Returns (ok, output)."""
     try:
         r = run_ssh(endpoint, command, timeout)
-    except subprocess.TimeoutExpired:
-        return False, f"check timed out after {timeout}s"
+    except subprocess.TimeoutExpired as exc:
+        partial = _partial_output(exc)
+        return False, "\n".join(
+            filter(None, (partial, f"check timed out after {timeout}s"))
+        )
     except FileNotFoundError:
         return False, _SSH_BINARY_NOT_FOUND
     return (r.returncode == 0), _strip_cr(r.stdout + r.stderr).strip()
@@ -1687,17 +1728,20 @@ _LOG_SCAN_ATTEMPTS = 3
 _LOG_SCAN_RETRY_SLEEP_SEC = 10
 
 
-def scan_pod_logs_for_errors(pod_id: str) -> tuple[bool, str]:
+def scan_pod_logs_for_errors(pod_id: str, tail: int = 0) -> tuple[bool, str]:
     """Scan container stdout for configured errors.
 
     Empty API responses are retried and then fail as unverified: every
     supported image emits boot logs, so zero lines cannot prove a clean boot.
+
+    `tail` overrides the default backfill window, for groups whose own steps
+    log enough to push the boot markers out of it.
     """
     if not api.load_api_key():
         return True, "(no API key — log scan skipped)"
     failures: list[str] = []
     for attempt in range(1, _LOG_SCAN_ATTEMPTS + 1):
-        lines = fetch_pod_logs_api(pod_id)
+        lines = fetch_pod_logs_api(pod_id, tail=tail)
         if lines:
             break
         failures.append(

@@ -72,6 +72,8 @@ jobs:
           RELEASE_VERSION: ${{ needs.versions.outputs.version }}
           RELEASE_SUFFIX: ${{ needs.versions.outputs.suffix }}
           REPO_SUFFIX: ${{ needs.versions.outputs.repo-suffix }}
+          GIT_SHA: ${{ github.sha }}
+          BUILD_DATE: ${{ steps.setup.outputs.build-date }}
         with:
           source: .
           files: |
@@ -97,8 +99,8 @@ jobs:
           IMAGE=$(jq -er '.[] | select(contains("runpod/vllm-openai"))' <<< "$REFS")
           echo "Verifying $IMAGE"
 
-          test "$(docker inspect -f '{{json .Config.Entrypoint}}' "$IMAGE")" = '["/start.sh"]'
-          say entrypoint "/start.sh"
+          test "$(docker inspect -f '{{json .Config.Entrypoint}}' "$IMAGE")" = '["/usr/bin/tini","-s","--","/start.sh"]'
+          say entrypoint "tini -s -- /start.sh"
 
           docker run --rm --entrypoint bash "$IMAGE" -c \
             'ssh-keygen -A -q && /usr/sbin/sshd -t && test "$HF_HOME" = /workspace/.huggingface'
@@ -138,10 +140,18 @@ jobs:
             || { echo "::error::cmdcheck flagged a start command without a key"; exit 1; }
           say cmdcheck "--api-key found in any spelling and in --config; not flagged otherwise"
 
+      - name: Generate SBOMs
+        id: sbom
+        uses: ./.github/actions/sbom
+        with:
+          ref-digests: ${{ steps.refs.outputs.ref-digests }}
+          artifact-name: sbom-vllm
+
       - name: Grype scan
         uses: ./.github/actions/grype
         with:
           image-refs: ${{ steps.refs.outputs.refs }}
+          sbom-index: ${{ steps.sbom.outputs.index }}
           fail-on-findings: "true"
 
       - name: Push images
@@ -155,10 +165,11 @@ jobs:
         with:
           cosign-release: v2.6.0
 
-      - name: Cosign sign and verify
+      - name: Cosign sign, attest SBOM and verify
         uses: ./.github/actions/cosign
         with:
           image-digests: ${{ steps.refs.outputs.digests }}
+          sbom-index: ${{ steps.sbom.outputs.index }}
 
       - name: Save refs artifact
         shell: bash

@@ -79,6 +79,8 @@ jobs:
           RELEASE_VERSION: ${{ needs.versions.outputs.k3s-node }}
           RELEASE_SUFFIX: ${{ needs.versions.outputs.suffix }}
           REPO_SUFFIX: ${{ needs.versions.outputs.repo-suffix }}
+          GIT_SHA: ${{ github.sha }}
+          BUILD_DATE: ${{ steps.setup.outputs.build-date }}
         with:
           source: .
           files: |
@@ -117,10 +119,11 @@ jobs:
           NVIDIA_CTK_VERSION=$(bake_default NVIDIA_CTK_VERSION)
           test -n "$K3S_VERSION" && test -n "$RUNC_VERSION" && test -n "$NVIDIA_CTK_VERSION"
 
-          # The entrypoint wraps `k3s agent`; the Runpod pod only sets env.
-          test "$(docker inspect -f '{{json .Config.Entrypoint}}' "$IMAGE")" = '["/usr/local/bin/k3s-node"]'
+          # tini is the init and the entrypoint wraps `k3s agent`; the Runpod pod
+          # only sets env.
+          test "$(docker inspect -f '{{json .Config.Entrypoint}}' "$IMAGE")" = '["/usr/bin/tini","-s","--","/usr/local/bin/k3s-node"]'
           test "$(docker inspect -f '{{json .Config.Cmd}}' "$IMAGE")" = '["agent"]'
-          say entrypoint "k3s-node agent"
+          say entrypoint "tini -s -- k3s-node agent"
 
           echo linux/amd64
           docker run --rm --platform linux/amd64 \
@@ -154,6 +157,49 @@ jobs:
             out=$(timeout 3 /usr/local/bin/k3s-node agent 2>&1 || true)
             grep -q "waiting for control plane" <<< "$out"
             say waits "no K3S_TOKEN: sleeps until the control plane exists"
+
+            # The swap only makes sense while k3s bundles an older runc than the pin: once it
+            # bundles the pin or newer, the swap would hold runc back, so remove it.
+            # sort -V puts a pre-release above its release (1.5.0-rc.1 > 1.5.0): a bundled
+            # pre-release of the pinned version would fail here and need a look, not a removal.
+            # Nothing has unpacked the data dir yet, so this reads the runc k3s bundles.
+            k3s ctr --version >/dev/null
+            bundled=$(/var/lib/rancher/k3s/data/current/bin/runc --version | sed -n "s/^runc version //p")
+            test -n "$bundled"
+            if [ "$(printf "%s\n" "$bundled" "${RUNC_VERSION#v}" | sort -V | head -1)" != "$bundled" ] \
+                || [ "$bundled" = "${RUNC_VERSION#v}" ]; then
+              echo "k3s bundles runc $bundled, not older than the pinned ${RUNC_VERSION#v}: remove the runc swap" >&2
+              exit 1
+            fi
+            say runc-bundled "$bundled, below the pin"
+
+            # The entrypoint puts the pinned runc in the k3s data dir before k3s starts. Any
+            # other subcommand than agent skips the control plane wait and runs the swap.
+            out=$(/usr/local/bin/k3s-node --version 2>&1)
+            grep -qx "k3s-node: runc ${RUNC_VERSION#v} (replaces the bundled runc)" <<< "$out"
+            v=$(/var/lib/rancher/k3s/data/current/bin/runc --version)
+            grep -qx "runc version ${RUNC_VERSION#v}" <<< "$v"
+            say runc-swap "k3s data dir runc is ${RUNC_VERSION#v}"
+
+            # An installed runc that does not report the pinned version stops the entrypoint.
+            cp /usr/local/lib/k3s-node/runc.version "$HOME/runc.version"
+            echo 0.0.0 > /usr/local/lib/k3s-node/runc.version
+            if out=$(/usr/local/bin/k3s-node --version 2>&1); then
+              echo "k3s-node started with a runc that is not the pinned version" >&2
+              exit 1
+            fi
+            grep -q "runc is version .${RUNC_VERSION#v}., want 0.0.0; not starting k3s on the bundled runc" <<< "$out"
+            cp "$HOME/runc.version" /usr/local/lib/k3s-node/runc.version
+            say runc-mismatch "runc not the pinned version: the entrypoint exits"
+
+            # Without the pinned runc, k3s must not start on the bundled one.
+            rm /usr/local/lib/k3s-node/runc
+            if out=$(/usr/local/bin/k3s-node --version 2>&1); then
+              echo "k3s-node started without the pinned runc" >&2
+              exit 1
+            fi
+            grep -q "the pinned runc is missing; not starting k3s on the bundled runc" <<< "$out"
+            say runc-fail "no pinned runc: the entrypoint exits"
           '
 
           # arm64 is built under emulation, but this runner cannot run arm64
@@ -171,10 +217,20 @@ jobs:
           done
           say binaries "k3s, runc, nvidia-container-runtime and bash are aarch64"
 
+      - name: Generate SBOMs
+        id: sbom
+        uses: ./.github/actions/sbom
+        with:
+          ref-digests: ${{ steps.refs.outputs.ref-digests }}
+          # Must match `platforms` in official-templates/k3s-node/docker-bake.hcl.
+          platforms: "linux/amd64,linux/arm64"
+          artifact-name: sbom-k3s-node
+
       - name: Grype scan
         uses: ./.github/actions/grype
         with:
           image-refs: ${{ steps.refs.outputs.refs }}
+          sbom-index: ${{ steps.sbom.outputs.index }}
 
       - name: Push images
         uses: ./.github/actions/docker-push
@@ -187,7 +243,8 @@ jobs:
         with:
           cosign-release: v2.6.0
 
-      - name: Cosign sign and verify
+      - name: Cosign sign, attest SBOM and verify
         uses: ./.github/actions/cosign
         with:
           image-digests: ${{ steps.refs.outputs.digests }}
+          sbom-index: ${{ steps.sbom.outputs.index }}

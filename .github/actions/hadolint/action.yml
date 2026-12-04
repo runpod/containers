@@ -2,9 +2,9 @@ name: Hadolint
 description: "Lint Dockerfiles via hadolint/hadolint-action (reuse with uses: ./.github/actions/hadolint)"
 inputs:
   failure-threshold:
-    description: Fail when violations meet or exceed this severity (error, warning, info, style, ignore). Default error avoids failing on existing style warnings while still failing on errors.
+    description: Fail when violations meet or exceed this severity (error, warning, info, style, ignore). Default style fails on any finding; silence a specific rule with ignore or an inline "# hadolint ignore=" instead.
     required: false
-    default: "error"
+    default: "style"
   ignore:
     description: Comma-separated Hadolint rule codes to ignore
     required: false

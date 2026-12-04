@@ -65,9 +65,14 @@ group "cuda1320" {
 }
 
 target "autoresearch-base" {
+  inherits   = ["_oci-labels"]
   context    = "official-templates/autoresearch"
   dockerfile = "Dockerfile"
   platforms  = ["linux/amd64"]
+  labels = {
+    "org.opencontainers.image.title"       = "Runpod Autoresearch"
+    "org.opencontainers.image.description" = "Runpod image for autoresearch, Karpathy's autonomous ML research loop, built on runpod/base."
+  }
 }
 
 target "autoresearch-matrix" {
