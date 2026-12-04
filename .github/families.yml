@@ -16,15 +16,14 @@
 #               knows which ones to call at all. Inside it the family's jobs
 #               are `build-<family>` and, where there is one, `test-<family>`.
 #
-# rocm and nvidia-pytorch show why paths and depends_on must not be merged:
-# both build official-templates/base/Dockerfile (so base sources are in their
-# `paths`), but neither builds FROM runpod/base — they start from an upstream
-# image.
+# rocm shows why paths and depends_on must not be merged: it builds
+# official-templates/base/Dockerfile (so base sources are in its `paths`), but
+# does not build FROM runpod/base — it starts from an upstream image.
 
 ignore:
   - official-templates/*/README.md
-  # base COPYs its README into the image (nginx serves it on :80), and rocm /
-  # nvidia-pytorch build from the base context too.
+  # base COPYs its README into the image (nginx serves it on :80), and rocm
+  # builds from the base context too.
   - "!official-templates/base/README.md"
 
 families:
@@ -94,16 +93,6 @@ families:
     depends_on: []
     image_repo: runpod/rocm
     workflow: rocm
-
-  nvidia-pytorch:
-    paths:
-      - official-templates/nvidia-pytorch/**
-      - official-templates/base/**
-      - official-templates/shared/**
-      - container-template/**
-    depends_on: []
-    image_repo: runpod/nvidia-pytorch
-    workflow: nvidia
 
   comfyui:
     paths:

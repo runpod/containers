@@ -30,7 +30,7 @@ inputs:
               both CPU- and GPU-targeted tags in one matrix.
         gpu   Put every ref into a single base_gpu group with the
               budget / vRAM / manufacturer filter applied. Use for every
-              pure-GPU workflow (autoresearch, pytorch, nvidia-pytorch, rocm).
+              pure-GPU workflow (autoresearch, pytorch, rocm).
         cluster
               One Instant Cluster per image (node-0 head + workers) instead
               of a pod: SSH, Jupyter and CUDA on every node, the monitoring

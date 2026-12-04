@@ -1,8 +1,8 @@
 name: Build and Release
 
 # Single orchestrator for image builds + release. It computes the version ONCE
-# and passes it to the reusable per-family build workflows (base.yml, nvidia.yml,
-# rocm.yml), waits for all of them, and only then — on a releasable push to
+# and passes it to the reusable per-family build workflows (base.yml, rocm.yml,
+# comfyui.yml, ...), waits for all of them, and only then — on a releasable push to
 # main — tags vX.Y.Z and publishes a GitHub Release.
 #
 # This replaces the previous decoupled model where every workflow recomputed the
@@ -134,17 +134,6 @@ jobs:
     with:
       families: ${{ needs.plan.outputs.families }}
 
-  nvidia:
-    needs: plan
-    if: >-
-      !cancelled()
-      && needs.plan.result == 'success'
-      && contains(fromJSON(needs.plan.outputs.workflows), 'nvidia')
-    uses: ./.github/workflows/nvidia.yml
-    secrets: inherit
-    with:
-      families: ${{ needs.plan.outputs.families }}
-
   rocm:
     needs: plan
     if: >-
@@ -208,7 +197,7 @@ jobs:
   # scan that fails on one image must not keep unrelated ones unreleased while
   # their images are already pushed.
   release:
-    needs: [plan, base, nvidia, rocm, comfyui, vllm, sandbox, k3s-node]
+    needs: [plan, base, rocm, comfyui, vllm, sandbox, k3s-node]
     if: >-
       !cancelled()
       && github.event_name == 'push'
@@ -399,7 +388,7 @@ jobs:
   # always(), not !cancelled(): a skipped required check counts as passed, so
   # in a cancelled run this job must still run and fail.
   build-result:
-    needs: [pr-source-gate, plan, base, nvidia, rocm, comfyui, vllm, sandbox, k3s-node]
+    needs: [pr-source-gate, plan, base, rocm, comfyui, vllm, sandbox, k3s-node]
     if: always()
     runs-on: blacksmith-2vcpu-ubuntu-2404
     steps:

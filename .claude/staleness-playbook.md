@@ -9,8 +9,8 @@ Covered families: **pytorch**, **comfyui**, **autoresearch**, **burn**, **base**
 **pytorch-cluster**, **ray-cluster** (detection only), **filebrowser**,
 **k3s-node**, **vllm**, and the four sandboxes (**sandbox-ubuntu**,
 **sandbox-browser**, **sandbox-harbor**, **sandbox-openclaw**). That is the list of families in
-`.github/families.yml`; ignore the other two, **rocm** and **nvidia-pytorch**,
-which track upstream vendor images by hand, and leave **base**'s CUDA list
+`.github/families.yml`; ignore **rocm**, which tracks upstream
+vendor images by hand, and leave **base**'s CUDA list
 human-owned as well (see its section). Components pinned *inside* a family, such
 as Ray and vLLM inside ray-cluster, belong to that family's section rather than
 to this list.

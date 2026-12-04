@@ -597,18 +597,6 @@ autoresearch:
     manufacturer: Nvidia
     test_jupyter: true
 
-# NGC base image. Tag '25.11' encodes no CUDA version — without
-# min_cuda_version the scheduler picks any host and the container
-# fails at startup with `nvidia-container-cli: cuda>=13.0`.
-nvidia-pytorch:
-    images:
-    - runpod/nvidia-pytorch:1.0.6-dev-25.11
-    max_price_per_hour: 1.0
-    min_vram_gb: 16
-    manufacturer: Nvidia
-    min_cuda_version: "13.0"        # NGC 25.09+ PyTorch is built on cu13.0
-    # No test_jupyter — NGC uses its own entrypoint, not our start.sh.
-
 # AMD ROCm — explicit instance list because only MI300X carries ROCm.
 rocm:
     images:
