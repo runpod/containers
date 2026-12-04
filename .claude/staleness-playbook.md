@@ -127,7 +127,7 @@ to this list.
 
 Source of truth in the file: `TORCH_META` (companion versions) and
 `CUDA_TORCH_COMBINATIONS` (one row per CUDA base x torch). Our CUDA bases are
-**12.8.1, 12.9.0, 13.0.0, 13.2.0** (see `official-templates/shared/versions.hcl`).
+**12.8.1, 12.9.0, 13.0.0, 13.2.0, 13.3.1** (see `official-templates/shared/versions.hcl`).
 
 Steps:
 1. Find our highest torch in `TORCH_META`. Check PyPI (`torch` on pypi.org) and the
@@ -278,11 +278,12 @@ risky for now: `CUDA_VERSIONS` in `official-templates/shared/versions.hcl` is
 shared by every family (base and autoresearch would start building it, pytorch
 needs hand-written `CUDA_TORCH_COMBINATIONS` rows), so a human decides when to wire
 it in. Still check Docker Hub for a `nvidia/cuda:<ver>-cudnn-devel-ubuntu*` tag of
-a CUDA version newer than our highest (12.8.1, 12.9.0, 13.0.0, 13.2.0), on
+a CUDA version newer than our highest (12.8.1, 12.9.0, 13.0.0, 13.2.0, 13.3.1), on
 **Ubuntu 24.04 or newer**, since we no longer build 22.04 anywhere. An Ubuntu
-26.04 one is worth naming separately: `UBUNTU_VERSIONS` is 24.04 only because
-NVIDIA ships no 26.04 image below CUDA 13.3, so the first 13.3+ tag is what
-unblocks adding 26.04 to the CUDA bases (the CPU base already builds it). If you
+26.04 one is worth naming separately: NVIDIA ships 26.04 images from CUDA 13.3
+on, but `UBUNTU_VERSIONS` stays 24.04 only (13.3.1 was added on 24.04 alone), so
+adding 26.04 to the CUDA bases is a separate decision (the CPU base already builds
+it). If you
 find either, do NOT edit `CUDA_VERSIONS`, `UBUNTU_VERSIONS`, the README, or
 anything else. Just mark it: write the new tag and why it was skipped into
 `/tmp/scraper-notes.md`, and if a base PR is open for get-pip, note it there too.

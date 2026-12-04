@@ -256,11 +256,13 @@ jobs:
         id: refs
         shell: bash
         run: |
-          REFS=$(cat /tmp/base-refs/refs.json)
+          REFS=$(jq -c '[.[] | select(contains("-cuda1331-") | not)]' /tmp/base-refs/refs.json)
+          REFS_133=$(jq -c '[.[] | select(contains("-cuda1331-"))]' /tmp/base-refs/refs.json)
           {
             echo "refs<<EOF"
             echo "$REFS"
             echo "EOF"
+            echo "refs-133=$REFS_133"
           } >> "$GITHUB_OUTPUT"
 
       - name: Smoke test
@@ -279,6 +281,29 @@ jobs:
           test-virtualenv: true
           test-python-path: true
           on-skip: "warn"
+          exclude-instances: |
+            RTX 2000 Ada
+
+      # As test-autoresearch: the 13.3 base runs on 13.0+ drivers. Its own
+      # step, because a job-wide floor would keep the 12.x bases off 12.x hosts.
+      - name: Smoke test (CUDA 13.3)
+        if: steps.refs.outputs.refs-133 != '[]'
+        uses: ./.github/actions/smoke-test
+        with:
+          image-refs: ${{ steps.refs.outputs.refs-133 }}
+          profile: base
+          runpod-api-key: ${{ secrets.TESTING_RUNPOD_API_KEY }}
+          ssh-private-key: ${{ secrets.TESTING_RUNPOD_SSH_PRIVATE_KEY }}
+          registry-auth-name: ${{ needs.versions.outputs.env == 'dev' && vars.TESTING_REGISTRY_AUTH_NAME || '' }}
+          test-jupyter: true
+          test-ca-certs: true
+          min-ca-certs-version: "20260816"
+          test-python-tls: true
+          test-uv: true
+          test-virtualenv: true
+          test-python-path: true
+          on-skip: "warn"
+          min-cuda-version: "13.0"
           exclude-instances: |
             RTX 2000 Ada
 
@@ -301,7 +326,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cuda: [cuda1281, cuda1290, cuda1300, cuda1320]
+        cuda: [cuda1281, cuda1290, cuda1300, cuda1320, cuda1331]
     # Which published runpod/base this job builds FROM: the in-run
     # tag when that family was built in this run, else the last released
     # (public) one. Keyed on the build's result, not the plan: a planned
@@ -426,7 +451,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cuda: [cuda1281, cuda1290, cuda1300, cuda1320]
+        cuda: [cuda1281, cuda1290, cuda1300, cuda1320, cuda1331]
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
@@ -455,6 +480,11 @@ jobs:
         with:
           image-refs: ${{ steps.refs.outputs.refs }}
           profile: gpu
+          # No host reports CUDA 13.3 yet, so a floor taken from the tag
+          # finds none. The 13.3 images run on 13.0+ drivers anyway:
+          # NVIDIA_REQUIRE_CUDA also accepts the 535-595 driver branches, and
+          # the image's cuda-compat libcuda (610) takes over the driver API.
+          min-cuda-version: ${{ matrix.cuda == 'cuda1331' && '13.0' || '' }}
           runpod-api-key: ${{ secrets.TESTING_RUNPOD_API_KEY }}
           ssh-private-key: ${{ secrets.TESTING_RUNPOD_SSH_PRIVATE_KEY }}
           registry-auth-name: ${{ needs.versions.outputs.env == 'dev' && vars.TESTING_REGISTRY_AUTH_NAME || '' }}
@@ -498,7 +528,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cuda: [cuda1281, cuda1290, cuda1300, cuda1320]
+        cuda: [cuda1281, cuda1290, cuda1300, cuda1320, cuda1331]
     # Which published runpod/base this job builds FROM: the in-run
     # tag when that family was built in this run, else the last released
     # (public) one. Keyed on the build's result, not the plan: a planned
@@ -623,7 +653,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cuda: [cuda1281, cuda1290, cuda1300, cuda1320]
+        cuda: [cuda1281, cuda1290, cuda1300, cuda1320, cuda1331]
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
@@ -652,6 +682,8 @@ jobs:
         with:
           image-refs: ${{ steps.refs.outputs.refs }}
           profile: gpu
+          # As test-autoresearch: 13.3 runs on 13.0+ drivers.
+          min-cuda-version: ${{ matrix.cuda == 'cuda1331' && '13.0' || '' }}
           runpod-api-key: ${{ secrets.TESTING_RUNPOD_API_KEY }}
           ssh-private-key: ${{ secrets.TESTING_RUNPOD_SSH_PRIVATE_KEY }}
           registry-auth-name: ${{ needs.versions.outputs.env == 'dev' && vars.TESTING_REGISTRY_AUTH_NAME || '' }}
@@ -873,7 +905,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cuda: [cu1281, cu1290, cu1300, cu1320]
+        cuda: [cu1281, cu1290, cu1300, cu1320, cu1331]
     # Which published runpod/base this job builds FROM: the in-run
     # tag when that family was built in this run, else the last released
     # (public) one. Keyed on the build's result, not the plan: a planned
@@ -1002,7 +1034,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cuda: [cu1281, cu1290, cu1300, cu1320]
+        cuda: [cu1281, cu1290, cu1300, cu1320, cu1331]
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
@@ -1031,6 +1063,8 @@ jobs:
         with:
           image-refs: ${{ steps.refs.outputs.refs }}
           profile: gpu
+          # As test-autoresearch: 13.3 runs on 13.0+ drivers.
+          min-cuda-version: ${{ matrix.cuda == 'cu1331' && '13.0' || '' }}
           runpod-api-key: ${{ secrets.TESTING_RUNPOD_API_KEY }}
           ssh-private-key: ${{ secrets.TESTING_RUNPOD_SSH_PRIVATE_KEY }}
           registry-auth-name: ${{ needs.versions.outputs.env == 'dev' && vars.TESTING_REGISTRY_AUTH_NAME || '' }}
@@ -1094,7 +1128,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cuda: [cu1281, cu1290, cu1300, cu1320]
+        cuda: [cu1281, cu1290, cu1300, cu1320, cu1331]
     # Which published runpod/pytorch this job builds FROM: the in-run
     # tag when that family was built in this run, else the last released
     # (public) one. Keyed on the build's result, not the plan: a planned
@@ -1219,7 +1253,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cuda: [cu1281, cu1290, cu1300, cu1320]
+        cuda: [cu1281, cu1290, cu1300, cu1320, cu1331]
         mode: [pod]
         include:
           - cuda: cu1281
@@ -1271,6 +1305,8 @@ jobs:
           runpod-api-key: ${{ secrets.TESTING_RUNPOD_API_KEY }}
           ssh-private-key: ${{ secrets.TESTING_RUNPOD_SSH_PRIVATE_KEY }}
           registry-auth-name: ${{ needs.versions.outputs.env == 'dev' && vars.TESTING_REGISTRY_AUTH_NAME || '' }}
+          # As test-autoresearch: 13.3 runs on 13.0+ drivers.
+          min-cuda-version: ${{ matrix.cuda == 'cu1331' && '13.0' || '' }}
           budget-usd-per-hour: "3.0"
           test-torch-packages: true
           test-ca-certs: true
@@ -1341,7 +1377,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cuda: [cu1281, cu1290, cu1300, cu1320]
+        cuda: [cu1281, cu1290, cu1300, cu1320, cu1331]
     # Which published runpod/pytorch-cluster this job builds FROM: the in-run
     # tag when that family was built in this run, else the last released
     # (public) one. Keyed on the build's result, not the plan: a planned
@@ -1492,7 +1528,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cuda: [cu1281, cu1290, cu1300, cu1320]
+        cuda: [cu1281, cu1290, cu1300, cu1320, cu1331]
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
@@ -1535,6 +1571,8 @@ jobs:
           min-ca-certs-version: "20260816"
           test-python-tls: true
           on-skip: "fail"
+          # As test-autoresearch: 13.3 runs on 13.0+ drivers.
+          min-cuda-version: ${{ matrix.cuda == 'cu1331' && '13.0' || '' }}
           # As test-pytorch-cluster: torch 2.12/2.13 in the 12.x columns and
           # 2.8.0 on cu1290 take torchvision from cu129, which upstream builds
           # without Blackwell. The 13.x columns use cu130/cu132 and keep it.

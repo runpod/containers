@@ -28,13 +28,14 @@ variable "FILEBROWSER_SHA256" {
   default = "42df10b6f2fcd4db17a53f64a9449e677a528164002fd13b050d348d7c477517"
 }
 
-# The 13.2 image is the only one on the newer stack: the cu132 index has no
-# torch before 2.12.0. Keeping 12.8 and 13.0 on 2.10.0 leaves existing volumes
+# The 13.2 and 13.3 images are the only ones on the newer stack: the cu132
+# index has no torch before 2.12.0, and there is no cu133 index, so 13.3 takes
+# the same cu132 builds (and shares the .venv-cu132 venv with 13.2). Keeping 12.8 and 13.0 on 2.10.0 leaves existing volumes
 # alone — torch 2.11 dropped Volta (SM 7.0), 2.13 changed the C++ ABI, and
 # torchvision 0.26 removed the video I/O, so every one of those breaks lands
 # only on a variant nobody is running yet, isolated in its own venv.
 #
-# torchaudio ended at 2.11.0 and cu132 never got it, so 13.2 takes the +cpu
+# torchaudio ended at 2.11.0 and cu132 never got it, so 13.2+ takes the +cpu
 # build. Its import calls _check_cuda_version(), which raises when its CUDA does
 # not match torch's — and every CUDA build of 2.11.0, including the one on PyPI,
 # is cu130. The +cpu wheel reports no CUDA at all, so the check is skipped;
@@ -81,6 +82,17 @@ variable "CUDA_TORCH_COMBINATIONS" {
       sageattention_sha256 = "4277a667b6ba5f8b33e20fb44cb2399d571b44a159225242db4aaf004f2498ce"
     },
     { cuda_version = "13.2",
+      install_cuda_compat = true,
+      torch_index_suffix = "cu132",
+      torchaudio_index_suffix = "cpu",
+      torch_version = "2.13.0",
+      torchvision_version = "0.28.0",
+      torchaudio_version = "2.11.0+cpu",
+      sageattention_version = "2.2.0+torch2.13.0.cu132.sm90fix1",
+      sageattention_wheel_url = "https://github.com/runpod/sageattention/releases/download/0.2.0/sageattention-2.2.0%2Btorch2.13.0.cu132.sm90fix1-cp312-cp312-linux_x86_64.whl",
+      sageattention_sha256 = "0e940815cb1e9bccffcde5303f095c324f2174e2fe0100eae7614c92dbd1050b"
+    },
+    { cuda_version = "13.3",
       install_cuda_compat = true,
       torch_index_suffix = "cu132",
       torchaudio_index_suffix = "cpu",
@@ -153,6 +165,14 @@ group "cuda132" {
     for build in COMPATIBLE_BUILDS:
       "comfyui${build.comfyui_version_code}-cuda${build.cuda_version_code}"
       if build.cuda_version == "13.2"
+  ]
+}
+
+group "cuda133" {
+  targets = [
+    for build in COMPATIBLE_BUILDS:
+      "comfyui${build.comfyui_version_code}-cuda${build.cuda_version_code}"
+      if build.cuda_version == "13.3"
   ]
 }
 

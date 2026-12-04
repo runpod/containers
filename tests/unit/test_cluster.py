@@ -644,7 +644,8 @@ class SlurmOnlyOnSlurmClusters(unittest.TestCase):
 
 class SlurmLogScan(unittest.TestCase):
     """Only a new slurmctld's missing-state lines, slurmd's container cgroup
-    lines and the platform's per-node slurm.conf hash warning are expected;
+    lines, the platform's per-node slurm.conf hash warning and a worker's
+    registration attempts before the controller listens are expected;
     the image ships the Slurm a SLURM cluster runs, so its other errors are
     findings."""
 
@@ -695,6 +696,23 @@ class SlurmLogScan(unittest.TestCase):
         ok, report = self._scan(self.FIRST_BOOT + [conf])
         self.assertTrue(ok, report)
         self.assertIn("3 expected line(s) ignored", report)
+
+    def test_worker_booting_before_the_controller_is_ignored(self):
+        early = [
+            "[2026-12-04T13:47:32.510] error: Unable to register: "
+            "Unable to contact slurm controller (connect failure)",
+            "[2026-12-04T13:47:44.798] error: Unable to register: "
+            "Unable to contact slurm controller (connect failure)",
+        ]
+        ok, report = self._scan(self.FIRST_BOOT + early)
+        self.assertTrue(ok, report)
+        self.assertIn("4 expected line(s) ignored", report)
+
+    def test_other_register_errors_fail(self):
+        other = ("[2026-12-04T13:47:32.510] error: Unable to register: "
+                 "Zero Bytes were transmitted or received")
+        ok, _ = self._scan([other])
+        self.assertFalse(ok)
 
     def test_other_slurm_conf_errors_fail(self):
         other = ("[2026-12-02T16:17:40.242] error: "
