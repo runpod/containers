@@ -594,6 +594,13 @@ def _manager_task_landed(base: str) -> bool:
     return False
 
 
+# Runpod's proxy is behind Cloudflare, which answers 524 once the pod has
+# taken over 100s: the request reached ComfyUI and may still have been done,
+# so it is handled like a timeout. 502/504 can mean ComfyUI itself went
+# down mid-install, so they stay the pod's answer.
+_PROXY_GAVE_UP = (524,)
+
+
 def _manager_install_node(
     base: str, node: dict, emit: Callable[[str], None],
 ) -> tuple[bool, str]:
@@ -620,6 +627,8 @@ def _manager_install_node(
             base + "/v2/manager/queue/task", json.dumps(task).encode(),
             timeout=config.COMFYUI_MANAGER_QUEUE_TIMEOUT,
         )
+        if code in _PROXY_GAVE_UP:
+            raise TimeoutError(f"proxy answered HTTP {code}")
     except OSError as exc:
         # The handler queues the task after that snapshot, so a timeout here
         # does not mean it was lost. Posting again would install twice.
@@ -643,6 +652,8 @@ def _manager_install_node(
                 base + "/v2/manager/queue/start", b"",
                 timeout=config.COMFYUI_MANAGER_QUEUE_TIMEOUT,
             )
+            if code in _PROXY_GAVE_UP:
+                raise TimeoutError(f"proxy answered HTTP {code}")
             break
         except OSError as exc:
             last_error = f"{type(exc).__name__}: {exc}"

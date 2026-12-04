@@ -180,12 +180,25 @@ _UNAVAILABLE_RE = re.compile(
     r"|no\s+(?:machines|capacity|hosts|gpus|instances)\s+available"
     # createCluster's wording when no host set can fit the whole cluster.
     r"|insufficient\s+(?:capacity|resources)"
+    # Account-wide GPU cap: the CI key is shared by every family's tests,
+    # so this frees up as their pods end and must retry, not fail the image.
+    r"|allows\s+\d+\s+concurrent\s+gpus"
     r"|unavailable"
     r"|out\s+of\s+stock"
     r"|sold\s+out"
     r"|no\s+capacity",
     re.IGNORECASE,
 )
+
+_ACCOUNT_GPU_QUOTA_RE = re.compile(r"allows\s+\d+\s+concurrent\s+gpus", re.IGNORECASE)
+
+
+def is_account_gpu_quota(text: str) -> bool:
+    """The account-wide GPU cap, which reads as no capacity but is not one:
+    it frees up as other jobs' pods end, yet if it never does the image went
+    untested for a reason that has nothing to do with Runpod's stock."""
+    return bool(_ACCOUNT_GPU_QUOTA_RE.search(text or ""))
+
 
 _TRANSIENT_RE = re.compile(
     r"something\s+went\s+wrong"

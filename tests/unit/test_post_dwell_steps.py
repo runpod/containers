@@ -36,6 +36,7 @@ class PostDwellSteps(unittest.TestCase):
                 patch(step, new=no_step)
             patch("scan_pod_logs_for_errors", side_effect=fake_scan)
             patch("ssh_probe", return_value=(True, ""))
+            patch("pid1_start_ticks", return_value="")
             patch("probe_comfyui_alive", return_value=(True, "HTTP 200"))
             patch("probe_vllm_alive", return_value=(True, "ok"))
             patch("dump_pod_logs", new=mock.Mock())
