@@ -34,12 +34,14 @@ from .checks import (
     fetch_pod_cuda_version,
     host_incompatibility,
     host_start_failure,
+    jupyter_origin_diag_command,
     pid1_start_ticks,
     pip_check_command,
     python_path_check_command,
     python_tls_check_command,
     run_cuda_check,
     run_jupyter_check,
+    run_jupyter_origin_check,
     run_jupyter_proxy_check,
     run_jupyter_static_check,
     run_port_check,
@@ -570,12 +572,23 @@ def _run_jupyter_steps(
         ok, output = run_jupyter_static_check(pod_id)
         for line in (output or "").splitlines():
             log(f"  {line}", indent=2)
+        if not ok:
+            log("jupyter static asset check FAILED", indent=2)
+            dump_pod_logs(pod_id, image)
+            return "FAIL", "Jupyter serving 500s for static assets (blank Lab UI)"
+        log("jupyter static asset check passed", indent=2)
+        ok, output = run_jupyter_origin_check(pod_id)
+        for line in (output or "").splitlines():
+            log(f"  {line}", indent=2)
         if ok:
-            log("jupyter static asset check passed", indent=2)
+            log("jupyter origin check passed", indent=2)
             return None
-        log("jupyter static asset check FAILED", indent=2)
+        log("jupyter origin check FAILED", indent=2)
+        _, diag = run_simple_check(endpoint, jupyter_origin_diag_command(), timeout=30)
+        for line in (diag or "").splitlines():
+            log(f"  {line}", indent=2)
         dump_pod_logs(pod_id, image)
-        return "FAIL", "Jupyter serving 500s for static assets (blank Lab UI)"
+        return "FAIL", "Jupyter origin allow list wrong (kernels/terminals break)"
 
     log(
         "jupyter check (public proxy) FAILED — running in-pod check "
