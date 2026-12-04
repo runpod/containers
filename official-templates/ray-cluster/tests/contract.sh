@@ -25,8 +25,9 @@
 #      /api/authenticate sets the session cookie the UI rides, and so does
 #      nginx's front door on 8266 for a ?token= link, still checked by Ray. On
 #      Runpod (RUNPOD_POD_ID), a login at / bounces through Grafana's
-#      /runpod-login while a deep link keeps its path. The front door stays
-#      closed (403) on a worker. The worker
+#      /runpod-login while a deep link keeps its path, but only when
+#      X-Forwarded-Host names this pod's own proxy host. The front door
+#      stays closed (403) on a worker. The worker
 #      takes its token from JUPYTER_PASSWORD, so its join (step 4) proves both
 #      fallbacks resolve to one cluster token. A boot with no secret, or with
 #      RAY_AUTH_MODE=disabled, is refused (step 2): there is no opt-out.
@@ -122,6 +123,33 @@ expect_inference_refusal() {
 
 head_logged() { # <text>
     docker logs "$run_id-head" 2>&1 | grep -qF -- "$1"
+}
+
+# expect_front_door <image> <env>... < rows: boots a head with the env and
+# opens the front door's ?token= link once per row. Each row is
+# <description>|<X-Forwarded-Host>|<path>|<want>, where <want> is the whole
+# redirect, or a path on the front door itself. Only nginx answers, so the
+# head needs no Grafana.
+expect_front_door() {
+    local image=$1 env args=() rows got redirects=() redirect description forwarded path want i=0
+    shift
+    for env in "$@"; do args+=(-e "$env"); done
+    rows=$(cat)
+    # The head's own logs come first; the redirects are the lines marked here.
+    got=$(docker run --rm -e NODE_RANK=0 --add-host node-0:127.0.0.1 --shm-size=1g "${args[@]}" \
+        -e RAY_DASHBOARD_PASSWORD="$TOKEN" -e ROWS="$rows" "$image" bash -c "nginx &&
+            while IFS='|' read -r _ forwarded path _; do
+                curl -sS -o /dev/null -w 'redirect=%{redirect_url}\n' -H \"X-Forwarded-Host: \$forwarded\" \
+                    \"http://127.0.0.1:$FRONT_PORT\$path?token=$TOKEN\"
+            done <<< \"\$ROWS\"") || fail "a head with [$*] did not boot"
+    while read -r redirect; do redirects+=("$redirect"); done < <(sed -n 's/^redirect=//p' <<< "$got")
+    while IFS='|' read -r description forwarded path want; do
+        [[ "$want" == /* ]] && want=http://127.0.0.1:$FRONT_PORT$want
+        [[ "${redirects[i]:-}" == "$want" ]] ||
+            fail "front door, $description ([$*], X-Forwarded-Host '$forwarded', $path): want $want, got ${redirects[i]:-nothing}"
+        pass "front door: $description"
+        i=$((i + 1))
+    done <<< "$rows"
 }
 
 # run_rows <check> <image> <row>...: each row is <description>|<want>|<env>...,
@@ -406,16 +434,33 @@ check_image() {
     pass "dashboard front door stays closed on a worker"
 
     # On Runpod, a login at / bounces through Grafana's token proxy (8889) to
-    # sign in the Metrics tab's panels; a deep link keeps its path. Only nginx
-    # answers these, so the head needs no Grafana.
-    local locations
-    locations=$(docker run --rm -e NODE_RANK=0 --add-host node-0:127.0.0.1 --shm-size=1g \
-        -e RUNPOD_POD_ID=abc123 -e RAY_DASHBOARD_PASSWORD="$TOKEN" "$image" bash -c "nginx && for p in / /jobs; do
-            curl -sS -o /dev/null -w '%{redirect_url}\n' \"http://127.0.0.1:$FRONT_PORT\$p?token=$TOKEN\"; done" |
-        tail -n 2) || fail "a head with RUNPOD_POD_ID did not boot"
-    [[ "$locations" == "https://abc123-8889.proxy.runpod.net/runpod-login?token=$TOKEN"$'\n'*/jobs ]] ||
-        fail "RUNPOD_POD_ID front door: want / to bounce through Grafana's /runpod-login and /jobs to stay, got: $locations"
-    pass "dashboard front door on Runpod: / bounces through Grafana's login, a deep link keeps its path"
+    # sign in the Metrics tab's panels; a deep link keeps its path. The bounce
+    # carries the token, so it goes only to this pod's 8889, and only when the
+    # link was opened on this pod's 8266: X-Forwarded-Host, which the Runpod
+    # proxy sets, must name it. A template's env can set RUNPOD_POD_ID and
+    # RUNPOD_PROXY_BASE, so neither alone decides.
+    local bounce="https://abc123-8889.proxy.runpod.net/runpod-login?token=$TOKEN"
+    expect_front_door "$image" RUNPOD_POD_ID=abc123 << EOF
+this pod's 8266 bounces through Grafana's login|abc123-8266.proxy.runpod.net|/|$bounce
+a port on this pod's host still bounces|abc123-8266.proxy.runpod.net:443|/|$bounce
+a proxy appended after this pod's host still bounces|abc123-8266.proxy.runpod.net, 10.0.0.1|/|$bounce
+a deep link keeps its path|abc123-8266.proxy.runpod.net|/jobs|/jobs
+env naming another pod (opened as xyz789) gets no bounce|xyz789-8266.proxy.runpod.net|/|/
+a path that spells this pod's host gets no bounce|xyz789-8266.proxy.runpod.net|/%20abc123-8266.proxy.runpod.net,|/%20abc123-8266.proxy.runpod.net,
+a host that only starts with this pod's gets no bounce|abc123-8266.proxy.runpod.net.evil.example|/|/
+a host that only ends with this pod's gets no bounce|evil-abc123-8266.proxy.runpod.net|/|/
+the other Runpod proxy gets no bounce|abc123-8266.dev-proxy.runpod.net|/|/
+no X-Forwarded-Host gets no bounce||/|/
+EOF
+    expect_front_door "$image" RUNPOD_POD_ID=abc123 RUNPOD_PROXY_BASE=example.invalid << EOF
+a proxy base that isn't Runpod's gets no bounce|abc123-8266.example.invalid|/|/
+EOF
+    expect_front_door "$image" RUNPOD_POD_ID=abc123 RUNPOD_PROXY_BASE=dev-proxy.runpod.net << EOF
+the dev proxy bounces to the dev proxy|abc123-8266.dev-proxy.runpod.net|/|https://abc123-8889.dev-proxy.runpod.net/runpod-login?token=$TOKEN
+EOF
+    expect_front_door "$image" 'RUNPOD_POD_ID=abc123.example.invalid/x' << EOF
+a pod id that isn't one gets no bounce|abc123.example.invalid/x-8266.proxy.runpod.net|/|/
+EOF
 
     if [[ -n "${RAY_CONTRACT_FIXTURE_DIR:-}" ]]; then
         local dir
