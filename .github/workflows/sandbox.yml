@@ -233,6 +233,7 @@ jobs:
         with:
           image-refs: ${{ steps.refs.outputs.refs }}
           sbom-index: ${{ steps.sbom.outputs.index }}
+          fail-on-findings: "true"
 
       - name: Push images
         uses: ./.github/actions/docker-push
@@ -312,8 +313,11 @@ jobs:
             echo "::group::$IMAGE"
 
             # Our layer must not disturb how upstream boots the gateway: both
-            # the command and the healthcheck resolve relative to /app.
-            test "$(docker inspect -f '{{json .Config.Entrypoint}}' "$IMAGE")" = '["tini","-s","--"]'
+            # the command and the healthcheck resolve relative to /app. The
+            # entrypoint is upstream's as-is (since 2026.12 tini runs their
+            # docker-entrypoint.mjs, which execs our CMD); update it here when
+            # an OpenClaw bump changes it.
+            test "$(docker inspect -f '{{json .Config.Entrypoint}}' "$IMAGE")" = '["tini","-s","--","node","/app/docker-entrypoint.mjs"]'
             test "$(docker inspect -f '{{json .Config.Cmd}}' "$IMAGE")" = '["node","openclaw.mjs","gateway","--bind","loopback"]'
             test "$(docker inspect -f '{{.Config.WorkingDir}}' "$IMAGE")" = /app
 
@@ -416,6 +420,7 @@ jobs:
         with:
           image-refs: ${{ steps.refs.outputs.refs }}
           sbom-index: ${{ steps.sbom.outputs.index }}
+          fail-on-findings: "true"
 
       - name: Push images
         uses: ./.github/actions/docker-push
@@ -550,6 +555,7 @@ jobs:
         with:
           image-refs: ${{ steps.refs.outputs.refs }}
           sbom-index: ${{ steps.sbom.outputs.index }}
+          fail-on-findings: "true"
 
       - name: Push images
         uses: ./.github/actions/docker-push
@@ -683,6 +689,7 @@ jobs:
         with:
           image-refs: ${{ steps.refs.outputs.refs }}
           sbom-index: ${{ steps.sbom.outputs.index }}
+          fail-on-findings: "true"
 
       - name: Push images
         uses: ./.github/actions/docker-push
