@@ -41,11 +41,17 @@ die() {
 
 [[ $# -gt 0 ]] || set -- /start.sh
 
+# tini lives here rather than in the ENTRYPOINT so the worker below can drop
+# the Jupyter env first; from the ENTRYPOINT it would keep the unscrubbed
+# environment readable in /proc/1/environ for the life of the pod. -s because a
+# pod does not always start the entrypoint as PID 1.
+tini=(/usr/bin/tini -s -g --)
+
 # Not a cluster pod (no daemon-injected rank): run the CMD without Ray, so the
 # image still boots as a plain pod.
 if [[ -z "${NODE_RANK:-}" ]]; then
     log "NODE_RANK unset: not a Ray cluster pod, starting without Ray"
-    exec "$@"
+    exec "${tini[@]}" "$@"
 fi
 # Bounded so the arithmetic below can't overflow; canonical (no leading zeros)
 # and re-exported, so a rank of "00" is the head here and in /post_start.sh.
@@ -217,7 +223,7 @@ if [[ "$role" == head ]]; then
     wait_listening "$CONTRACT_DASHBOARD_PORT" "Ray dashboard"
     wait_listening "$CONTRACT_METRICS_PORT" "Ray metrics endpoint"
     log "Ray head started"
-    exec "$@"
+    exec "${tini[@]}" "$@"
 fi
 
 # --- 3. Worker: wait for the head GCS ----------------------------------- #
@@ -261,8 +267,8 @@ join_head() {
 # with no members, so without the rejoin the worker stays out of the cluster
 # until its pod is restarted. Never exits: a failed join is retried on the
 # next pass.
-# A dead raylet can linger as a zombie: it is reparented to PID 1, which a CMD
-# like `sleep infinity` never reaps. So match the state field, not just the name.
+# A dead raylet is reparented to PID 1. tini reaps it, but a derived image that
+# replaces the ENTRYPOINT may not, so match the state field, not just the name.
 raylet_running() {
     local stat line
     for stat in /proc/[0-9]*/stat; do
@@ -295,4 +301,4 @@ join_forever &
 # (any node can still ray.init() into the cluster). /start.sh starts Jupyter
 # only when one of these is set. Ray itself keeps the secret, as
 # RAY_AUTH_TOKEN, when it came from JUPYTER_PASSWORD.
-exec env -u JUPYTER_PASSWORD -u JUPYTER_DISABLE_AUTH "$@"
+exec env -u JUPYTER_PASSWORD -u JUPYTER_DISABLE_AUTH "${tini[@]}" "$@"

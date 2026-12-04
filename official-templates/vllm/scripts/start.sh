@@ -29,8 +29,10 @@ refuse() {
     exit 0
 }
 
-# sshd daemonizes, so vLLM below stays PID 1 and gets SIGTERM. The container
-# environment is deliberately not exported to SSH sessions: it holds the key.
+# sshd daemonizes, so vLLM below stays in the foreground and tini forwards
+# SIGTERM to it; tini also reaps the SSH sessions sshd leaves behind.
+# The container environment is deliberately not exported to SSH sessions: it
+# holds the key.
 # A failure here only costs SSH, never the model server.
 setup_ssh() {
     mkdir -p /run/sshd ~/.ssh && chmod 700 ~/.ssh || return 1
