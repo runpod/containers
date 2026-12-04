@@ -54,7 +54,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
     "nvidia-container-toolkit=${NVIDIA_CTK_VERSION}" "nvidia-container-toolkit-base=${NVIDIA_CTK_VERSION}" \
     "libnvidia-container-tools=${NVIDIA_CTK_VERSION}" "libnvidia-container1=${NVIDIA_CTK_VERSION}" \
-    wireguard-tools iproute2 openssl \
+    wireguard-tools iproute2 openssl tini \
  && apt-get purge -y curl gnupg && apt-get autoremove -y \
  && rm -rf /var/lib/apt/lists/*
 
@@ -66,5 +66,8 @@ ENV PATH="/var/lib/rancher/k3s/data/cni:/usr/local/sbin:/usr/local/bin:/usr/sbin
 
 # Sets the kubelet's system-reserved to what the Runpod pod does not rent (see k3s-node.sh).
 COPY --chmod=0755 k3s-node.sh /usr/local/bin/k3s-node
-ENTRYPOINT ["/usr/local/bin/k3s-node"]
+# tini reaps reparented children; -s because the runtime does not always start
+# the entrypoint as PID 1. No -g: the script ends in `exec k3s`, so SIGTERM
+# reaches k3s alone and it stops containerd in its own order.
+ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/usr/local/bin/k3s-node"]
 CMD ["agent"]

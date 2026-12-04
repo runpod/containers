@@ -167,11 +167,19 @@ run_rows() {
 
 # Runs a command in the worker container (reaches the head over the bridge).
 in_worker=(docker exec "$run_id-worker")
-# The worker's CMD is `sleep infinity`; PID 1 is that once the entrypoint execs.
-worker_pid1_is_cmd() {
-    local comm
-    comm=$("${in_worker[@]}" cat /proc/1/comm) || return 1
-    [[ "$comm" == sleep ]]
+# The worker's CMD is `sleep infinity`. The entrypoint execs into tini, so tini
+# is PID 1 and the CMD is its child. The entrypoint's own sleeps run inside the
+# backgrounded rejoin loop, a grandchild, so matching on ppid 1 cannot hit them.
+worker_cmd_runs_under_tini() {
+    # shellcheck disable=SC2016  # runs in the container, not here
+    "${in_worker[@]}" sh -c '
+        [ "$(cat /proc/1/comm)" = tini ] || exit 1
+        for stat in /proc/[0-9]*/stat; do
+            read -r _pid comm _state ppid _rest < "$stat" 2>/dev/null || continue
+            [ "$comm" = "(sleep)" ] && [ "$ppid" = 1 ] && exit 0
+        done
+        exit 1
+    '
 }
 
 wait_for() { # <description> <timeout_s> <cmd...>
@@ -328,11 +336,12 @@ check_image() {
     running=$(docker inspect -f '{{.State.Running}}' "$run_id-worker")
     [[ "$running" == true ]] || fail "the worker exited while node-0 was missing"
     ! "${in_worker[@]}" test -e /tmp/ray/session_latest || fail "the worker started Ray with no head to join"
-    worker_pid1_is_cmd || fail "the worker's CMD is not running while it waits for the head"
+    worker_cmd_runs_under_tini || fail "the worker's CMD is not running while it waits for the head"
     pass "worker waits while node-0 is missing from /etc/hosts, with its CMD running"
 
-    # Jupyter is head-only: the worker's CMD (PID 1 after the entrypoint's
-    # exec) must not inherit the Jupyter env, or /start.sh would start it.
+    # Jupyter is head-only: the worker must not inherit the Jupyter env, or
+    # /start.sh would start it. The entrypoint execs into tini through `env -u`,
+    # so PID 1 is scrubbed too and the secret is not left in /proc/1/environ.
     ! "${in_worker[@]}" grep -qzE '^(JUPYTER_PASSWORD|JUPYTER_DISABLE_AUTH)=' /proc/1/environ ||
         fail "the worker's CMD inherited the Jupyter env"
     pass "worker CMD runs without the Jupyter env"
