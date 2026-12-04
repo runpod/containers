@@ -281,6 +281,7 @@ RUN apt-get update && \
     openssl \
     ffmpeg \
     rsync \
+    tini \
     && curl -fSL https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb -o cuda-keyring_1.1-1_all.deb \
     && dpkg -i cuda-keyring_1.1-1_all.deb \
     && apt-get update \
@@ -370,4 +371,7 @@ RUN /usr/bin/python3.12 -I -c "import yarl; from aiohttp import web; web.AppKey"
 RUN update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.12 1 && \
     update-alternatives --set python3 /usr/bin/python3.12
 
-ENTRYPOINT ["/start.sh"]
+# -s: a Runpod Pod does not start the entrypoint as PID 1, and without it tini
+# reaps nothing. start.sh stays inside the ENTRYPOINT because a container start
+# command has to be its arguments, not a replacement for it.
+ENTRYPOINT ["/usr/bin/tini", "-s", "-g", "--", "/start.sh"]

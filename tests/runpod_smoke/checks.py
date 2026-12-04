@@ -286,6 +286,61 @@ def ssh_probe(endpoint: SshEndpoint, timeout: int = 8) -> tuple[bool, str]:
     return False, (r.stderr or r.stdout).strip()[:200]
 
 
+def pid1_start_ticks(endpoint: SshEndpoint) -> str:
+    """When the container's PID 1 started (/proc/1/stat field 22), or '' if
+    it could not be read. A restarted container gets a new PID 1, so this
+    changes even when the container is back before the next probe."""
+    # Drop everything up to the comm field's ") " first: comm may hold spaces.
+    cmd = "sed 's/^.*) //' /proc/1/stat | cut -d' ' -f20"
+    try:
+        r = run_ssh(endpoint, cmd, 15)
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        return ""
+    lines = (r.stdout or "").strip().splitlines()
+    if r.returncode != 0 or not lines or not lines[-1].strip().isdigit():
+        return ""
+    return lines[-1].strip()
+
+
+# ssh exits 255 on its own errors. Only errors raised before the remote
+# command starts are listed: a connection reset or closed mid-run can come
+# after the check already ran, and re-running it would hide that. Matching the
+# message too keeps a command that happens to exit 255 from being re-run.
+_SSH_TRANSPORT_ERROR_RE = re.compile(
+    r"^ssh: connect to host |Permission denied \(publickey"
+    r"|Connection (?:timed out|refused)|kex_exchange_identification"
+    r"|Could not resolve hostname",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _run_over_ssh(
+    endpoint: SshEndpoint, remote_cmd: str, timeout: int,
+    attempts: int = 3, retry_sleep: int = 10,
+) -> tuple[subprocess.CompletedProcess, list[str]]:
+    """Run a check over SSH, re-running it while ssh itself failed to connect.
+
+    CI saw `Connection timed out` and the SSH proxy's `Permission denied
+    (publickey)` on pods whose previous check had just passed over the same
+    endpoint; the check never ran, so its FAIL said nothing about the image.
+    Returns the last result plus one note per retried attempt, for the log.
+    Timeouts are not retried: the command did run."""
+    notes: list[str] = []
+    for attempt in range(1, attempts + 1):
+        r = run_ssh(endpoint, remote_cmd, timeout)
+        transport_error = (
+            r.returncode == 255 and _SSH_TRANSPORT_ERROR_RE.search(r.stderr or "")
+        )
+        if not transport_error or attempt == attempts:
+            return r, notes
+        notes.append(
+            f"ssh failed to connect (attempt {attempt}/{attempts}), retrying: "
+            f"{_strip_cr(r.stderr).strip()[:160]}"
+        )
+        time.sleep(retry_sleep)
+    return r, notes
+
+
 # ---------------------------------------------------------------------------
 # CUDA / GPU functional check
 # ---------------------------------------------------------------------------
@@ -578,13 +633,13 @@ def run_cuda_check(
     try:
         # run_ssh, not a command on the ssh line: the proxy endpoint ignores
         # that and the check would sit in an idle shell until the timeout.
-        r = run_ssh(endpoint, cmd, timeout)
+        r, notes = _run_over_ssh(endpoint, cmd, timeout)
     except subprocess.TimeoutExpired:
         return False, f"cuda check timed out after {timeout}s"
     except FileNotFoundError:
         return False, _SSH_BINARY_NOT_FOUND
-    combined = _strip_cr(r.stdout + r.stderr).strip()
-    return (r.returncode == 0), combined
+    combined = "\n".join([*notes, _strip_cr(r.stdout + r.stderr).strip()])
+    return (r.returncode == 0), combined.strip()
 
 
 # ---------------------------------------------------------------------------
@@ -624,8 +679,10 @@ def _sh_quote_list(values: tuple[str, ...] | list[str]) -> str:
 _TLS_PROBE = (
     # HEAD, not GET: this only has to validate the TLS chain against the
     # trust store, and pypi.org/simple/ is a ~50MB index that times out on a
-    # slow pod if downloaded in full.
-    "curl -fsS --max-time 30 -I https://pypi.org/simple/ -o /dev/null; "
+    # slow pod if downloaded in full. Retried: CI saw a pod's DNS miss
+    # pypi.org once; a trust-store failure still fails, just after retries.
+    "curl -fsS --max-time 30 --retry 3 --retry-all-errors --retry-delay 5 "
+    "-I https://pypi.org/simple/ -o /dev/null; "
     "echo 'https fetch ok'"
 )
 
@@ -762,7 +819,7 @@ def python_tls_check_command(
     whose application runs in a virtualenv with its own certifi.
     """
     program = (
-        "import ssl, sys, urllib.request\n"
+        "import ssl, sys, time, urllib.error, urllib.request\n"
         "import certifi\n"
         "bundle = certifi.where()\n"
         "print('certifi', certifi.__version__, bundle)\n"
@@ -781,9 +838,18 @@ def python_tls_check_command(
         "    sys.exit(1)\n"
         "print(f'certifi bundle clean ({len(revoked)} name(s) checked)')\n"
         "ctx = ssl.create_default_context(cafile=bundle)\n"
-        "with urllib.request.urlopen('https://pypi.org/simple/',\n"
-        "                            context=ctx, timeout=30) as r:\n"
-        "    assert r.status == 200, f'pypi returned {r.status}'\n"
+        # A network miss is retried; a certificate error is the finding.
+        "for attempt in range(1, 5):\n"
+        "    try:\n"
+        "        with urllib.request.urlopen('https://pypi.org/simple/',\n"
+        "                                    context=ctx, timeout=30) as r:\n"
+        "            assert r.status == 200, f'pypi returned {r.status}'\n"
+        "        break\n"
+        "    except urllib.error.URLError as e:\n"
+        "        if isinstance(e.reason, ssl.SSLError) or attempt == 4:\n"
+        "            raise\n"
+        "        print(f'pypi fetch failed ({e.reason}), retrying in 5s')\n"
+        "        time.sleep(5)\n"
         "print('https fetch via certifi ok')\n"
     )
     if venv_activate:
@@ -1113,7 +1179,7 @@ def run_simple_check(
 ) -> tuple[bool, str]:
     """Run one opt-in hygiene check over SSH. Returns (ok, output)."""
     try:
-        r = run_ssh(endpoint, command, timeout)
+        r, notes = _run_over_ssh(endpoint, command, timeout)
     except subprocess.TimeoutExpired as exc:
         partial = _partial_output(exc)
         return False, "\n".join(
@@ -1121,7 +1187,8 @@ def run_simple_check(
         )
     except FileNotFoundError:
         return False, _SSH_BINARY_NOT_FOUND
-    return (r.returncode == 0), _strip_cr(r.stdout + r.stderr).strip()
+    output = "\n".join([*notes, _strip_cr(r.stdout + r.stderr).strip()])
+    return (r.returncode == 0), output.strip()
 
 
 # ---------------------------------------------------------------------------
@@ -1435,32 +1502,43 @@ def run_jupyter_proxy_check(pod_id: str) -> tuple[bool, str]:
     return False, "\n".join(lines)
 
 
-def run_jupyter_static_check(pod_id: str) -> tuple[bool, str]:
+def run_jupyter_static_check(
+    pod_id: str, retries: int = 3, retry_sleep: int = 5,
+) -> tuple[bool, str]:
     """Hit a static asset through the public proxy.
 
     `/api/status` is served by a plain handler and stays 200 even when every
     StaticFileHandler route 500s — which is what tornado 6.5.9 did to
     jupyter_server (tornadoweb/tornado#3724) and what makes the Lab UI render
-    as a blank page. Only a static fetch covers that. Returns (ok, log).
+    as a blank page. Only a static fetch covers that. Retried because a single
+    proxy timeout is not that bug; the bug answers 500 on every attempt.
+    Returns (ok, log).
     """
     url = f"{config.proxy_url(pod_id, 8888)}/static/favicons/favicon.ico"
     lines = [f"GET {url}"]
     err = ""
-    try:
-        req = urllib.request.Request(
-            url, headers={"User-Agent": "runpod-smoke-test/1.0"}
-        )
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            ctype = resp.headers.get("Content-Type", "")
-            lines.append(f"HTTP {resp.status} content-type={ctype}")
-            # A redirect to the login page would also be a 200, so reject HTML.
-            if resp.status == 200 and not ctype.startswith("text/html"):
-                return True, "\n".join(lines)
-            err = f"HTTP {resp.status} content-type={ctype}"
-    except urllib.error.HTTPError as e:
-        err = f"HTTP {e.code} {e.reason}"
-    except OSError as exc:
-        err = f"{type(exc).__name__}: {exc}"
+    for attempt in range(1, retries + 1):
+        try:
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "runpod-smoke-test/1.0"}
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                ctype = resp.headers.get("Content-Type", "")
+                lines.append(
+                    f"attempt #{attempt}: HTTP {resp.status} content-type={ctype}"
+                )
+                # A redirect to the login page would also be a 200, so reject HTML.
+                if resp.status == 200 and not ctype.startswith("text/html"):
+                    return True, "\n".join(lines)
+                err = f"HTTP {resp.status} content-type={ctype}"
+        except urllib.error.HTTPError as e:
+            err = f"HTTP {e.code} {e.reason}"
+            lines.append(f"attempt #{attempt}: {err}")
+        except OSError as exc:
+            err = f"{type(exc).__name__}: {exc}"
+            lines.append(f"attempt #{attempt}: {err}")
+        if attempt < retries:
+            time.sleep(retry_sleep)
     lines.append(f"FAIL: static asset not served ({err}) -- Lab UI renders blank")
     return False, "\n".join(lines)
 
@@ -1791,6 +1869,31 @@ _STARTUP_FAILURE_RE = re.compile(
     r"|out of memory: killed process|oom-kill",
     re.IGNORECASE,
 )
+
+
+# Start failures caused by the host, not the image. Each was seen in CI with
+# the same image passing on re-run: Runpod's registry token for the private
+# -dev repos briefly lacking pull scope, and a host out of kernel keyrings
+# (which runc reports as an OCI error, so this is checked before that rule).
+_HOST_START_FAILURE_RE = re.compile(
+    r"unauthorized to use image|access token has insufficient scopes"
+    r"|unable to create session key: disk quota exceeded",
+    re.IGNORECASE,
+)
+
+
+def host_start_failure(log_lines: Optional[list[str]]) -> str:
+    """Summarize a host-side container start failure, or '' if none.
+
+    Another host or a later retry round is the fix, so the caller reports
+    UNVERIFIED instead of FAIL. A registry problem that never clears still
+    fails the run once the retry rounds are used up."""
+    for line in log_lines or []:
+        match = _HOST_START_FAILURE_RE.search(line)
+        if match:
+            # Keep the matched cause: it sits past 200 chars in runc's errors.
+            return line[max(0, match.start() - 120):match.end()].strip()
+    return ""
 
 
 def container_startup_failure(log_lines: Optional[list[str]]) -> str:
