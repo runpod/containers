@@ -73,7 +73,7 @@ jobs:
 
       - name: Build rocm images (${{ matrix.rocm }})
         id: build
-        uses: docker/bake-action@6614cfa25eff9a0b2b2697efb0b6159e7680d584
+        uses: ./.github/actions/bake
         env:
           BUILDX_BAKE_ENTITLEMENTS_FS: 0
           RELEASE_VERSION: ${{ needs.versions.outputs.version }}
@@ -82,7 +82,6 @@ jobs:
           GIT_SHA: ${{ github.sha }}
           BUILD_DATE: ${{ steps.setup.outputs.build-date }}
         with:
-          source: .
           files: |
             official-templates/shared/versions.hcl
             official-templates/rocm/docker-bake.hcl

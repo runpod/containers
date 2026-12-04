@@ -75,6 +75,10 @@ DISK_GB = int(os.environ.get("DISK_GB", "100"))
 CPU_DISK_GB = int(os.environ.get("CPU_DISK_GB", "20"))
 
 DWELL_SEC = int(os.environ.get("DWELL_SEC", "60"))
+# The post-dwell SSH re-probe goes through Runpod's SSH proxy, which drops a
+# single connection now and then. A crashed container fails every attempt.
+DWELL_PROBE_ATTEMPTS = max(1, int(os.environ.get("DWELL_PROBE_ATTEMPTS", "3")))
+DWELL_PROBE_SLEEP = int(os.environ.get("DWELL_PROBE_SLEEP", "10"))
 CREATE_TIMEOUT = int(os.environ.get("CREATE_TIMEOUT", "600"))
 POLL_INTERVAL = int(os.environ.get("POLL_INTERVAL", "10"))
 
@@ -264,8 +268,9 @@ JUPYTER_WAIT_TIMEOUT = int(os.environ.get("JUPYTER_WAIT_TIMEOUT", "30"))
 # Runpod exposes any port declared as `<port>/http` through its public
 # proxy at `https://<pod-id>-<port>.proxy.runpod.net`. The proxy takes a
 # few seconds to register newly-exposed ports — we retry up to this many
-# seconds before giving up.
-JUPYTER_PROXY_TIMEOUT = int(os.environ.get("JUPYTER_PROXY_TIMEOUT", "60"))
+# seconds before giving up. 60s ran out on a healthy pod whose in-pod check
+# then passed; generic ports already get PORT_PROXY_TIMEOUT (300s).
+JUPYTER_PROXY_TIMEOUT = int(os.environ.get("JUPYTER_PROXY_TIMEOUT", "180"))
 
 # ---------------------------------------------------------------------------
 # Generic per-port checks (test_ports manifest field)
@@ -651,6 +656,11 @@ MAX_CUDA_COMBOS = int(os.environ.get("MAX_CUDA_COMBOS", "120"))
 # JUPYTER_PASSWORD env var and exposes :8888, and `runner.test_pair` runs
 # the Jupyter probes after the CUDA functional check.
 GROUP_TEST_JUPYTER: dict[str, bool] = {}
+
+# Per-group `exclude_instances` patterns (GPU display names, fnmatch), kept
+# after planning so a pod Runpod placed on an excluded GPU can be told apart
+# from a GPU the image is supposed to run on.
+GROUP_EXCLUDE_INSTANCES: dict[str, list[str]] = {}
 
 # Per-group opt-in for the torchvision/torchaudio/torchcodec part of the
 # CUDA check, from the `test_torch_packages:` manifest field.
