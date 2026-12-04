@@ -16,6 +16,7 @@ The entrypoint, `k3s-node`, wraps `k3s agent`:
 - Without `K3S_TOKEN`, `WG_ENDPOINT`, `WG_PRIVATE_KEY` and `WG_SERVER_KEYS` it waits: a cluster's pods start before its control plane exists and before Runpod sets their values.
 - `K3S_TOKEN` is this pod's own bootstrap token in k3s's secure form, `K10<CA hash>::<id>.<secret>`, so the agent checks the control plane's CA.
 - It derives the node password from the part of `K3S_TOKEN` after the last colon and `NODE_RANK`, so a recreated node pod joins as the same node.
+- With a cluster network (`NODE_ADDR`), flannel runs on `ens1`. If the default route's interface has a smaller MTU than `ens1`, the pods get that smaller MTU, so their TCP connections out of the cluster fit the egress path.
 - `WG_PRIVATE_KEY` is this pod's own WireGuard private key, and `WG_SERVER_KEYS` the servers' public keys (base64, comma-separated, slot 0 first). No key derives from a shared value, so a cluster still on the shared-token env must stay on an older image tag.
 
 ### What's deliberately absent

@@ -218,6 +218,56 @@ if [ "${1:-}" = agent ] && [ -n "${NODE_ADDR:-}" ]; then
   shift
   set -- agent --node-ip="$node_ip" --flannel-iface="$node_iface" "$@"
   echo "k3s-node: cluster network $node_ip on $node_iface" >&2
+
+  # Pod MTU: flannel's backend (host-gw) gives the pods the MTU of $node_iface. Traffic out of the
+  # cluster leaves through the default route's interface instead, and its MTU can be smaller. The
+  # pods would then advertise a TCP MSS above that path, remote servers send segments that do not
+  # fit, and where no "fragmentation needed" gets back, TLS handshakes and downloads hang. So the
+  # pods get the smaller MTU: the k3s default flannel CNI conf (keep it in sync with K3S_VERSION),
+  # with "mtu" in the delegate, which the flannel CNI plugin keeps instead of its own.
+  egress_iface="$(ip -o route show default | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')"
+  node_mtu="$(cat "/sys/class/net/$node_iface/mtu" 2>/dev/null)" || node_mtu=
+  egress_mtu="$(cat "/sys/class/net/${egress_iface:-none}/mtu" 2>/dev/null)" || egress_mtu=
+  case "$node_mtu,$egress_mtu" in
+    ,*|*,|*[!0-9,]*)
+      echo "k3s-node: pod MTU: no MTU for $node_iface or the default route's interface ('$egress_iface'); keeping flannel's" >&2 ;;
+    *)
+      if [ "$egress_mtu" -lt "$node_mtu" ]; then
+        mkdir -p /etc/rancher/k3s
+        cat > /etc/rancher/k3s/flannel-cni.conflist <<EOF
+{
+  "name":"cbr0",
+  "cniVersion":"1.0.0",
+  "plugins":[
+    {
+      "type":"flannel",
+      "delegate":{
+        "hairpinMode":true,
+        "forceAddress":true,
+        "isDefaultGateway":true,
+        "mtu":$egress_mtu
+      }
+    },
+    {
+      "type":"portmap",
+      "capabilities":{
+        "portMappings":true
+      }
+    },
+    {
+      "type":"bandwidth",
+      "capabilities":{
+        "bandwidth":true
+      }
+    }
+  ]
+}
+EOF
+        shift
+        set -- agent --flannel-cni-conf=/etc/rancher/k3s/flannel-cni.conflist "$@"
+        echo "k3s-node: pod MTU $egress_mtu ($egress_iface), below $node_iface's $node_mtu" >&2
+      fi ;;
+  esac
 fi
 
 # runc: k3s v1.37.2+k3s1 bundles runc 1.4.2, below the security minimum 1.4.4. A bundled tool
