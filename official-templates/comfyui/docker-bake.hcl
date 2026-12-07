@@ -7,14 +7,15 @@ variable "COMFYUI_VERSIONS" {
   default = [
     { version = "v0.44.0", manager_version = "4.2.2" },
     { version = "v0.45.0", manager_version = "4.2.2" },
-    { version = "v0.46.0", manager_version = "4.2.2" }
+    { version = "v0.46.0", manager_version = "4.2.2" },
+    { version = "v0.47.0", manager_version = "4.5" }
   ]
 }
 variable "KJNODES_SHA" {
-  default = "aa2b5ea5e7f6" # 2026-11-18
+  default = "a0fc6e47bdb6" # 2026-12-06
 }
 variable "CIVICOMFY_SHA" {
-  default = "555e984bbcb0"
+  default = "f7ea66c36145" # 2026-12-04
 }
 variable "RUNPODDIRECT_SHA" {
   default = "1c0dd562dc3f" # v.1.0.13
