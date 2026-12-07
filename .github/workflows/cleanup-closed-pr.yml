@@ -139,11 +139,16 @@ jobs:
             # Snapshot every tag once (name + manifest digest).
             tags="$(mktemp)"; delset="$(mktemp)"; liveset="$(mktemp)"
             skip=false
+            listed=false
             url="https://hub.docker.com/v2/namespaces/${NAMESPACE}/repositories/${repo}/tags?page_size=100"
             while [ -n "${url}" ] && [ "${url}" != "null" ]; do
               rc=0
               resp=$(api_get "${url}") || rc=$?
-              if [ "${rc}" -eq 44 ]; then
+              if [ "${rc}" -eq 44 ] && [ "${listed}" = "true" ]; then
+                # A stale tag count after deletes can leave `next` one page past
+                # the end, which answers 404: the listing is complete.
+                break
+              elif [ "${rc}" -eq 44 ]; then
                 echo "::warning::Skipping ${NAMESPACE}/${repo}: repository not found (404) — likely not published yet"
                 skip=true
                 break
@@ -163,6 +168,7 @@ jobs:
               # collapse the empty field and shift the platform digests into it.
               echo "${resp}" | jq -r '.results[] | [.name, (.digest // "-"), ([.images[]?.digest // empty] | join(","))] | @tsv' >> "${tags}"
               url=$(echo "${resp}" | jq -r '.next // empty')
+              listed=true
             done
             if [ "${skip}" = "true" ]; then
               rm -f "${tags}" "${delset}" "${liveset}"
