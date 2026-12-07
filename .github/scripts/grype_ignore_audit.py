@@ -180,10 +180,11 @@ class Usage:
     matches: int = 0
     gating: int = 0
     images: set[str] = field(default_factory=set)
+    families: set[str] = field(default_factory=set)
     ids: set[str] = field(default_factory=set)
 
 
-def tally(results: list[tuple[str, dict]], keys: set[str]) -> dict[str, Usage]:
+def tally(results: list[tuple[str, str, dict]], keys: set[str]) -> dict[str, Usage]:
     """How often each of our rules was applied across all Grype JSON results.
 
     Grype's own default rules (kernel headers) and the fix-state rules behind
@@ -191,7 +192,7 @@ def tally(results: list[tuple[str, dict]], keys: set[str]) -> dict[str, Usage]:
     skipped.
     """
     usage = {k: Usage() for k in keys}
-    for image, doc in results:
+    for family, image, doc in results:
         for match in doc.get("ignoredMatches") or []:
             vuln = match.get("vulnerability", {})
             gating = (
@@ -206,28 +207,30 @@ def tally(results: list[tuple[str, dict]], keys: set[str]) -> dict[str, Usage]:
                 u.matches += 1
                 u.gating += int(gating)
                 u.images.add(image)
+                u.families.add(family)
                 u.ids.add(vuln.get("id", ""))
     return usage
 
 
 def load_results(
     results_dir: Path, expected: list[str] | None = None
-) -> tuple[list[tuple[str, dict]], dict[str, str]]:
-    """Every Grype JSON under results_dir, and each family's scan status.
+) -> tuple[list[tuple[str, str, dict]], dict[str, str]]:
+    """Every Grype JSON under results_dir as (family, image, doc), and each
+    family's scan status.
 
     A family in `expected` that left no directory is "missing", which blocks
     pruning like a failed scan does.
     """
-    results: list[tuple[str, dict]] = []
+    results: list[tuple[str, str, dict]] = []
     status: dict[str, str] = dict.fromkeys(expected or [], "missing")
-    for fam_dir in sorted(p for p in results_dir.iterdir() if p.is_dir()):
+    for fam_dir in sorted(p for p in results_dir.glob("grype-audit-*") if p.is_dir()):
         family = fam_dir.name.removeprefix("grype-audit-")
         status_file = fam_dir / "status"
         status[family] = status_file.read_text().strip() if status_file.exists() else "missing"
         for f in sorted(fam_dir.glob("*.json")):
             doc = json.loads(f.read_text())
             name = (doc.get("source") or {}).get("name") or f.stem
-            results.append((name, doc))
+            results.append((family, name, doc))
     return results, status
 
 
@@ -255,6 +258,7 @@ def classify(
                 "matches": u.matches,
                 "gating": u.gating,
                 "images": sorted(u.images),
+                "families": sorted(u.families),
                 "ids": sorted(u.ids),
             }
         )
@@ -286,6 +290,36 @@ def summary_md(classes: dict[str, list[dict]], status: dict[str, str], pruning: 
                   "so a rule that only matters there would look unused.")
         md.append("")
     return "\n".join(md)
+
+
+# --- fix check -------------------------------------------------------------
+
+
+def unproven_removals(
+    before: str, after: str, audit: dict, rebuilt: set[str]
+) -> list[str]:
+    """Rules deleted between `before` and `after` that no build would re-check.
+
+    A fix PR proves a deletion only through the Grype step of the families it
+    rebuilds. A rule that also matched images of another family would be
+    dropped there with nothing scanning it, so it must stay. A deleted rule
+    the audit never listed (it matched nothing still in use) is refused too.
+    """
+    kept = {rule_key(e.rule) for g in parse_ignore(after) for e in g.entries}
+    seen = {it["key"]: it for kind in ("gating", "quiet") for it in audit.get(kind, [])}
+    bad = []
+    for g in parse_ignore(before):
+        for e in g.entries:
+            k = rule_key(e.rule)
+            if k in kept:
+                continue
+            item = seen.get(k)
+            if item is None:
+                bad.append(f"{rule_label(e.rule)}: not in the audit's in-use rules")
+            elif not set(item["families"]) <= rebuilt:
+                others = ", ".join(sorted(set(item["families"]) - rebuilt))
+                bad.append(f"{rule_label(e.rule)}: also matches {others}, which this change does not rebuild")
+    return bad
 
 
 # --- targets ---------------------------------------------------------------
@@ -383,7 +417,22 @@ def main() -> int:
     r.add_argument("--summary", type=Path, help="markdown summary")
     r.add_argument("--json", type=Path, help="full classification as JSON")
 
+    c = sub.add_parser("check-fix", help="refuse deletions no rebuilt family's Grype step would re-check")
+    c.add_argument("--before", type=Path, required=True, help="ignore.yaml before the patch")
+    c.add_argument("--after", type=Path, required=True, help="ignore.yaml after the patch")
+    c.add_argument("--audit", type=Path, required=True, help="audit.json from `report`")
+    c.add_argument("--rebuilt", required=True, help="JSON array of the families the patch rebuilds")
+
     args = ap.parse_args()
+
+    if args.cmd == "check-fix":
+        bad = unproven_removals(
+            args.before.read_text(), args.after.read_text(),
+            json.loads(args.audit.read_text()), set(json.loads(args.rebuilt)),
+        )
+        for line in bad:
+            print(f"::error::{line}", file=sys.stderr)
+        return 1 if bad else 0
 
     if args.cmd == "targets":
         json.dump(targets(args.families), sys.stdout)

@@ -20,6 +20,7 @@ from grype_ignore_audit import (  # noqa: E402
     release_tags,
     rule_key,
     tally,
+    unproven_removals,
 )
 
 REPO_IGNORE = Path(__file__).resolve().parents[1] / "actions" / "grype" / "ignore.yaml"
@@ -125,13 +126,14 @@ check("all gone parses", yaml.safe_load(out)["ignore"], None)
 
 # tally + classify.
 results = [
-    ("img-a", {"ignoredMatches": [match(RULES[0])]}),
-    ("img-b", {"ignoredMatches": [match(RULES[1], severity="Medium")]}),
-    ("img-c", {"ignoredMatches": [match(RULES[1], state="not-fixed")]}),
+    ("base", "img-a", {"ignoredMatches": [match(RULES[0])]}),
+    ("k3s-node", "img-b", {"ignoredMatches": [match(RULES[1], severity="Medium")]}),
+    ("autoresearch", "img-c", {"ignoredMatches": [match(RULES[1], state="not-fixed")]}),
 ]
 usage = tally(results, {CVE1, GO1, GO2, OPENSSL})
 check("gating counted", (usage[CVE1].matches, usage[CVE1].gating), (1, 1))
 check("medium and unfixed are not gating", (usage[GO1].matches, usage[GO1].gating), (2, 0))
+check("families recorded", sorted(usage[GO1].families), ["autoresearch", "k3s-node"])
 check("fix-state rule ignored", sorted(k for k, u in usage.items() if u.matches), sorted([CVE1, GO1]))
 
 baseline = [RULES[0], RULES[1], RULES[3]]  # GO2 is develop-only
@@ -148,7 +150,21 @@ with tempfile.TemporaryDirectory() as tmp:
     (d / "0.json").write_text('{"source": {"name": "runpod/base:x"}, "ignoredMatches": []}')
     res, status = load_results(Path(tmp), ["base", "pytorch"])
     check("missing family reported", status, {"base": "ok", "pytorch": "missing"})
-    check("result named by its source", [n for n, _ in res], ["runpod/base:x"])
+    check("result named by its source", [(f, n) for f, n, _ in res], [("base", "runpod/base:x")])
+    (Path(tmp) / "grype-ignore-report").mkdir()
+    _, status = load_results(Path(tmp), ["base"])
+    check("other artifacts are not families", sorted(status), ["base"])
+
+# unproven_removals: a fix may only delete rules whose every family it rebuilds.
+audit = {k: v for k, v in classes.items()}
+check("deleting a rule matched only in a rebuilt family is fine",
+      unproven_removals(SAMPLE, prune(SAMPLE, {CVE1}), audit, {"base"}), [])
+check("deleting a rule another family still needs is refused",
+      len(unproven_removals(SAMPLE, prune(SAMPLE, {GO1}), audit, {"k3s-node"})), 1)
+check("rebuilding every family it matched is fine",
+      unproven_removals(SAMPLE, prune(SAMPLE, {GO1}), audit, {"k3s-node", "autoresearch"}), [])
+check("deleting a rule the audit did not list as in use is refused",
+      len(unproven_removals(SAMPLE, prune(SAMPLE, {OPENSSL}), audit, {"base"})), 1)
 
 # release_tags: rc, cosign artifacts and old same-prefix tags are dropped;
 # one tag per digest.

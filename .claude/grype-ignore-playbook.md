@@ -58,6 +58,12 @@ ships.
   file, SHA comments, checksums (`sha256-url <url>`, never guessed), README
   version lists. Its rule that a shipped tag-driving version is never replaced
   applies here too.
+- Delete a rule only when every family in its `families` list is one your
+  change rebuilds: a family whose files you edit, or one that builds FROM it
+  (`depends_on` in `.github/families.yml`). Only those families' Grype steps
+  run on the PR, so a rule still needed elsewhere would vanish unchecked. The
+  publish job refuses such a patch outright. When a rule spans families you do
+  not touch, leave it and say so.
 - Delete exactly the rules the fix clears. If a group loses all of its entries,
   delete its comment and the blank line after it. If it keeps some, rewrite the
   comment so it is true for what is left.

@@ -9,7 +9,9 @@ name: Grype Ignore Audit
 #   fix    An agent reads each remaining rule's "Review when ..." note, checks
 #          upstream, and where a fix can now be taken, applies it to the
 #          template and deletes the rule. The PR's own builds prove it: their
-#          Grype step fails if the fix did not land.
+#          Grype step fails if the fix did not land. A deleted rule that also
+#          matches a family the PR does not rebuild is refused before publish,
+#          since no build would re-check it.
 #
 # Each opens (or updates) one PR into develop. Rules are in
 # .claude/grype-ignore-playbook.md. The agent job follows the same isolation as
@@ -96,7 +98,8 @@ jobs:
     # seconds. Families get SBOMs on their GitHub Release from their next
     # release on, so the slow path shrinks on its own.
     runs-on: blacksmith-8vcpu-ubuntu-2404
-    timeout-minutes: 180
+    # pytorch is ~32 tags of ~10 GB each until its release carries SBOMs.
+    timeout-minutes: 330
     permissions:
       contents: read
       id-token: write # Docker Hub OIDC login, for pull limits only
@@ -248,6 +251,7 @@ jobs:
       # run skipped) counts as a failed scan, so nothing is pruned on a
       # partial picture.
       - name: Classify the rules
+        id: classify
         env:
           RESULTS: ${{ runner.temp }}/results
           TARGETS: ${{ needs.plan.outputs.expected }}
@@ -267,25 +271,25 @@ jobs:
             --summary "${RUNNER_TEMP}/report/summary.md" \
             --json "${RUNNER_TEMP}/report/audit.json"
           cat "${RUNNER_TEMP}/report/summary.md" >> "$GITHUB_STEP_SUMMARY"
-          cp "${RUNNER_TEMP}/report/ignore.yaml" "$IGNORE_FILE"
-          git diff --no-ext-diff -- "$IGNORE_FILE" > "${RUNNER_TEMP}/report/prune.patch"
-          git checkout -- "$IGNORE_FILE"
+          echo "complete=$(jq -r .complete "${RUNNER_TEMP}/report/audit.json")" >> "$GITHUB_OUTPUT"
 
       - name: Upload the report
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: grype-audit-report
+          # Not grype-audit-*: a re-run of this job would read it as a family.
+          name: grype-ignore-report
           path: ${{ runner.temp }}/report
           retention-days: 14
 
+      # Only on a complete audit: a failed scan says nothing about which rules
+      # are unused, so it must neither open nor close the prune PR.
       - name: Write the prune PR
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && steps.classify.outputs.complete == 'true'
         env:
           REPORT: ${{ runner.temp }}/report
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          [ -s "$REPORT/prune.patch" ] || exit 0
           {
             echo "Rules in \`${IGNORE_FILE}\` that matched nothing in the latest release of any"
             echo "family. Grype lists every rule it applied to each finding, and none of"
@@ -298,9 +302,9 @@ jobs:
             echo "on develop. Only rules that are also on main are removed: a rule that is"
             echo "only on develop was written for images that have not been released yet."
             echo
-            echo "No image changes here, so no family rebuilds. If one of these comes back"
-            echo "(the same package returns to an image), its family's Grype step fails on"
-            echo "the next build and the rule can be restored from this commit."
+            echo "No image changes here, so no family rebuilds. The branch is rebuilt from"
+            echo "develop on every weekly run, so a rule that starts matching again drops"
+            echo "out of this PR, and the PR closes when nothing is left to prune."
             echo
             echo "Audit run: ${RUN_URL}"
           } > "$REPORT/body.md"
@@ -308,13 +312,16 @@ jobs:
             '{title: "chore: drop Grype ignore rules that no longer match", body: $body}' \
             > "$REPORT/pr.json"
 
-      - name: Open or update the prune PR
-        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish)
+      - name: Open, update or close the prune PR
+        if: >-
+          steps.classify.outputs.complete == 'true'
+          && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish))
         env:
           GH_TOKEN: ${{ github.token }}
           PR_TOKEN: ${{ secrets.RELEASE_PAT }}
           BRANCH: grype-ignore-audit/prune
-          PATCH: ${{ runner.temp }}/report/prune.patch
+          REPLACE_FILE: ${{ env.IGNORE_FILE }}
+          REPLACE_WITH: ${{ runner.temp }}/report/ignore.yaml
           PR_JSON: ${{ runner.temp }}/report/pr.json
           ALLOWED_PATHS: ${{ env.IGNORE_FILE }}
         run: .github/scripts/publish_grype_ignore_pr.sh
@@ -356,7 +363,7 @@ jobs:
       - name: Download the audit report
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
-          name: grype-audit-report
+          name: grype-ignore-report
           path: ${{ runner.temp }}/report
 
       # Edit on top of the PR this job already has open, so the patch applies
@@ -500,6 +507,12 @@ jobs:
           name: grype-fix
           path: ${{ runner.temp }}/fix
 
+      - name: Download the audit report
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: grype-ignore-report
+          path: ${{ runner.temp }}/report
+
       - name: Open or update the fix PR
         # Job token only, like the staleness scraper: an agent-written PR gets
         # its checks when a person pushes to it or closes and reopens it after
@@ -509,6 +522,7 @@ jobs:
           BRANCH: grype-ignore-audit/fix
           PATCH: ${{ runner.temp }}/fix/changes.patch
           PR_JSON: ${{ runner.temp }}/fix/pr.json
+          AUDIT_JSON: ${{ runner.temp }}/report/audit.json
           ALLOWED_PATHS: official-templates/ .github/actions/grype/ignore.yaml
           DRAFT: "true"
         run: .github/scripts/publish_grype_ignore_pr.sh
