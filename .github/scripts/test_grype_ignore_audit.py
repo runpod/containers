@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Unit tests for grype_ignore_audit.py:
+
+    python3 .github/scripts/test_grype_ignore_audit.py
+"""
+
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import yaml  # noqa: E402
+
+from grype_ignore_audit import (  # noqa: E402
+    classify,
+    load_results,
+    parse_ignore,
+    prune,
+    release_tags,
+    rule_key,
+    tally,
+)
+
+REPO_IGNORE = Path(__file__).resolve().parents[1] / "actions" / "grype" / "ignore.yaml"
+
+SAMPLE = """\
+# header
+
+ignore:
+  # one rule
+  - vulnerability: CVE-1
+    package:
+      name: tar
+      type: deb
+
+  # two rules, one scoped
+  - vulnerability: GO-1
+    package:
+      name: golang.org/x/net
+      type: go-module
+      location: /usr/local/bin/runpodctl
+  - vulnerability: GO-2
+    package:
+      name: golang.org/x/net
+      type: go-module
+      location: "/usr/{bin/a,lib/*/b.so*}"
+
+  # last group, no vulnerability
+  - package:
+      name: openssl
+      version: "1.1.1k"
+      type: binary
+      location: "/opt/openssl/**"
+"""
+
+RULES = (yaml.safe_load(SAMPLE))["ignore"]
+CVE1, GO1, GO2, OPENSSL = (rule_key(r) for r in RULES)
+
+
+def echo(rule):
+    """A rule as Grype echoes it in appliedIgnoreRules: empty fields filled in."""
+    pkg = {"name": "", "language": "", "type": "", **rule.get("package", {})}
+    return {"namespace": "", **rule, "package": pkg}
+
+
+def match(rule, severity="High", state="fixed", vid="X"):
+    return {
+        "vulnerability": {"id": vid, "severity": severity, "fix": {"state": state}},
+        "appliedIgnoreRules": [echo(rule), {"namespace": "", "fix-state": "not-fixed"}],
+    }
+
+
+failures = 0
+
+
+def check(name, got, want):
+    global failures
+    if got != want:
+        failures += 1
+        print(f"FAIL {name}\n  got:  {got!r}\n  want: {want!r}")
+    else:
+        print(f"ok   {name}")
+
+
+# rule_key: the YAML entry and Grype's echo of it must compare equal.
+for r in RULES:
+    check(f"echo matches yaml: {r.get('vulnerability', 'pkg')}", rule_key(echo(r)), rule_key(r))
+check("version is part of the key",
+      rule_key({"package": {"name": "a", "version": "1"}}) == rule_key({"package": {"name": "a"}}),
+      False)
+check("location is part of the key", GO1 == rule_key({**RULES[1], "package": {**RULES[1]["package"], "location": "/x"}}), False)
+
+# parse_ignore: groups and spans.
+groups = parse_ignore(SAMPLE)
+check("group count", len(groups), 3)
+check("entries per group", [len(g.entries) for g in groups], [1, 2, 1])
+
+# The real file has to parse, and pruning nothing has to be a no-op.
+real = REPO_IGNORE.read_text()
+check("repo ignore.yaml parses", len(parse_ignore(real)) > 0, True)
+check("prune nothing is identity", prune(real, set()), real)
+
+# prune: one entry of a two-entry group keeps the comment.
+out = prune(SAMPLE, {GO1})
+check("partial group keeps comment", "# two rules, one scoped" in out, True)
+check("partial group drops the entry", "runpodctl" in out, False)
+check("partial group keeps the sibling", [rule_key(r) for r in yaml.safe_load(out)["ignore"]],
+      [CVE1, GO2, OPENSSL])
+
+# prune: a whole group goes with its comment and one blank line.
+out = prune(SAMPLE, {GO1, GO2})
+check("whole group drops comment", "# two rules" in out, False)
+check("no double blank lines", "\n\n\n" in out, False)
+check("whole group rules", [rule_key(r) for r in yaml.safe_load(out)["ignore"]], [CVE1, OPENSSL])
+
+# prune: the last group (no blank line after it) leaves no trailing blank line.
+out = prune(SAMPLE, {OPENSSL})
+check("last group gone", "openssl" in out, False)
+check("file ends with one newline", out.endswith("\n") and not out.endswith("\n\n"), True)
+
+# prune: everything.
+out = prune(SAMPLE, {CVE1, GO1, GO2, OPENSSL})
+check("all gone parses", yaml.safe_load(out)["ignore"], None)
+
+# tally + classify.
+results = [
+    ("img-a", {"ignoredMatches": [match(RULES[0])]}),
+    ("img-b", {"ignoredMatches": [match(RULES[1], severity="Medium")]}),
+    ("img-c", {"ignoredMatches": [match(RULES[1], state="not-fixed")]}),
+]
+usage = tally(results, {CVE1, GO1, GO2, OPENSSL})
+check("gating counted", (usage[CVE1].matches, usage[CVE1].gating), (1, 1))
+check("medium and unfixed are not gating", (usage[GO1].matches, usage[GO1].gating), (2, 0))
+check("fix-state rule ignored", sorted(k for k, u in usage.items() if u.matches), sorted([CVE1, GO1]))
+
+baseline = [RULES[0], RULES[1], RULES[3]]  # GO2 is develop-only
+classes = classify(RULES, baseline, usage)
+check("classes", {k: [i["key"] for i in v] for k, v in classes.items()},
+      {"gating": [CVE1], "quiet": [GO1], "unused": [OPENSSL], "unreleased": [GO2]})
+
+# load_results: a planned family with no result directory is "missing", so a
+# partial set of scans can never look complete.
+with tempfile.TemporaryDirectory() as tmp:
+    d = Path(tmp) / "grype-audit-base"
+    d.mkdir()
+    (d / "status").write_text("ok\n")
+    (d / "0.json").write_text('{"source": {"name": "runpod/base:x"}, "ignoredMatches": []}')
+    res, status = load_results(Path(tmp), ["base", "pytorch"])
+    check("missing family reported", status, {"base": "ok", "pytorch": "missing"})
+    check("result named by its source", [n for n, _ in res], ["runpod/base:x"])
+
+# release_tags: rc, cosign artifacts and old same-prefix tags are dropped;
+# one tag per digest.
+hub = [
+    {"name": "2.2.0-cu1300-torch260-ubuntu2404", "digest": "d1", "tag_last_pushed": "2026-12-01T10:00:00Z"},
+    {"name": "2.2.0-cu1300-torch260-ubuntu2404-alias", "digest": "d1", "tag_last_pushed": "2026-12-01T10:00:00Z"},
+    {"name": "2.2.0-rc.265-cu1300-torch260-ubuntu2404", "digest": "d2", "tag_last_pushed": "2026-11-30T10:00:00Z"},
+    {"name": "2.2.0-py3.10-cuda12.1.1-devel-ubuntu22.04", "digest": "d3", "tag_last_pushed": "2024-02-01T10:00:00Z"},
+    {"name": "2.2.0-cu1320-torch291-ubuntu2404", "digest": "d4", "tag_last_pushed": "2026-11-30T23:00:00Z"},
+    {"name": "2.2.1-cu1300-torch260-ubuntu2404", "digest": "d5", "tag_last_pushed": "2026-12-05T10:00:00Z"},
+]
+check("release tags", [t["name"] for t in release_tags(hub, "2.2.0", "2026-12-01T12:00:00Z")],
+      ["2.2.0-cu1300-torch260-ubuntu2404", "2.2.0-cu1320-torch291-ubuntu2404"])
+
+if failures:
+    print(f"\n{failures} failure(s)")
+    sys.exit(1)
+print("\nall passed")

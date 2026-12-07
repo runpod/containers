@@ -1,0 +1,508 @@
+name: Grype Ignore Audit
+
+# Weekly check that every rule in .github/actions/grype/ignore.yaml still earns
+# its place, in two halves:
+#
+#   prune  Deterministic. Scans each family's latest release with the ignore
+#          file and drops the rules that matched nothing (the package moved
+#          past the advisory, or left the image). No model involved.
+#   fix    An agent reads each remaining rule's "Review when ..." note, checks
+#          upstream, and where a fix can now be taken, applies it to the
+#          template and deletes the rule. The PR's own builds prove it: their
+#          Grype step fails if the fix did not land.
+#
+# Each opens (or updates) one PR into develop. Rules are in
+# .claude/grype-ignore-playbook.md. The agent job follows the same isolation as
+# staleness-scraper.yml (read-only token, no curl, writes confined to the paths
+# it may change); see the comments there for why each piece is needed.
+on:
+  schedule:
+    - cron: "0 5 * * 1" # Mondays 05:00 UTC, ahead of the staleness scraper.
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Open or update the PRs (off: report only)"
+        type: boolean
+        default: true
+      fix:
+        description: "Run the agent half"
+        type: boolean
+        default: true
+  # Self-test: plan, scan and report only. No PR, no agent.
+  pull_request:
+    paths:
+      - ".github/workflows/grype-ignore-audit.yml"
+      - ".github/scripts/grype_ignore_audit.py"
+      - ".github/scripts/test_grype_ignore_audit.py"
+      - ".github/scripts/publish_grype_ignore_pr.sh"
+
+permissions: {}
+
+env:
+  PR_REVIEWER: bohdankanarskyi-runpod
+  LABEL: grype-ignore-audit
+  IGNORE_FILE: .github/actions/grype/ignore.yaml
+  # Keep in step with the grype action, so the audit sees what the gate sees.
+  GRYPE_VERSION: "0.114.0"
+
+concurrency:
+  group: grype-ignore-audit-${{ github.event_name == 'pull_request' && github.ref || 'weekly' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      targets: ${{ steps.targets.outputs.targets }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          # The schedule fires on main; what we audit is develop's ignore file.
+          ref: ${{ github.event_name == 'pull_request' && github.sha || 'develop' }}
+          persist-credentials: false
+
+      - name: Unit tests
+        run: python3 .github/scripts/test_grype_ignore_audit.py
+
+      - name: Pick each family's latest release
+        id: targets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          targets="$(python3 .github/scripts/grype_ignore_audit.py targets)"
+          # A PR only checks the plumbing: the SBOM families, plus the small
+          # sandbox-ubuntu image for the registry path. The rest means pulling
+          # many GB per image.
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            targets="$(jq -c 'map(select((.sboms | length) > 0 or .family == "sandbox-ubuntu"))' <<< "$targets")"
+          fi
+          echo "targets=${targets}" >> "$GITHUB_OUTPUT"
+          echo "$targets" | jq -r '"| family | release | source |", "|---|---|---|",
+            (.[] | "| \(.family) | \(.release) | \(if (.sboms|length) > 0 then "\(.sboms|length) SBOM(s)" else "\(.images|length) image(s)" end) |")' \
+            >> "$GITHUB_STEP_SUMMARY"
+
+  scan:
+    needs: plan
+    # Registry scans pull every layer of a 10 GB pytorch image; SBOM scans take
+    # seconds. Families get SBOMs on their GitHub Release from their next
+    # release on, so the slow path shrinks on its own.
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      id-token: write # Docker Hub OIDC login, for pull limits only
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.targets) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.sha || 'develop' }}
+          persist-credentials: false
+          sparse-checkout: .github/actions/grype
+
+      - name: Grype DB cache key
+        id: grype-db-key
+        run: echo "date=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Grype vulnerability DB
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/grype/db
+          key: grype-db-${{ steps.grype-db-key.outputs.date }}
+          restore-keys: |
+            grype-db-
+
+      - name: Install Grype
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors \
+            "https://github.com/anchore/grype/releases/download/v${GRYPE_VERSION}/grype_${GRYPE_VERSION}_linux_amd64.tar.gz" \
+            -o /tmp/grype.tar.gz
+          tar xz -C /tmp -f /tmp/grype.tar.gz grype
+          sudo mv /tmp/grype /usr/local/bin/grype
+          grype --version
+
+      # The images are public; logging in only lifts the anonymous pull limit.
+      - name: Docker Hub login
+        if: ${{ toJSON(matrix.images) != '[]' }}
+        continue-on-error: true
+        uses: docker/login-action@783ae9cac559640a24c9212dfa6cd9e998252f9a
+        env:
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ secrets.DOCKERHUB_OIDC_CONNECTIONID }}
+          DOCKERHUB_OIDC_EXPIREIN: 10800
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+
+      - name: Scan ${{ matrix.family }} (${{ matrix.release }})
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FAMILY: ${{ matrix.family }}
+          RELEASE: ${{ matrix.release }}
+          SBOMS: ${{ toJSON(matrix.sboms) }}
+          IMAGES: ${{ toJSON(matrix.images) }}
+        run: |
+          set -uo pipefail
+          out="${RUNNER_TEMP}/out"
+          mkdir -p "$out" "${RUNNER_TEMP}/sbom"
+          echo "failed: scan did not finish" > "$out/status"
+
+          sources=()
+          if [ "$(jq length <<< "$SBOMS")" -gt 0 ]; then
+            if ! gh release download "$RELEASE" --repo "$GITHUB_REPOSITORY" \
+                --pattern '*.cdx.json' --dir "${RUNNER_TEMP}/sbom"; then
+              echo "failed: could not download the SBOMs of ${RELEASE}" > "$out/status"
+              exit 1
+            fi
+            while IFS= read -r f; do sources+=("sbom:${RUNNER_TEMP}/sbom/${f}"); done < <(jq -r '.[]' <<< "$SBOMS")
+          else
+            while IFS= read -r ref; do sources+=("registry:${ref}"); done < <(jq -r '.[]' <<< "$IMAGES")
+          fi
+          if [ "${#sources[@]}" -eq 0 ]; then
+            echo "failed: ${RELEASE} has no SBOMs and no image tags found" > "$out/status"
+            exit 1
+          fi
+
+          # No --only-fixed: the audit wants every finding each rule touches.
+          # Registry images are scanned for amd64; the one multi-platform
+          # family (k3s-node) has SBOMs for both platforms.
+          scan_one() {
+            local idx="$1" src="$2" extra=()
+            case "$src" in registry:*) extra=(--platform linux/amd64 --scope squashed) ;; esac
+            if grype "$src" "${extra[@]}" -c "$IGNORE_FILE" -o json -q \
+                > "$out/${idx}.json" 2> "${RUNNER_TEMP}/${idx}.err"; then
+              echo 0 > "${RUNNER_TEMP}/${idx}.rc"
+            else
+              echo 1 > "${RUNNER_TEMP}/${idx}.rc"
+            fi
+          }
+          running=0
+          for idx in "${!sources[@]}"; do
+            scan_one "$idx" "${sources[$idx]}" &
+            running=$((running + 1))
+            if [ "$running" -ge 3 ]; then wait -n; running=$((running - 1)); fi
+          done
+          wait
+
+          failed=0
+          for idx in "${!sources[@]}"; do
+            if [ "$(cat "${RUNNER_TEMP}/${idx}.rc" 2>/dev/null)" != "0" ]; then
+              echo "::error::${FAMILY}: ${sources[$idx]} failed"
+              sed 's/^/  /' "${RUNNER_TEMP}/${idx}.err" | tail -20
+              failed=$((failed + 1))
+            fi
+          done
+          if [ "$failed" -gt 0 ]; then
+            echo "failed: ${failed} of ${#sources[@]} scan(s)" > "$out/status"
+            exit 1
+          fi
+          echo ok > "$out/status"
+          echo "::notice::${FAMILY}: ${#sources[@]} scan(s) of ${RELEASE}"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: grype-audit-${{ matrix.family }}
+          path: ${{ runner.temp }}/out
+          retention-days: 7
+          if-no-files-found: error
+
+  report:
+    needs: [plan, scan]
+    if: always() && needs.plan.result == 'success'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write # labels are the issues API
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.sha || 'develop' }}
+          fetch-depth: 0
+          # Only the publish step pushes; nothing else here needs the token.
+          persist-credentials: ${{ github.event_name != 'pull_request' }}
+
+      - name: Download scan results
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          pattern: grype-audit-*
+          path: ${{ runner.temp }}/results
+
+      # --targets: a planned family whose leg uploaded nothing counts as a
+      # failed scan, so nothing is pruned on a partial picture.
+      - name: Classify the rules
+        env:
+          RESULTS: ${{ runner.temp }}/results
+          TARGETS: ${{ needs.plan.outputs.targets }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RESULTS"
+          printf '%s\n' "$TARGETS" > "${RUNNER_TEMP}/targets.json"
+          git fetch --quiet origin main
+          git show origin/main:"$IGNORE_FILE" > "${RUNNER_TEMP}/ignore-main.yaml"
+          mkdir -p "${RUNNER_TEMP}/report"
+          python3 .github/scripts/grype_ignore_audit.py report \
+            --ignore "$IGNORE_FILE" \
+            --baseline "${RUNNER_TEMP}/ignore-main.yaml" \
+            --results "$RESULTS" \
+            --targets "${RUNNER_TEMP}/targets.json" \
+            --pruned "${RUNNER_TEMP}/report/ignore.yaml" \
+            --summary "${RUNNER_TEMP}/report/summary.md" \
+            --json "${RUNNER_TEMP}/report/audit.json"
+          cat "${RUNNER_TEMP}/report/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          cp "${RUNNER_TEMP}/report/ignore.yaml" "$IGNORE_FILE"
+          git diff --no-ext-diff -- "$IGNORE_FILE" > "${RUNNER_TEMP}/report/prune.patch"
+          git checkout -- "$IGNORE_FILE"
+
+      - name: Upload the report
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: grype-audit-report
+          path: ${{ runner.temp }}/report
+          retention-days: 14
+
+      - name: Write the prune PR
+        if: github.event_name != 'pull_request'
+        env:
+          REPORT: ${{ runner.temp }}/report
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          [ -s "$REPORT/prune.patch" ] || exit 0
+          {
+            echo "Rules in \`${IGNORE_FILE}\` that matched nothing in the latest release of any"
+            echo "family. Grype lists every rule it applied to each finding, and none of"
+            echo "these appeared in any scan, so the build no longer needs them."
+            echo
+            jq -r '.unused[] | "- `\(.label)`"' "$REPORT/audit.json"
+            echo
+            echo "Scanned: each family's latest GitHub Release (its CycloneDX SBOMs, or the"
+            echo "release's image tags on Docker Hub when it has none), with the ignore file"
+            echo "on develop. Only rules that are also on main are removed: a rule that is"
+            echo "only on develop was written for images that have not been released yet."
+            echo
+            echo "No image changes here, so no family rebuilds. If one of these comes back"
+            echo "(the same package returns to an image), its family's Grype step fails on"
+            echo "the next build and the rule can be restored from this commit."
+            echo
+            echo "Audit run: ${RUN_URL}"
+          } > "$REPORT/body.md"
+          jq -n --rawfile body "$REPORT/body.md" \
+            '{title: "chore: drop Grype ignore rules that no longer match", body: $body}' \
+            > "$REPORT/pr.json"
+
+      - name: Open or update the prune PR
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_TOKEN: ${{ secrets.RELEASE_PAT }}
+          BRANCH: grype-ignore-audit/prune
+          PATCH: ${{ runner.temp }}/report/prune.patch
+          PR_JSON: ${{ runner.temp }}/report/pr.json
+          ALLOWED_PATHS: ${{ env.IGNORE_FILE }}
+        run: .github/scripts/publish_grype_ignore_pr.sh
+
+  fix:
+    needs: report
+    if: >-
+      needs.report.result == 'success'
+      && (github.event_name == 'schedule'
+          || (github.event_name == 'workflow_dispatch' && inputs.fix))
+    runs-on: blacksmith-4vcpu-ubuntu-2404 # On the org IP allow list; ubuntu-latest is not.
+    timeout-minutes: 60
+    # Read only: the agent reads release notes and pages other people write.
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      BRANCH: grype-ignore-audit/fix
+      ALLOWED_PATHS: official-templates/ .github/actions/grype/ignore.yaml
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: develop
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install bubblewrap
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          bwrap --version
+
+      - name: Install the checksum helper outside the checkout
+        run: |
+          sudo install -m 0755 -o root -g root \
+            .github/scripts/sha256_url.sh /usr/local/bin/sha256-url
+
+      - name: Download the audit report
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: grype-audit-report
+          path: ${{ runner.temp }}/report
+
+      # Edit on top of the PR this job already has open, so the patch applies
+      # there later. Keep the playbook from the checked-out ref.
+      - name: Continue an open PR's branch, if any
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          open_pr="$(gh pr list --label "$LABEL" --head "$BRANCH" --state open \
+            --json number,headRefName --jq 'map(select(.headRefName == env.BRANCH))[0].number // empty')"
+          if [ -z "$open_pr" ]; then
+            echo "::notice::no open fix PR; working from develop"
+            exit 0
+          fi
+          echo "::notice::continuing #${open_pr} on ${BRANCH}"
+          config_from="$(git rev-parse HEAD)"
+          git fetch --quiet origin "$BRANCH"
+          git checkout --force --quiet -B "$BRANCH" FETCH_HEAD
+          git checkout --quiet "$config_from" -- .claude/
+
+      - name: Lay out the handover files
+        env:
+          REPORT: ${{ runner.temp }}/report
+        run: |
+          # Only what the agent acts on: rules that still match something.
+          jq '{gating, quiet}' "$REPORT/audit.json" > /tmp/grype-audit.json
+          printf '{"title": "", "body": ""}\n' > /tmp/grype-fix-pr.json
+          printf '(nothing to report)\n' > /tmp/grype-fix-notes.md
+          printf 'unknown\n' > /tmp/grype-fix-status
+
+      - name: Look for fixes
+        id: agent
+        uses: anthropics/claude-code-action@d70510b174a1244958df0b03166a54912811f3e6
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          github_token: ${{ github.token }}
+          show_full_output: true
+          classify_inline_comments: "false"
+          prompt: |
+            Read .claude/grype-ignore-playbook.md and follow it exactly. If it is
+            not there, stop and report that.
+
+            /tmp/grype-audit.json lists the ignore rules that still match
+            something in a released image, with the advisory ids and images.
+
+            You do not create the branch, the commit or the PR. Edit files in the
+            working tree only under: ${{ env.ALLOWED_PATHS }}. A patch reaching
+            anywhere else is refused.
+
+            Hand-over files, already present, edit in place:
+            /tmp/grype-fix-pr.json -- fill "title" and "body" when you changed a file.
+            /tmp/grype-fix-notes.md -- what a person should see in the run summary.
+            /tmp/grype-fix-status -- replace `unknown` with `ok` when you finish,
+            or `failed: <reason>` if you stop early.
+          claude_args: |
+            --model claude-opus-4-8
+            --max-turns 120
+            --disallowedTools "Read(.git/**),Grep(.git/**),Glob(.git/**),Read(//proc/**)"
+            --allowedTools "Read(**),Read(//tmp/grype-audit.json),Read(//tmp/grype-fix-pr.json),Read(//tmp/grype-fix-notes.md),Read(//tmp/grype-fix-status),Glob(**),Grep(**),Edit(official-templates/**),Edit(.github/actions/grype/ignore.yaml),Edit(//tmp/grype-fix-pr.json),Edit(//tmp/grype-fix-notes.md),Edit(//tmp/grype-fix-status),WebSearch,WebFetch,Bash(gh pr list:*),Bash(gh pr view:*),Bash(gh release view:*),Bash(gh release list:*),Bash(sha256-url:*),Bash(docker buildx bake --print:*)"
+
+      - name: Collect the result
+        if: always()
+        env:
+          AGENT_OUTCOME: ${{ steps.agent.outcome }}
+          BASH_ENV: ""
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_CONFIG_SYSTEM: /dev/null
+        run: |
+          out="${RUNNER_TEMP}/out"
+          mkdir -p "$out"
+          trap 'rc=$?; [ "$rc" -eq 0 ] || echo "failed: collecting the result exited ${rc}" > "$out/status"' EXIT
+          git() { command git -c core.fsmonitor= -c core.hooksPath=/dev/null "$@"; }
+          if [ "$AGENT_OUTCOME" != "success" ]; then
+            echo "failed: the agent step ended '${AGENT_OUTCOME}'" > "$out/status"
+          else
+            cp /tmp/grype-fix-status "$out/status" 2>/dev/null || echo unknown > "$out/status"
+          fi
+          cp /tmp/grype-fix-pr.json "$out/pr.json" 2>/dev/null || true
+          if [ -s /tmp/grype-fix-notes.md ]; then
+            { echo "### Grype ignore fixes"; cat /tmp/grype-fix-notes.md; echo; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          # Tracked files changed outside the allowed paths fail the run; the
+          # publish job would refuse them anyway.
+          edited="$(git status --porcelain -- . ':(exclude)official-templates' \
+            ':(exclude).github/actions/grype/ignore.yaml' ':(exclude).claude' | grep -v '^??' || true)"
+          if [ -n "$edited" ]; then
+            echo "::error::the agent changed tracked files outside the allowed paths:"
+            printf '%s\n' "$edited" | sed 's/^/  /'
+            echo "failed: changed tracked files outside the allowed paths" > "$out/status"
+          fi
+          git add -u -- official-templates/ .github/actions/grype/ignore.yaml
+          git diff --no-ext-diff --cached --binary -- official-templates/ .github/actions/grype/ignore.yaml > "$out/changes.patch"
+
+      - name: Upload the result
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: grype-fix
+          path: ${{ runner.temp }}/out
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Judge the outcome
+        env:
+          OUT: ${{ runner.temp }}/out
+        run: |
+          status="$(cat "$OUT/status")"
+          case "$status" in
+            failed:*) echo "::error::${status}"; exit 1 ;;
+          esac
+          if [ -s "$OUT/changes.patch" ] && ! jq -e '(.title // "") != "" and (.body // "") != ""' "$OUT/pr.json" >/dev/null; then
+            echo "::error::changed files but left no usable PR title and body"
+            exit 1
+          fi
+          echo "::notice::${status}; $( [ -s "$OUT/changes.patch" ] && echo "a patch to publish" || echo "no changes")"
+
+  publish-fix:
+    needs: fix
+    if: needs.fix.result == 'success'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    # The write half. No model runs here.
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: develop
+          fetch-depth: 0
+
+      - name: Download the agent's result
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: grype-fix
+          path: ${{ runner.temp }}/fix
+
+      - name: Open or update the fix PR
+        # Job token only, like the staleness scraper: an agent-written PR gets
+        # its checks when a person pushes to it or closes and reopens it after
+        # reading the diff (docs/RELEASE.md, Repository requirements).
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: grype-ignore-audit/fix
+          PATCH: ${{ runner.temp }}/fix/changes.patch
+          PR_JSON: ${{ runner.temp }}/fix/pr.json
+          ALLOWED_PATHS: official-templates/ .github/actions/grype/ignore.yaml
+          DRAFT: "true"
+        run: .github/scripts/publish_grype_ignore_pr.sh
