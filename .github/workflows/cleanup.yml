@@ -139,7 +139,7 @@ jobs:
             cat "${body_file}"; rm -f "${body_file}"
             case "${code}" in
               2*) return 0 ;;
-              404) return 44 ;;
+              404) echo "GET $1 returned HTTP 404" >&2; return 44 ;;
               401|403) echo "GET $1 returned HTTP ${code}" >&2; return 43 ;;
               *) echo "::error::GET $1 returned HTTP ${code}" >&2; return 1 ;;
             esac
@@ -170,6 +170,7 @@ jobs:
               resp=$(api_get "${url}") || rc=$?
               if [ "${rc}" -eq 44 ]; then
                 echo "::warning::Skipping ${NAMESPACE}/${repo}: repository not found (404) — likely not published yet"
+                skip=true
                 break
               elif [ "${rc}" -eq 43 ]; then
                 # Skip the whole repo: with a partial tag list, pass 2 would
