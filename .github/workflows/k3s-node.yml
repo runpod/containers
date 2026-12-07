@@ -137,7 +137,7 @@ jobs:
             grep -qF "k3s version ${K3S_VERSION} " <<< "$v"
             say k3s "$(head -1 <<< "$v" | cut -d" " -f3)"
 
-            # The security minimum k3s does not bundle yet; k3s-node swaps it in.
+            # The runc k3s does not bundle yet; k3s-node swaps it in.
             v=$(/usr/local/lib/k3s-node/runc --version)
             grep -qx "runc version ${RUNC_VERSION#v}" <<< "$v"
             say runc "$(head -1 <<< "$v" | cut -d" " -f3)"

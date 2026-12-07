@@ -17,9 +17,10 @@ ARG K3S_VERSION
 ARG K3S_SHA256_AMD64
 ARG K3S_SHA256_ARM64
 ARG NVIDIA_CTK_VERSION
-# runc for k3s: v1.37.2+k3s1 bundles runc 1.4.2, below the security minimum 1.4.4. k3s-node.sh
-# swaps it in. REMOVE these, the download below and the swap in k3s-node.sh once a k3s release
-# bundles runc >= 1.4.4 (check the "Runc" row in the k3s release notes).
+# runc for k3s: v1.37.3+k3s1 bundles runc 1.5.3, built with golang.org/x/net 0.55.0, which has
+# known vulnerabilities fixed in 0.62.0; runc 1.6.0 is the first release built with a fixed
+# x/net. k3s-node.sh swaps it in. REMOVE these, the download below and the swap in k3s-node.sh
+# once a k3s release bundles runc >= 1.6.0 (check the "Runc" row in the k3s release notes).
 ARG RUNC_VERSION
 ARG RUNC_SHA256_AMD64
 ARG RUNC_SHA256_ARM64
