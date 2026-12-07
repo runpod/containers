@@ -57,10 +57,11 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      actions: read # develop build runs, their jobs and artifacts
     outputs:
       targets: ${{ steps.targets.outputs.targets }}
-      # Every released family, scanned or not: `report` prunes nothing unless
-      # all of them scanned ok, so the PR subset below can never prune.
+      # Every family, scanned or not: `report` prunes nothing unless all of
+      # them scanned ok, so the PR subset below can never prune.
       expected: ${{ steps.targets.outputs.expected }}
     steps:
       - name: Checkout
@@ -69,11 +70,15 @@ jobs:
           # The schedule fires on main; what we audit is develop's ignore file.
           ref: ${{ github.event_name == 'pull_request' && github.sha || 'develop' }}
           persist-credentials: false
+          # Release tags and develop's history: has develop changed a family
+          # since its release, and which develop build contains that change.
+          fetch-depth: 0
+          fetch-tags: true
 
       - name: Unit tests
         run: python3 .github/scripts/test_grype_ignore_audit.py
 
-      - name: Pick each family's latest release
+      - name: Pick what to scan per family
         id: targets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -81,15 +86,15 @@ jobs:
           set -euo pipefail
           targets="$(python3 .github/scripts/grype_ignore_audit.py targets)"
           echo "expected=$(jq -c . <<< "$targets")" >> "$GITHUB_OUTPUT"
-          # A PR only checks the plumbing: the SBOM families, plus the small
-          # sandbox-ubuntu image for the registry path. The rest means pulling
-          # many GB per image.
+          # A PR only checks the plumbing: the SBOM sources (release or
+          # develop), plus the small sandbox-ubuntu image for the registry
+          # path. The rest means pulling many GB per image.
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            targets="$(jq -c 'map(select((.sboms | length) > 0 or .family == "sandbox-ubuntu"))' <<< "$targets")"
+            targets="$(jq -c 'map(select(.error == null and ((.sboms | length) > 0 or .dev_run != null or .family == "sandbox-ubuntu")))' <<< "$targets")"
           fi
           echo "targets=${targets}" >> "$GITHUB_OUTPUT"
-          echo "$targets" | jq -r '"| family | release | source |", "|---|---|---|",
-            (.[] | "| \(.family) | \(.release) | \(if (.sboms|length) > 0 then "\(.sboms|length) SBOM(s)" else "\(.images|length) image(s)" end) |")' \
+          echo "$targets" | jq -r '"| family | release | source | develop build |", "|---|---|---|---|",
+            (.[] | "| \(.family) | \(.release // "never") | \(if (.sboms|length) > 0 then "\(.sboms|length) SBOM(s)" else "\(.images|length) image(s)" end) | \(.dev_run // .error // "same as release") |")' \
             >> "$GITHUB_STEP_SUMMARY"
 
   scan:
@@ -102,6 +107,7 @@ jobs:
     timeout-minutes: 330
     permissions:
       contents: read
+      actions: read # develop build artifacts
       id-token: write # Docker Hub OIDC login, for pull limits only
     name: scan ${{ matrix.family }}
     strategy:
@@ -149,21 +155,43 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
 
-      - name: Scan ${{ matrix.family }} (${{ matrix.release }})
+      - name: Scan ${{ matrix.family }}
         env:
           GH_TOKEN: ${{ github.token }}
           FAMILY: ${{ matrix.family }}
           RELEASE: ${{ matrix.release }}
           SBOMS: ${{ toJSON(matrix.sboms) }}
           IMAGES: ${{ toJSON(matrix.images) }}
+          DEV_RUN: ${{ matrix.dev_run }}
+          DEV_ARTIFACTS: ${{ toJSON(matrix.dev_artifacts) }}
+          PLAN_ERROR: ${{ matrix.error }}
         run: |
           set -uo pipefail
           out="${RUNNER_TEMP}/out"
-          mkdir -p "$out" "${RUNNER_TEMP}/sbom"
+          mkdir -p "$out" "${RUNNER_TEMP}/sbom" "${RUNNER_TEMP}/dev"
           echo "failed: scan did not finish" > "$out/status"
+          if [ -n "$PLAN_ERROR" ]; then
+            echo "::warning::${FAMILY}: ${PLAN_ERROR}"
+            echo "failed: ${PLAN_ERROR}" > "$out/status"
+            exit 1
+          fi
 
           sources=()
-          if [ "$(jq length <<< "$SBOMS")" -gt 0 ]; then
+          # What develop builds now, when it differs from the release.
+          if [ -n "$DEV_RUN" ]; then
+            while IFS= read -r name; do
+              if ! gh run download "$DEV_RUN" --repo "$GITHUB_REPOSITORY" --name "$name" \
+                  --dir "${RUNNER_TEMP}/dev/${name}"; then
+                echo "failed: could not download ${name} from run ${DEV_RUN}" > "$out/status"
+                exit 1
+              fi
+            done < <(jq -r '.[]' <<< "$DEV_ARTIFACTS")
+            while IFS= read -r f; do sources+=("sbom:${f}"); done \
+              < <(find "${RUNNER_TEMP}/dev" -name '*.cdx.json' | sort)
+          fi
+          if [ -z "$RELEASE" ]; then
+            :
+          elif [ "$(jq length <<< "$SBOMS")" -gt 0 ]; then
             if ! gh release download "$RELEASE" --repo "$GITHUB_REPOSITORY" \
                 --pattern '*.cdx.json' --dir "${RUNNER_TEMP}/sbom"; then
               echo "failed: could not download the SBOMs of ${RELEASE}" > "$out/status"
@@ -174,7 +202,7 @@ jobs:
             while IFS= read -r ref; do sources+=("registry:${ref}"); done < <(jq -r '.[]' <<< "$IMAGES")
           fi
           if [ "${#sources[@]}" -eq 0 ]; then
-            echo "failed: ${RELEASE} has no SBOMs and no image tags found" > "$out/status"
+            echo "failed: nothing to scan (release '${RELEASE}', develop run '${DEV_RUN}')" > "$out/status"
             exit 1
           fi
 

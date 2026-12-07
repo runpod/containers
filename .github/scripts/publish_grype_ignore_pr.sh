@@ -84,8 +84,11 @@ fi
 if [ -n "$number" ]; then
   git fetch --quiet origin "$BRANCH"
   git checkout --force --quiet -B "$BRANCH" FETCH_HEAD
-  # Keep it mergeable without force-pushing over anyone's commits.
-  if ! git merge --quiet --no-edit origin/develop; then
+  # Keep it mergeable without force-pushing over anyone's commits. The prune
+  # PR overwrites REPLACE_FILE right after, so develop's side of it is fine.
+  strategy=()
+  [ -n "$REPLACE_FILE" ] && strategy=(-X theirs)
+  if ! git merge --quiet --no-edit "${strategy[@]}" origin/develop; then
     git merge --abort || true
     echo "::error::${BRANCH}: #${number} conflicts with develop; resolve it by hand"
     exit 1

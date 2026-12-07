@@ -14,7 +14,12 @@ binary left the image, or the advisory was withdrawn.
 
 `targets` picks each family's latest release: the CycloneDX SBOMs attached to
 the GitHub Release when it has them, otherwise the release's image tags on
-Docker Hub. `report` reads the Grype JSON under DIR (one sub-directory per
+Docker Hub. A family that develop has changed since that release (or that was
+never released) is also scanned from develop's own build: the SBOM artifacts
+of the newest develop push that contains the change and built every image of
+the family. The gate runs on develop builds, so a rule develop still needs
+must show up there. Without such a build the family cannot be judged, and
+nothing is pruned. `report` reads the Grype JSON under DIR (one sub-directory per
 family, with a `status` file) and classifies every rule:
 
   gating      suppresses a fixed High/Critical finding: what the rule is for
@@ -306,6 +311,11 @@ def unproven_removals(
     the audit never listed (it matched nothing still in use) is refused too.
     """
     kept = {rule_key(e.rule) for g in parse_ignore(after) for e in g.entries}
+    if not audit.get("complete"):
+        gone = [rule_label(e.rule) for g in parse_ignore(before) for e in g.entries
+                if rule_key(e.rule) not in kept]
+        return [f"{label}: the audit was incomplete, so which families need it is unknown"
+                for label in gone]
     seen = {it["key"]: it for kind in ("gating", "quiet") for it in audit.get(kind, [])}
     bad = []
     for g in parse_ignore(before):
@@ -372,28 +382,120 @@ def hub_tags(repo: str, version: str) -> list[dict]:
     return out
 
 
-def targets(families_file: Path) -> list[dict]:
+def family_built(jobs: list[dict], family: str) -> bool:
+    """Every `build-<family>` job of a run succeeded (one per matrix shard).
+
+    Jobs are named `<workflow> / build-<family>` or `... (<shard>)`; the anchor
+    keeps build-pytorch from matching build-pytorch-cluster. A cancelled or
+    failed shard means that run's SBOMs miss some of the family's images.
+    """
+    pattern = re.compile(rf"/ build-{re.escape(family)}( \(.*\))?$")
+    mine = [j for j in jobs if pattern.search(j["name"])]
+    return bool(mine) and all(j.get("conclusion") == "success" for j in mine)
+
+
+def sbom_artifacts(artifacts: list[dict], family: str) -> list[str]:
+    """`sbom-<family>` or its `sbom-<family>.<shard>` artifacts, unexpired."""
+    return sorted(
+        a["name"] for a in artifacts
+        if not a.get("expired")
+        and (a["name"] == f"sbom-{family}" or a["name"].startswith(f"sbom-{family}."))
+    )
+
+
+def git(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", *args], capture_output=True, text=True)
+
+
+class DevelopBuilds:
+    """Develop push runs of the build workflow, newest first, read lazily."""
+
+    def __init__(self, repo: str, workflow: str = "release.yml", limit: int = 60):
+        self.repo = repo
+        self.runs = gh_json(
+            "run", "list", "--workflow", workflow, "--branch", "develop", "--event", "push",
+            "--limit", str(limit), "--json", "databaseId,headSha",
+        )
+        self._jobs: dict[int, list[dict]] = {}
+        self._artifacts: dict[int, list[dict]] = {}
+
+    def jobs(self, run: int) -> list[dict]:
+        if run not in self._jobs:
+            self._jobs[run] = gh_json("run", "view", str(run), "--json", "jobs")["jobs"]
+        return self._jobs[run]
+
+    def artifacts(self, run: int) -> list[dict]:
+        if run not in self._artifacts:
+            # --paginate with --jq prints one object per line across pages.
+            out = subprocess.check_output(
+                ["gh", "api", "--paginate", "--jq", ".artifacts[] | {name, expired}",
+                 f"repos/{self.repo}/actions/runs/{run}/artifacts?per_page=100"],
+                text=True,
+            )
+            self._artifacts[run] = [json.loads(line) for line in out.splitlines() if line]
+        return self._artifacts[run]
+
+    def find(self, family: str, since: str) -> dict | None:
+        """The newest run that contains `since` and built all of `family`."""
+        for r in self.runs:
+            run = r["databaseId"]
+            if git("merge-base", "--is-ancestor", since, r["headSha"]).returncode != 0:
+                continue
+            if not family_built(self.jobs(run), family):
+                continue
+            names = sbom_artifacts(self.artifacts(run), family)
+            if names:
+                return {"run": run, "artifacts": names}
+        return None
+
+
+def family_paths(family: str) -> list[str]:
+    out = subprocess.check_output(
+        [sys.executable, str(Path(__file__).with_name("plan_families.py")), "--paths", family],
+        text=True,
+    )
+    return [line for line in out.splitlines() if line]
+
+
+def targets(families_file: Path, develop: str = "origin/develop") -> list[dict]:
     graph = yaml.safe_load(families_file.read_text())["families"]
     releases = gh_json(
         "release", "list", "--limit", "1000",
         "--json", "tagName,publishedAt,isPrerelease",
     )
+    repo = gh_json("repo", "view", "--json", "nameWithOwner")["nameWithOwner"]
+    builds: DevelopBuilds | None = None
     out = []
     for family, spec in graph.items():
+        entry = {"family": family, "release": None, "sboms": [], "images": [],
+                 "dev_run": None, "dev_artifacts": [], "error": ""}
         rel = latest_release(family, releases)
-        if rel is None:
-            print(f"{family}: never released, nothing to scan", file=sys.stderr)
-            continue
-        tag = rel["tagName"]
-        version = tag.rsplit("-v", 1)[1]
-        assets = gh_json("release", "view", tag, "--json", "assets")["assets"]
-        sboms = sorted(a["name"] for a in assets if a["name"].endswith(".cdx.json"))
-        entry = {"family": family, "release": tag, "sboms": sboms, "images": []}
-        if not sboms:
-            tags = release_tags(hub_tags(spec["image_repo"], version), version, rel["publishedAt"])
-            entry["images"] = [f"{spec['image_repo']}:{t['name']}" for t in tags]
-        how = f"{len(sboms)} SBOM(s)" if sboms else f"{len(entry['images'])} image(s)"
-        print(f"{family}: {tag}, {how}", file=sys.stderr)
+        if rel is not None:
+            tag = rel["tagName"]
+            version = tag.rsplit("-v", 1)[1]
+            assets = gh_json("release", "view", tag, "--json", "assets")["assets"]
+            entry["release"] = tag
+            entry["sboms"] = sorted(a["name"] for a in assets if a["name"].endswith(".cdx.json"))
+            if not entry["sboms"]:
+                tags = release_tags(hub_tags(spec["image_repo"], version), version, rel["publishedAt"])
+                entry["images"] = [f"{spec['image_repo']}:{t['name']}" for t in tags]
+
+        paths = family_paths(family)
+        changed = rel is None or git("diff", "--quiet", rel["tagName"], develop, "--", *paths).returncode != 0
+        if changed:
+            since = git("log", "-1", "--format=%H", develop, "--", *paths).stdout.strip()
+            builds = builds or DevelopBuilds(repo)
+            found = builds.find(family, since) if since else None
+            if found:
+                entry["dev_run"], entry["dev_artifacts"] = found["run"], found["artifacts"]
+            else:
+                entry["error"] = f"develop changed {family} at {since[:12]} and no develop build since covers all of it"
+
+        how = [f"{len(entry['sboms'])} release SBOM(s)" if entry["sboms"] else f"{len(entry['images'])} image(s)"]
+        if entry["dev_run"]:
+            how.append(f"develop run {entry['dev_run']}")
+        print(f"{family}: {entry['release'] or 'unreleased'}, {', '.join(how)} {entry['error']}".rstrip(),
+              file=sys.stderr)
         out.append(entry)
     return out
 

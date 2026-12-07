@@ -14,11 +14,13 @@ import yaml  # noqa: E402
 
 from grype_ignore_audit import (  # noqa: E402
     classify,
+    family_built,
     load_results,
     parse_ignore,
     prune,
     release_tags,
     rule_key,
+    sbom_artifacts,
     tally,
     unproven_removals,
 )
@@ -156,7 +158,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check("other artifacts are not families", sorted(status), ["base"])
 
 # unproven_removals: a fix may only delete rules whose every family it rebuilds.
-audit = {k: v for k, v in classes.items()}
+audit = {"complete": True, **classes}
 check("deleting a rule matched only in a rebuilt family is fine",
       unproven_removals(SAMPLE, prune(SAMPLE, {CVE1}), audit, {"base"}), [])
 check("deleting a rule another family still needs is refused",
@@ -165,6 +167,34 @@ check("rebuilding every family it matched is fine",
       unproven_removals(SAMPLE, prune(SAMPLE, {GO1}), audit, {"k3s-node", "autoresearch"}), [])
 check("deleting a rule the audit did not list as in use is refused",
       len(unproven_removals(SAMPLE, prune(SAMPLE, {OPENSSL}), audit, {"base"})), 1)
+check("an incomplete audit refuses every deletion",
+      len(unproven_removals(SAMPLE, prune(SAMPLE, {CVE1}), {**audit, "complete": False}, {"base"})), 1)
+check("an incomplete audit still allows deleting nothing",
+      unproven_removals(SAMPLE, SAMPLE, {**audit, "complete": False}, {"base"}), [])
+
+# family_built / sbom_artifacts: develop runs count only when every shard of
+# the family built, and build-pytorch is not build-pytorch-cluster.
+jobs = [
+    {"name": "base / build-pytorch (cu1281)", "conclusion": "success"},
+    {"name": "base / build-pytorch (cu1300)", "conclusion": "success"},
+    {"name": "base / build-pytorch-cluster", "conclusion": "cancelled"},
+    {"name": "k3s-node / build-k3s-node", "conclusion": "success"},
+    {"name": "base / build-burn (cuda1300)", "conclusion": "cancelled"},
+    {"name": "base / build-burn (cuda1281)", "conclusion": "success"},
+]
+check("all shards built", family_built(jobs, "pytorch"), True)
+check("prefix family not confused", family_built(jobs, "pytorch-cluster"), False)
+check("unsharded family", family_built(jobs, "k3s-node"), True)
+check("one cancelled shard", family_built(jobs, "burn"), False)
+check("family not in the run", family_built(jobs, "vllm"), False)
+arts = [
+    {"name": "sbom-pytorch.cu1281", "expired": False},
+    {"name": "sbom-pytorch-cluster.cu1281", "expired": False},
+    {"name": "sbom-pytorch.cu1300", "expired": True},
+    {"name": "sbom-k3s-node", "expired": False},
+]
+check("shard artifacts, expired dropped", sbom_artifacts(arts, "pytorch"), ["sbom-pytorch.cu1281"])
+check("single artifact", sbom_artifacts(arts, "k3s-node"), ["sbom-k3s-node"])
 
 # release_tags: rc, cosign artifacts and old same-prefix tags are dropped;
 # one tag per digest.
