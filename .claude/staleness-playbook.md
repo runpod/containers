@@ -480,7 +480,50 @@ Dockerfile. Bump to the latest `harbor` release on PyPI. Update the
 `ghcr.io/openclaw/openclaw:<ver>@<digest>`). Bump to the latest openclaw release
 tag and update the digest together
 (`docker buildx imagetools inspect ghcr.io/openclaw/openclaw:<ver>`); the two must
-stay in lockstep. Update the "OpenClaw <version>" line in the README.
+stay in lockstep. Update the "OpenClaw <version>" line in the README. The
+"Verify sandbox-openclaw" step in `.github/workflows/sandbox.yml` asserts
+upstream's exact ENTRYPOINT; compare the linux/amd64 image config of the old
+and new release, and if the ENTRYPOINT changed, update that assertion and say so
+in the PR body.
+
+- **Node**: `NODE_VERSION` + `NODE_SHA256` in the Dockerfile replace only the
+  `node` binary of the upstream image, and only when upstream's Node is older. Bump
+  to the latest Node 24 LTS release, with the SHA-256 from
+  `https://nodejs.org/dist/v<ver>/SHASUMS256.txt` for the asset
+  `node-v<ver>-linux-x64.tar.gz` (`.tar.gz`, not `.tar.xz`: the upstream image may
+  have no `xz`). Never pin below the Node of the OpenClaw release you bump to;
+  a newer upstream Node is kept anyway. If upstream's Node is already at or above
+  the latest 24 LTS, say in the PR body that the swap block and these two ARGs can
+  be removed.
+
+## Grype ignore file (every family, detection only)
+
+`.github/actions/grype/ignore.yaml` lives outside `official-templates/`, so you
+never edit it; this section only feeds `/tmp/scraper-notes.md` and, when it
+overlaps a bump, the PR body. After your family's own section, walk the
+entries that belong to your family, the way that section walks pins:
+
+- An entry is yours when its comment names your family or its image, or its
+  `location:` is a path only your image has. The rocm and nvidia-pytorch
+  entries (and any that name no family) belong to the **base** run: both of
+  those families build base's Dockerfile, and nothing else checks them.
+- Each entry, or group of entries under one comment, ends with a review
+  trigger ("Review when ...", "Review on ...", "Review with ..."). Check it
+  against its upstream with the tools above: `gh release list` / `gh release
+  view` for GitHub projects, the PyPI JSON for wheels, WebFetch of
+  `https://registry.npmjs.org/<name>` for npm, the Ubuntu pool for debs.
+- For each trigger that has fired, write one line: the CVE or package, what
+  changed upstream (old -> new, with the URL), and "entry can likely be
+  removed". Do not claim the finding is gone; only a Grype run proves that.
+  If the trigger fires because of a bump you are making in this run (a new
+  k3s, NVIDIA container toolkit or OpenClaw), say it in the PR body too, so
+  the entry is dropped in the same PR.
+- Rules with **no `vulnerability:` key** (today: rocm's `/opt/conda/**` Python
+  and OpenSSL and `/opt/openssl/**`) hide every advisory for that version at
+  that path, including ones published after the rule was written. The base
+  run lists them every run, fired or not, with the age of the rocm/pytorch
+  tags they cover, so they stay visible.
+- A trigger you cannot check is reported as "could not verify", not skipped.
 
 ## PR body
 
