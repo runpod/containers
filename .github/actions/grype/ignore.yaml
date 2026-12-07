@@ -192,6 +192,11 @@ ignore:
       name: tar
       type: npm
       location: "/{usr/local/lib/node_modules/npm,app/node_modules/.pnpm/npm@*/node_modules/npm,usr/local/share/corepack/v1/pnpm/*/dist}/node_modules/tar/**"
+  - vulnerability: GHSA-9239-v992-p74f
+    package:
+      name: tar
+      type: npm
+      location: "/{usr/local/lib/node_modules/npm,app/node_modules/.pnpm/npm@*/node_modules/npm,usr/local/share/corepack/v1/pnpm/*/dist}/node_modules/tar/**"
   - vulnerability: GHSA-9hmx-4f52-v64x
     package:
       name: tar
@@ -435,12 +440,13 @@ ignore:
   # Dependencies locked by OpenClaw 2026.12.1 in its own pnpm install under
   # /app: undici 8.11.2 and 6.29.0 (inside its npm@12.2.1 dependency), ws
   # 8.22.0, joi 18.2.9, cross-spawn 7.0.6, dompurify 3.4.17. Fixed releases
-  # exist (undici 8.12.2 and 6.29.1, ws 8.23.0, joi 18.3.1, cross-spawn 7.1.0,
+  # exist (undici 8.12.2 and 6.29.1, ws 8.23.0, joi 18.3.1, cross-spawn 7.1.1,
   # dompurify 3.5.0), but they are pinned by upstream's lockfile, unchanged in
-  # 2026.12.2 and on main, and rewriting another project's pnpm store in our
-  # layer would ship a dependency set upstream never tested. GHSA-m6qr-m48x-3xhh
-  # is Windows-only; GHSA-hrxw-jjj6-2g2j needs SAFE_FOR_TEMPLATES, which
-  # OpenClaw's source does not use. Scoped to /app. Review on each OpenClaw bump.
+  # 2026.12.4 (main has only moved cross-spawn, to 7.1.2), and rewriting another
+  # project's pnpm store in our layer would ship a dependency set upstream never
+  # tested. GHSA-m6qr-m48x-3xhh and GHSA-w3gc-668g-rf8f are Windows-only;
+  # GHSA-hrxw-jjj6-2g2j needs SAFE_FOR_TEMPLATES, which OpenClaw's source does
+  # not use. Scoped to /app. Review on each OpenClaw bump.
   - vulnerability: GHSA-2m5v-pch6-74hx
     package:
       name: undici
@@ -477,6 +483,11 @@ ignore:
       type: npm
       location: "/app/node_modules/**"
   - vulnerability: GHSA-m6qr-m48x-3xhh
+    package:
+      name: cross-spawn
+      type: npm
+      location: "/app/node_modules/**"
+  - vulnerability: GHSA-w3gc-668g-rf8f
     package:
       name: cross-spawn
       type: npm

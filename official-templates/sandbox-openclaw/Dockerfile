@@ -11,11 +11,17 @@ ARG DEBIAN_FRONTEND=noninteractive
 USER root
 
 # Install. apt-get upgrade also pulls the patched ca-certificates
-# (CON-1869: drops emSign root, CVE-2026-111943).
+# (CON-1869: drops emSign root, CVE-2026-111943) and OpenSSL. The build cache
+# keeps this layer, so a cached upgrade can predate a security release; the
+# floor check fails the build instead, and raising it re-runs the layer.
 RUN apt-get update --yes && \
     apt-get upgrade --yes && \
     apt-get install --yes --no-install-recommends \
     build-essential jq less python3-pip ripgrep tmux unzip wget zip zstd sudo && \
+    for fix in libssl3t64:3.5.10-1~deb13u1; do \
+      cur="$(dpkg-query -W -f='${Version}' "${fix%%:*}")"; \
+      if ! dpkg --compare-versions "$cur" ge "${fix#*:}"; then echo "${fix%%:*} $cur < ${fix#*:}"; exit 1; fi; \
+    done && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
