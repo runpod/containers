@@ -140,7 +140,7 @@ jobs:
             case "${code}" in
               2*) return 0 ;;
               404) return 44 ;;
-              401|403) return 43 ;;
+              401|403) echo "GET $1 returned HTTP ${code}" >&2; return 43 ;;
               *) echo "::error::GET $1 returned HTTP ${code}" >&2; return 1 ;;
             esac
           }
@@ -174,7 +174,7 @@ jobs:
               elif [ "${rc}" -eq 43 ]; then
                 # Skip the whole repo: with a partial tag list, pass 2 would
                 # take signatures of unlisted live images for orphans.
-                echo "::warning::Skipping ${NAMESPACE}/${repo}: no access (401/403) — add it to the cleanup account's Docker Hub team"
+                echo "::warning::Skipping ${NAMESPACE}/${repo}: no access (401/403): $(printf '%s' "${resp}" | jq -r '.message // .detail // empty' 2>/dev/null || true) — add it to the cleanup account's Docker Hub team"
                 no_access+=("${repo}")
                 skip=true
                 break
