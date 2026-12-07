@@ -522,10 +522,16 @@ either.
 
 ## Repository requirements
 
-- **Secrets:** `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`,
+- **Secrets:** `DOCKERHUB_USERNAME`,
   `DOCKERHUB_OIDC_CONNECTIONID`, `DOCKERHUB_DEV_OIDC_CONNECTIONID`,
+  `DOCKERHUB_CLEANUP_USERNAME`, `DOCKERHUB_CLEANUP_TOKEN`,
   `TESTING_RUNPOD_API_KEY`, `TESTING_RUNPOD_SSH_PRIVATE_KEY`.
-  `DOCKERHUB_TOKEN` needs delete rights on the `-dev` repos too (cleanup).
+  The cleanup workflows delete tags, which the OIDC connections and org access
+  tokens cannot do. They log in as a Docker Hub service account with a PAT of
+  scope **Read, Write, Delete**; its team must have delete rights on every
+  `runpod/<repo>` and `runpod/<repo>-dev`. Docker Hub grants team access per
+  repository, so a new image family needs both of its repos added to that team,
+  or cleanup skips them with a "no access" warning.
   The staleness scraper needs no *GitHub* credential of its own: it runs on the
   workflow's own `GITHUB_TOKEN`, split across two jobs so the half that reads untrusted
   upstream text holds a read-only one. `research` runs the agent with
@@ -567,7 +573,7 @@ either.
   falling back. Listing a private repo to find that tag goes through the
   registry with a token from the **dev OIDC connection**, which already has
   access since it pushes there; the `versions` jobs therefore need
-  `id-token: write`. The Hub API and `DOCKERHUB_TOKEN` are not involved.
+  `id-token: write`. The Hub API and the cleanup token are not involved.
 - **Permissions:** the orchestrator grants `id-token: write` (for Cosign
   signing in the reusable builds) and its `release` job uses `contents: write`
   to create tags and Releases. Ensure GitHub Actions is allowed to create
