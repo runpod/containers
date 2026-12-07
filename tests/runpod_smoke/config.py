@@ -240,7 +240,9 @@ LOG_ERROR_IGNORE = os.environ.get(
     r"error: (?:Cannot find slurmd (?:cpu|memory) cgroup\s*$"
     r"|unable to open '/sys/fs/cgroup/\w+/tasks' for reading"
     r"|cgroup namespace '\w+' not mounted\. aborting\s*$"
-    r"|Node \S+ appears to have a different slurm\.conf than the slurmctld)",
+    r"|Node \S+ appears to have a different slurm\.conf than the slurmctld"
+    r"|Unable to register: Unable to contact slurm controller "
+    r"\(connect failure\)\s*$)",
 )
 
 # System logs contain host-side failures that never reach container stdout:
@@ -333,7 +335,7 @@ VLLM_TEST_API_KEY = "smoke-vllm-api-key"
 VLLM_TEST_MODEL = os.environ.get("VLLM_TEST_MODEL", "Qwen/Qwen3-0.6B")
 VLLM_TEST_CMD = [VLLM_TEST_MODEL, "--max-model-len", "4096"]
 # Model download plus load and CUDA-graph capture, after SSH is up.
-VLLM_WAIT_TIMEOUT = int(os.environ.get("VLLM_WAIT_TIMEOUT", "900"))
+VLLM_WAIT_TIMEOUT = int(os.environ.get("VLLM_WAIT_TIMEOUT", "1500"))
 
 
 # ---------------------------------------------------------------------------

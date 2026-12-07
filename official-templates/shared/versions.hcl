@@ -40,8 +40,8 @@ target "_oci-labels" {
 }
 
 # CUDA bases only. nvidia/cuda publishes ubuntu26.04 images from CUDA 13.3
-# on, so none of the versions below has one; add 26.04 here (and to the
-# matching ubuntu lists) together with a CUDA version that ships it. The CPU
+# on; 13.3.1 is built on 24.04 only for now. To add 26.04, list it here and
+# in the ubuntu list of a CUDA version that ships it (13.3 or newer). The CPU
 # base targets 26.04 already exist (base/docker-bake.hcl).
 UBUNTU_VERSIONS = [
   {
@@ -65,6 +65,10 @@ CUDA_VERSIONS = [
   },
   {
     version = "13.2.0"
+    ubuntu = ["24.04"]
+  },
+  {
+    version = "13.3.1"
     ubuntu = ["24.04"]
   }
 ]
