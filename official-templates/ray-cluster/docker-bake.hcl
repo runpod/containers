@@ -28,9 +28,8 @@ variable "CLUSTER_BASE_REPO_SUFFIX" {
 }
 
 variable "RAY_VERSION" {
-  # Ray >= 2.54 so token authentication covers the dashboard agent too. The
-  # host's parsers (pkg/rayready, pkg/raymetrics) are validated against this
-  # version: bump it together with their fixtures. Keep in sync with the
+  # Ray >= 2.54 so token authentication covers the dashboard agent too. Keep
+  # in sync with the
   # Dockerfile's RAY_VERSION default and re-resolve requirements.txt.
   default = "2.59.0"
 }
@@ -48,6 +47,9 @@ variable "RAY_CLUSTER_BUILDS" {
 
     { cuda_code = "1320", torch_code = "2130", ubuntu_name = "ubuntu2404" },
     { cuda_code = "1320", torch_code = "2150", ubuntu_name = "ubuntu2404" },
+
+    { cuda_code = "1331", torch_code = "2130", ubuntu_name = "ubuntu2404" },
+    { cuda_code = "1331", torch_code = "2150", ubuntu_name = "ubuntu2404" },
   ]
 }
 
@@ -92,10 +94,24 @@ group "cu1320" {
   ], inference_targets("1320"))
 }
 
+group "cu1331" {
+  targets = concat([
+    for b in RAY_CLUSTER_BUILDS :
+    "ray-cluster-${b.ubuntu_name}-cu${b.cuda_code}-torch${b.torch_code}"
+    if b.cuda_code == "1331"
+  ], inference_targets("1331"))
+}
+
 target "ray-cluster-base" {
+  inherits   = ["_oci-labels"]
   context    = "official-templates/ray-cluster"
   dockerfile = "Dockerfile"
   platforms  = ["linux/amd64"]
+
+  labels = {
+    "org.opencontainers.image.title"       = "Runpod Ray Cluster"
+    "org.opencontainers.image.description" = "Ray head/worker image for Runpod Instant Clusters, layered on runpod/pytorch-cluster with Ray metrics wired into its monitoring stack."
+  }
 }
 
 target "ray-cluster-matrix" {
@@ -138,9 +154,15 @@ function "inference_targets" {
 }
 
 target "ray-cluster-inference" {
+  inherits   = ["_oci-labels"]
   context    = "official-templates/ray-cluster/inference"
   dockerfile = "Dockerfile"
   platforms  = ["linux/amd64"]
+
+  labels = {
+    "org.opencontainers.image.title"       = "Runpod Ray Cluster (inference)"
+    "org.opencontainers.image.description" = "Inference variant of runpod/ray-cluster: serves a model with vLLM on Ray Serve, behind LiteLLM."
+  }
   contexts = {
     ray-cluster = "target:ray-cluster-${INFERENCE_BASE.ubuntu_name}-cu${INFERENCE_BASE.cuda_code}-torch${INFERENCE_BASE.torch_code}"
   }
