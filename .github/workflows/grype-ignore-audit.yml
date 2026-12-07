@@ -57,6 +57,9 @@ jobs:
       contents: read
     outputs:
       targets: ${{ steps.targets.outputs.targets }}
+      # Every released family, scanned or not: `report` prunes nothing unless
+      # all of them scanned ok, so the PR subset below can never prune.
+      expected: ${{ steps.targets.outputs.expected }}
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
@@ -75,6 +78,7 @@ jobs:
         run: |
           set -euo pipefail
           targets="$(python3 .github/scripts/grype_ignore_audit.py targets)"
+          echo "expected=$(jq -c . <<< "$targets")" >> "$GITHUB_OUTPUT"
           # A PR only checks the plumbing: the SBOM families, plus the small
           # sandbox-ubuntu image for the registry path. The rest means pulling
           # many GB per image.
@@ -96,6 +100,7 @@ jobs:
     permissions:
       contents: read
       id-token: write # Docker Hub OIDC login, for pull limits only
+    name: scan ${{ matrix.family }}
     strategy:
       fail-fast: false
       max-parallel: 8
@@ -239,12 +244,13 @@ jobs:
           pattern: grype-audit-*
           path: ${{ runner.temp }}/results
 
-      # --targets: a planned family whose leg uploaded nothing counts as a
-      # failed scan, so nothing is pruned on a partial picture.
+      # --targets: a released family whose leg uploaded nothing (or that a PR
+      # run skipped) counts as a failed scan, so nothing is pruned on a
+      # partial picture.
       - name: Classify the rules
         env:
           RESULTS: ${{ runner.temp }}/results
-          TARGETS: ${{ needs.plan.outputs.targets }}
+          TARGETS: ${{ needs.plan.outputs.expected }}
         run: |
           set -euo pipefail
           mkdir -p "$RESULTS"
