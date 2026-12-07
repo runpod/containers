@@ -92,6 +92,10 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             targets="$(jq -c 'map(select(.error == null and ((.sboms | length) > 0 or .dev_run != null or .family == "sandbox-ubuntu")))' <<< "$targets")"
           fi
+          if [ "$(jq length <<< "$targets")" -eq 0 ]; then
+            echo "::error::no family to scan"
+            exit 1
+          fi
           echo "targets=${targets}" >> "$GITHUB_OUTPUT"
           echo "$targets" | jq -r '"| family | release | source | develop build |", "|---|---|---|---|",
             (.[] | "| \(.family) | \(.release // "never") | \(if (.sboms|length) > 0 then "\(.sboms|length) SBOM(s)" else "\(.images|length) image(s)" end) | \(.dev_run // .error // "same as release") |")' \
@@ -177,7 +181,8 @@ jobs:
           fi
 
           sources=()
-          # What develop builds now, when it differs from the release.
+          # What develop builds now, when it differs from the release. That is
+          # all this ignore file gates: hotfixes from main use main's copy.
           if [ -n "$DEV_RUN" ]; then
             while IFS= read -r name; do
               if ! gh run download "$DEV_RUN" --repo "$GITHUB_REPOSITORY" --name "$name" \
@@ -189,7 +194,7 @@ jobs:
             while IFS= read -r f; do sources+=("sbom:${f}"); done \
               < <(find "${RUNNER_TEMP}/dev" -name '*.cdx.json' | sort)
           fi
-          if [ -z "$RELEASE" ]; then
+          if [ -n "$DEV_RUN" ] || [ -z "$RELEASE" ]; then
             :
           elif [ "$(jq length <<< "$SBOMS")" -gt 0 ]; then
             if ! gh release download "$RELEASE" --repo "$GITHUB_REPOSITORY" \

@@ -3,8 +3,8 @@
 
 The weekly half of .github/workflows/grype-ignore-audit.yml. Grype reports, for
 every finding it ignored, each rule of ours that matched it
-(`ignoredMatches[].appliedIgnoreRules`), so a rule that shows up in no scan of
-any released image matched nothing: the package moved past the advisory, the
+(`ignoredMatches[].appliedIgnoreRules`), so a rule that shows up in no scan
+matched nothing: the package moved past the advisory, the
 binary left the image, or the advisory was withdrawn.
 
     grype_ignore_audit.py targets                      # what to scan, as JSON
@@ -15,7 +15,7 @@ binary left the image, or the advisory was withdrawn.
 `targets` picks each family's latest release: the CycloneDX SBOMs attached to
 the GitHub Release when it has them, otherwise the release's image tags on
 Docker Hub. A family that develop has changed since that release (or that was
-never released) is also scanned from develop's own build: the SBOM artifacts
+never released) is scanned from develop's own build instead: the SBOM artifacts
 of the newest develop push that contains the change and built every image of
 the family. The gate runs on develop builds, so a rule develop still needs
 must show up there. Without such a build the family cannot be judged, and
@@ -277,7 +277,7 @@ def summary_md(classes: dict[str, list[dict]], status: dict[str, str], pruning: 
     md += [f"| {f} | {s} |" for f, s in sorted(status.items())]
     md.append("")
     titles = {
-        "unused": "Unused: matched nothing in any released image (on main)",
+        "unused": "Unused: matched nothing in any scanned image (on main)",
         "unreleased": "Unused, but not on main yet (kept until released)",
         "quiet": "Matching, but nothing that would fail the build today (kept)",
         "gating": "Suppressing a fixed High/Critical finding (still needed)",
@@ -468,7 +468,7 @@ def targets(families_file: Path, develop: str = "origin/develop") -> list[dict]:
     out = []
     for family, spec in graph.items():
         entry = {"family": family, "release": None, "sboms": [], "images": [],
-                 "dev_run": None, "dev_artifacts": [], "error": ""}
+                 "dev_run": None, "dev_artifacts": [], "error": None}
         rel = latest_release(family, releases)
         if rel is not None:
             tag = rel["tagName"]
@@ -494,7 +494,7 @@ def targets(families_file: Path, develop: str = "origin/develop") -> list[dict]:
         how = [f"{len(entry['sboms'])} release SBOM(s)" if entry["sboms"] else f"{len(entry['images'])} image(s)"]
         if entry["dev_run"]:
             how.append(f"develop run {entry['dev_run']}")
-        print(f"{family}: {entry['release'] or 'unreleased'}, {', '.join(how)} {entry['error']}".rstrip(),
+        print(f"{family}: {entry['release'] or 'unreleased'}, {', '.join(how)} {entry['error'] or ''}".rstrip(),
               file=sys.stderr)
         out.append(entry)
     return out
