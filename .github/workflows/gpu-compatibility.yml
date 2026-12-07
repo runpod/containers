@@ -1,7 +1,9 @@
 name: GPU Compatibility Matrix
 
-# Manual sweep for any image: boots it on every NVIDIA GPU in the Runpod
-# catalog independently and reports a per-GPU pass/fail matrix. AMD is out
+# Manual sweep for any image: boots it on every NVIDIA GPU in the RunPod
+# catalog independently and reports a per-GPU pass/fail matrix. Every
+# release already runs a smaller sweep automatically (gpu-sweep-release.yml,
+# GPU subset in .github/gpu-sweep.yml); this is the full catalog on demand. AMD is out
 # of scope here — the CUDA axis has no meaning for it; use a local manifest.
 #
 # COST: ~45 NVIDIA types x 5-10 min per pod, multiplied by the images and
@@ -21,7 +23,7 @@ on:
         required: false
         default: ""
       cuda-versions:
-        description: "CUDA axis: 'all', or exact versions like '12.8, 13.0'. Empty = one job per GPU, floor from the tag."
+        description: "CUDA axis: 'all', 'allowed' (all at or above the image's floor), or exact versions like '12.8, 13.0'. Empty = one job per GPU, floor from the tag."
         type: string
         required: false
         default: ""
@@ -32,6 +34,11 @@ on:
         default: false
       test-comfyui-functional:
         description: "ComfyUI functional test — download model, run workflow, validate PNG (forces the smoke test first)"
+        type: boolean
+        required: false
+        default: false
+      test-comfyui-manager:
+        description: "ComfyUI-Manager test — install a node pack through the Manager, reboot, verify it imports (forces the smoke test first)"
         type: boolean
         required: false
         default: false
@@ -173,12 +180,12 @@ jobs:
             echo "::error::nothing to test: set 'instances', or tick 'check-all-gpu'."
             exit 1
           fi
-          # 'all', or a comma list of X.Y. Rejecting a bare major here saves
-          # a whole sweep that would pin a version nothing reports.
-          if [[ -n "${CUDA}" && "${CUDA,,}" != "all" ]]; then
+          # 'all', 'allowed', or a comma list of X.Y. Rejecting a bare major
+          # here saves a whole sweep that would pin a version nothing reports.
+          if [[ -n "${CUDA}" && "${CUDA,,}" != "all" && "${CUDA,,}" != "allowed" ]]; then
             normalized=$(printf '%s' "${CUDA}" | tr -d '[:space:]')
             [[ "${normalized}" =~ ^[0-9]+\.[0-9]+(,[0-9]+\.[0-9]+)*$ ]] \
-              || { echo "::error::cuda-versions must be 'all' or X.Y[,X.Y...] (e.g. '12.8, 13.0'), got '${CUDA}'"; exit 1; }
+              || { echo "::error::cuda-versions must be 'all', 'allowed' or X.Y[,X.Y...] (e.g. '12.8, 13.0'), got '${CUDA}'"; exit 1; }
           fi
 
       - name: Summarize run parameters
@@ -196,8 +203,9 @@ jobs:
           CHECK_ALL: ${{ inputs.check-all-gpu }}
           MAX_PARALLEL: ${{ env.MAX_PARALLEL }}
           JUPYTER: ${{ inputs.test-jupyter }}
-          COMFY_SMOKE: ${{ inputs.test-comfyui || inputs.test-comfyui-functional }}
+          COMFY_SMOKE: ${{ inputs.test-comfyui || inputs.test-comfyui-functional || inputs.test-comfyui-manager }}
           COMFY_FUNC: ${{ inputs.test-comfyui-functional }}
+          COMFY_MANAGER: ${{ inputs.test-comfyui-manager }}
         run: |
           set -euo pipefail
           # Not `paste -sd', '` — -d takes a delimiter LIST and alternates
@@ -219,6 +227,7 @@ jobs:
             echo "| Jupyter | ${JUPYTER} |"
             echo "| ComfyUI smoke | ${COMFY_SMOKE} |"
             echo "| ComfyUI functional | ${COMFY_FUNC} |"
+            echo "| ComfyUI-Manager | ${COMFY_MANAGER} |"
             echo "| Parallel pods | ${MAX_PARALLEL} |"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -257,8 +266,9 @@ jobs:
 
           # test_images.py also forces this, but OR-ing keeps the generated
           # manifest self-explanatory.
-          test-comfyui: ${{ inputs.test-comfyui || inputs.test-comfyui-functional }}
+          test-comfyui: ${{ inputs.test-comfyui || inputs.test-comfyui-functional || inputs.test-comfyui-manager }}
           test-comfyui-functional: ${{ inputs.test-comfyui-functional }}
+          test-comfyui-manager: ${{ inputs.test-comfyui-manager }}
           save-comfyui-images: ${{ inputs.test-comfyui-functional }}
           comfyui-images-artifact-name: comfyui-images-gpu-matrix-${{ github.run_id }}
 

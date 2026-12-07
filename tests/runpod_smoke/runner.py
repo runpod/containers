@@ -13,15 +13,18 @@ Two functions, both called from `test_images.py:main`:
 
 from __future__ import annotations
 
+import fnmatch
+import re
 import threading
 import time
 from typing import Optional
 
-from . import config
+from . import api, config, spend
 from .checks import (
     REVOKED_CA_NAMES,
     SshEndpoint,
     autoresearch_check_command,
+    burn_check_command,
     ray_check_command,
     ca_certs_check_command,
     container_startup_failure,
@@ -30,11 +33,15 @@ from .checks import (
     dump_pod_logs,
     fetch_pod_cuda_version,
     host_incompatibility,
+    host_start_failure,
+    jupyter_origin_diag_command,
+    pid1_start_ticks,
     pip_check_command,
     python_path_check_command,
     python_tls_check_command,
     run_cuda_check,
     run_jupyter_check,
+    run_jupyter_origin_check,
     run_jupyter_proxy_check,
     run_jupyter_static_check,
     run_port_check,
@@ -45,11 +52,20 @@ from .checks import (
     uv_check_command,
     virtualenv_check_command,
 )
+from .vllm import (
+    check_vllm_auth,
+    check_vllm_completion,
+    probe_vllm_alive,
+    wait_for_vllm,
+)
 from .comfyui import (
     auth_headers as comfyui_auth_headers,
     check_comfyui_refuses_anonymous,
+    check_filebrowser_requires_password,
     probe_comfyui_alive,
     run_comfyui_check,
+    run_comfyui_manager_check,
+    MANAGER_UNVERIFIED,
 )
 from .instances import detect_cuda_version, resolve_gpu_id
 from .log import log, set_worker_context
@@ -76,11 +92,38 @@ def _set_host_cuda(version: str) -> None:
     _thread_local.host_cuda = version
 
 
+def _host_cuda_now() -> str:
+    """The host CUDA version recorded for this thread's current attempt."""
+    return getattr(_thread_local, "host_cuda", "") or ""
+
+
 def _take_host_cuda() -> str:
     """Read and clear the version left by the last test_pair on this thread."""
     version = getattr(_thread_local, "host_cuda", "") or ""
     _thread_local.host_cuda = ""
     return version
+
+
+# What each pod attempt actually checked, for reports that must say what a
+# run covered (the single-pod fallback for cluster images). Worker threads
+# run attempts in parallel, so the in-flight list is thread-local and the
+# finished record is published under a lock.
+_attempt = threading.local()
+_POD_RUNS_LOCK = threading.Lock()
+# (image, group) -> {"instance", "pod_id", "host_cuda", "steps"} of the last
+# attempt that created a pod. steps: [(check label, "ok" | "FAIL")] in order.
+POD_RUNS: dict[tuple[str, str], dict] = {}
+
+
+def _record_step(label: str, outcome: Optional[_Outcome]) -> None:
+    steps = getattr(_attempt, "steps", None)
+    if steps is not None:
+        steps.append((label, "ok" if outcome is None else "FAIL"))
+
+
+def pod_run(image: str, group: str) -> Optional[dict]:
+    with _POD_RUNS_LOCK:
+        return POD_RUNS.get((image, group))
 
 
 def _log_attempt_header(
@@ -158,9 +201,13 @@ def _create_pod_with_retries(
             f"smoketest-{int(time.time())}-"
             f"{threading.get_ident() % 10000:04d}-{attempt}"
         )
+        if config.POD_NAME_SUFFIX:
+            name += f"-{config.POD_NAME_SUFFIX}"
         test_ports = [port for port, _path in config.GROUP_TEST_PORTS.get(group) or []]
         if config.GROUP_TEST_COMFYUI.get(group, False):
-            test_ports.append(config.COMFYUI_PORT)
+            test_ports += [config.COMFYUI_PORT, config.FILEBROWSER_PORT]
+        if config.GROUP_TEST_VLLM.get(group, False):
+            test_ports.append(config.VLLM_PORT)
         pod_id, kind, raw = create_pod(
             image, gpu_id, name,
             compute_type="CPU" if is_cpu else "GPU",
@@ -175,7 +222,9 @@ def _create_pod_with_retries(
             return pod_id, "", ""
         if kind == "UNAVAILABLE":
             log(f"instance unavailable, will try next ({raw[:120]})", indent=2)
-            return None, "UNAVAILABLE", ""
+            return None, "UNAVAILABLE", (
+                ACCOUNT_GPU_QUOTA_NOTE if api.is_account_gpu_quota(raw) else ""
+            )
         if kind == "TRANSIENT" and attempt < config.CREATE_RETRIES:
             backoff = config.CREATE_RETRY_BACKOFF * attempt
             log(
@@ -213,6 +262,51 @@ def _over_candidates(count: int) -> str:
     return f" on any of {count} candidate instance types"
 
 
+# SKIP note when the account's GPU cap, not Runpod's stock, kept every
+# candidate from starting; the summary makes that fatal on the release gates.
+ACCOUNT_GPU_QUOTA_NOTE = "account GPU quota reached"
+
+# Prefix of the UNVERIFIED note for a container the host could not start, so
+# the summary can single these out: a refused pull can also be permanent.
+HOST_START_FAILURE_NOTE = "host could not start the container"
+
+
+_REGISTRY_REFUSED_RE = re.compile(
+    r"unauthorized to use image|access token has insufficient scopes", re.I,
+)
+
+
+def _host_start_outcome(state: str, diagnostics) -> Optional[_Outcome]:
+    """UNVERIFIED for a container the host could not start, FAIL for a
+    missing registry credential, None when the image itself is to blame.
+
+    Only a container that never wrote a line of its own counts, and only if
+    no image fault was logged after the host's error: an earlier refused pull
+    must not hide an entrypoint that later failed to execute."""
+    lines = diagnostics.sys_lines
+    hits = [i for i, line in enumerate(lines) if host_start_failure([line])]
+    if not hits or diagnostics.container_lines:
+        return None
+    if container_startup_failure(lines[hits[-1] + 1:]):
+        return None
+    cause = host_start_failure([lines[hits[-1]]])
+    if _REGISTRY_REFUSED_RE.search(cause) and not config.REGISTRY_AUTH_ID:
+        # Private -dev images need registry auth on the pod; without it every
+        # host refuses the pull, so retrying cannot help.
+        log(f"{state.lower()} -- image pull refused and no registry auth is "
+            "configured -- FAIL", indent=2)
+        return "FAIL", (
+            f"image pull refused and the pod has no registry auth "
+            f"(set registry-auth-name for private images): {cause}"
+        )
+    log(
+        f"{state.lower()} -- host could not start the container "
+        f"({cause}) -- UNVERIFIED (trying next instance type)",
+        indent=2,
+    )
+    return "UNVERIFIED", f"{HOST_START_FAILURE_NOTE}: {cause}"
+
+
 def _classify_non_running(
     state: str, detail: str, pod_id: str, image: str,
 ) -> _Outcome:
@@ -242,8 +336,15 @@ def _classify_non_running(
         what let a broken image read as a capacity gap and keep CI green.
 
     Anything else (EXITED, TERMINATED, FAILED, RUNNING-then-died) is a
-    container problem — the image is broken and another GPU won't help."""
+    container problem — the image is broken and another GPU won't help.
+
+    Checked before all of that: a start failure the host caused (registry
+    token refused for the image, host out of kernel keyrings) is UNVERIFIED,
+    so it reaches another host or a retry round — see _host_start_outcome."""
     diagnostics = dump_pod_logs(pod_id, image)
+    host_outcome = _host_start_outcome(state, diagnostics)
+    if host_outcome:
+        return host_outcome
     blocker = host_incompatibility(diagnostics.sys_errors)
     if blocker:
         log(
@@ -282,8 +383,45 @@ def _classify_non_running(
     return "FAIL", f"pod entered {state} state: {detail}"
 
 
+_NO_KERNEL_IMAGE = "no kernel image is available for execution on the device"
+_DEVICE_NAME_RE = re.compile(r"dev0='([^']+)'")
+
+
+def _normalize_gpu(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower().replace("nvidia", "").replace("geforce", ""))
+
+
+def _landed_on_other_gpu(instance: str, output: str) -> str:
+    """The GPU the pod got, when Runpod placed it on a different model than
+    the one requested; '' otherwise."""
+    match = _DEVICE_NAME_RE.search(output)
+    if not (instance and match):
+        return ""
+    wanted = _normalize_gpu(resolve_gpu_id(instance))
+    got = match.group(1)
+    return "" if wanted and wanted in _normalize_gpu(got) else got
+
+
+def _excluded_for_group(group: str, device: str) -> bool:
+    """Is `device` (the driver's name) a GPU this group's images are kept off
+    via exclude_instances? Patterns are on catalog display names, so the
+    driver name is mapped back through the catalog first."""
+    patterns = [p.lower() for p in config.GROUP_EXCLUDE_INSTANCES.get(group, [])]
+    if not patterns:
+        return False
+    got = _normalize_gpu(device)
+    names = [
+        display for display, gpu_id in config.GPU_ID_MAP.items()
+        if _normalize_gpu(gpu_id) and _normalize_gpu(gpu_id) in got
+    ] or [re.sub(r"^(?:NVIDIA\s+)?(?:GeForce\s+)?", "", device)]
+    return any(
+        fnmatch.fnmatchcase(name.lower(), p) for name in names for p in patterns
+    )
+
+
 def _run_cuda_step(
     endpoint: SshEndpoint, image: str, group: str, pod_id: str,
+    instance: str = "",
 ) -> Optional[_Outcome]:
     """Per-group CUDA/GPU functional check — the real "does this image
     actually work" gate, distinct from "did it boot". Returns the FAIL
@@ -297,6 +435,21 @@ def _run_cuda_step(
     for line in (output or "").splitlines():
         log(f"  {line}", indent=2)
     if not ok:
+        # CI asked for an RTX 3090 and got an RTX PRO 4500 Blackwell, which a
+        # cu129 torch image is deliberately kept off. Only then is the verdict
+        # about a GPU the test never meant to cover; on a GPU the image is
+        # supposed to support, missing kernels stay a FAIL.
+        other = (
+            _landed_on_other_gpu(instance, output)
+            if _NO_KERNEL_IMAGE in (output or "") else ""
+        )
+        if other and _excluded_for_group(group, other):
+            detail = (
+                f"requested {instance} but Runpod placed the pod on {other}, "
+                "a GPU exclude_instances keeps this image off"
+            )
+            log(f"cuda check: {detail} -- UNVERIFIED (trying next instance type)", indent=2)
+            return "UNVERIFIED", detail
         log("cuda check FAILED -- image broken", indent=2)
         dump_pod_logs(pod_id, image)
         return "FAIL", "CUDA/GPU functional check failed"
@@ -306,6 +459,7 @@ def _run_cuda_step(
 
 _HYGIENE_TIMEOUT = 180            # default per-check SSH timeout
 _AUTORESEARCH_TIMEOUT = 600       # train.py compiles for real, so give it room
+_BURN_TIMEOUT = 300               # cubecl JIT-compiles the kernels on first use
 _RAY_TIMEOUT = 300                # ray start + a GPU task + the metrics agent
 
 
@@ -360,6 +514,8 @@ def _hygiene_checks(group: str) -> list[tuple[str, str, int]]:
             autoresearch_check_command(),
             _AUTORESEARCH_TIMEOUT,
         ))
+    if config.GROUP_TEST_BURN.get(group, False):
+        checks.append(("Burn starter", burn_check_command(), _BURN_TIMEOUT))
     if config.GROUP_TEST_RAY.get(group, False):
         checks.append(("Ray GPU", ray_check_command(), _RAY_TIMEOUT))
     return checks
@@ -370,7 +526,7 @@ def _run_hygiene_steps(
 ) -> Optional[_Outcome]:
     """Opt-in image hygiene checks (`test_pip_check`, `test_ca_certs`,
     `test_python_tls`, `test_uv`, `test_virtualenv`, `test_dcgm_exporter`,
-    `test_autoresearch`, `test_python_path`).
+    `test_autoresearch`, `test_burn`, `test_python_path`).
 
     Runs after the CUDA gate — these answer "is the image put together
     correctly", which is only worth asking once the image boots and its
@@ -386,8 +542,10 @@ def _run_hygiene_steps(
             log(f"  {line}", indent=2)
         if not ok:
             log(f"{label} check FAILED", indent=2)
+            _record_step(label, ("FAIL", ""))
             dump_pod_logs(pod_id, image)
             return "FAIL", f"{label} check failed"
+        _record_step(label, None)
         log(f"{label} check passed", indent=2)
     return None
 
@@ -414,12 +572,23 @@ def _run_jupyter_steps(
         ok, output = run_jupyter_static_check(pod_id)
         for line in (output or "").splitlines():
             log(f"  {line}", indent=2)
+        if not ok:
+            log("jupyter static asset check FAILED", indent=2)
+            dump_pod_logs(pod_id, image)
+            return "FAIL", "Jupyter serving 500s for static assets (blank Lab UI)"
+        log("jupyter static asset check passed", indent=2)
+        ok, output = run_jupyter_origin_check(pod_id)
+        for line in (output or "").splitlines():
+            log(f"  {line}", indent=2)
         if ok:
-            log("jupyter static asset check passed", indent=2)
+            log("jupyter origin check passed", indent=2)
             return None
-        log("jupyter static asset check FAILED", indent=2)
+        log("jupyter origin check FAILED", indent=2)
+        _, diag = run_simple_check(endpoint, jupyter_origin_diag_command(), timeout=30)
+        for line in (diag or "").splitlines():
+            log(f"  {line}", indent=2)
         dump_pod_logs(pod_id, image)
-        return "FAIL", "Jupyter serving 500s for static assets (blank Lab UI)"
+        return "FAIL", "Jupyter origin allow list wrong (kernels/terminals break)"
 
     log(
         "jupyter check (public proxy) FAILED — running in-pod check "
@@ -511,41 +680,103 @@ def _run_comfyui_steps(
     if not ok:
         dump_pod_logs(pod_id, image)
         return "FAIL", f"ComfyUI answered without its password: {detail[:160]}"
-    if not config.GROUP_TEST_COMFYUI_FUNCTIONAL.get(group, False):
+
+    ok, detail = check_filebrowser_requires_password(pod_id)
+    log(f"FileBrowser password check: {detail}", indent=2)
+    if not ok:
+        dump_pod_logs(pod_id, image)
+        return "FAIL", f"FileBrowser password check failed: {detail[:160]}"
+
+    if config.GROUP_TEST_COMFYUI_FUNCTIONAL.get(group, False):
+        log("running ComfyUI functional check (via proxy)...", indent=2)
+        ok, detail = run_comfyui_check(
+            pod_id,
+            on_line=lambda line: log(f"  {line}", indent=2),
+            save_dir=config.COMFYUI_SAVE_DIR,
+            tag=pod_id,
+        )
+        if ok:
+            log("ComfyUI functional check passed", indent=2)
+        else:
+            log(f"ComfyUI functional check FAILED -- {detail}", indent=2)
+            dump_pod_logs(pod_id, image)
+            return "FAIL", f"ComfyUI functional check failed: {detail[:160]}"
+
+    if config.GROUP_TEST_COMFYUI_MANAGER.get(group, False):
+        # Runs last: it reboots ComfyUI, so any functional check above must
+        # already have generated its image.
+        log("running ComfyUI-Manager install check (via proxy)...", indent=2)
+        ok, detail = run_comfyui_manager_check(
+            pod_id,
+            on_line=lambda line: log(f"  {line}", indent=2),
+        )
+        if ok:
+            log("ComfyUI-Manager install check passed", indent=2)
+        elif detail.startswith(MANAGER_UNVERIFIED):
+            # The pod or the ComfyUI registry stopped answering. That is not a
+            # verdict on the image, so let the next instance try.
+            log(f"ComfyUI-Manager install check UNVERIFIED -- {detail}", indent=2)
+            dump_pod_logs(pod_id, image)
+            return "UNVERIFIED", f"ComfyUI-Manager install check: {detail[:160]}"
+        else:
+            log(f"ComfyUI-Manager install check FAILED -- {detail}", indent=2)
+            dump_pod_logs(pod_id, image)
+            return "FAIL", f"ComfyUI-Manager install check failed: {detail[:160]}"
+
+    return None
+
+
+def _run_vllm_steps(
+    pod_id: str, image: str, group: str,
+) -> Optional[_Outcome]:
+    """runpod/vllm-openai: wait for the model, then check the auth gate and
+    one completion through the public proxy."""
+    if not config.GROUP_TEST_VLLM.get(group, False):
         return None
+    def on_line(line: str) -> None:
+        log(f"  {line}", indent=2)
 
-    log("running ComfyUI functional check (via proxy)...", indent=2)
-    ok, detail = run_comfyui_check(
-        pod_id,
-        on_line=lambda line: log(f"  {line}", indent=2),
-        save_dir=config.COMFYUI_SAVE_DIR,
-        tag=pod_id,
-    )
-    if ok:
-        log("ComfyUI functional check passed", indent=2)
-        return None
-    log(f"ComfyUI functional check FAILED -- {detail}", indent=2)
-    dump_pod_logs(pod_id, image)
-    return "FAIL", f"ComfyUI functional check failed: {detail[:160]}"
+    log(f"waiting for vLLM on :{config.VLLM_PORT} (public proxy)...", indent=2)
+    for label, step in (
+        ("vLLM did not come up", wait_for_vllm),
+        ("vLLM auth gate", check_vllm_auth),
+        ("vLLM completion", check_vllm_completion),
+    ):
+        ok, detail = step(pod_id, on_line)
+        if not ok:
+            log(f"{label} FAILED -- {detail}", indent=2)
+            dump_pod_logs(pod_id, image)
+            return "FAIL", f"{label}: {detail[:160]}"
+    log("vLLM auth gate and completion passed", indent=2)
+    return None
 
 
-def _run_log_scan_step(pod_id: str, image: str) -> Optional[_Outcome]:
+def _run_log_scan_step(
+    pod_id: str, image: str, tail: int = 0,
+) -> Optional[_Outcome]:
     """Scan the REST API container-log backfill for boot error markers."""
     if not config.LOG_ERROR_SCAN:
         return None
     log("scanning container logs for error markers (via API)...", indent=2)
-    ok, report = scan_pod_logs_for_errors(pod_id)
+    ok, report = scan_pod_logs_for_errors(pod_id, tail=tail)
     for line in report.splitlines():
         log(f"  {line}", indent=2)
     if ok:
         log("log scan passed", indent=2)
         return None
 
-    detail = (
-        "log scan unverified — log API returned no container logs"
-        if report.startswith("log scan UNVERIFIED")
-        else "error markers found in container logs"
-    )
+    if report.startswith("log scan UNVERIFIED"):
+        if "0 log lines" not in report:
+            # Every fetch failed: the log API being down says nothing about
+            # the image.
+            detail = "log scan unverified — log API fetch failed"
+            log(f"{detail} -- UNVERIFIED", indent=2)
+            return "UNVERIFIED", detail
+        # The API answered and the container had printed nothing, which no
+        # supported image does.
+        detail = "log scan unverified — log API returned no container logs"
+    else:
+        detail = "error markers found in container logs"
     log(f"log scan FAILED -- {detail}", indent=2)
     dump_pod_logs(pod_id, image)
     return "FAIL", detail
@@ -564,13 +795,32 @@ def _run_dwell_step(
     """
     if config.DWELL_SEC <= 0 or not endpoint:
         return None
+    started = pid1_start_ticks(endpoint)
     log(f"dwelling {config.DWELL_SEC}s and re-probing SSH...", indent=2)
     time.sleep(config.DWELL_SEC)
-    ok, err = ssh_probe(endpoint, timeout=8)
-    if ok:
-        return None
+    attempts = config.DWELL_PROBE_ATTEMPTS
+    for attempt in range(1, attempts + 1):
+        ok, err = ssh_probe(endpoint, timeout=8)
+        if ok:
+            # Re-probes can reach a container that crashed and came back.
+            restarted = pid1_start_ticks(endpoint)
+            if started and restarted and restarted != started:
+                log("container restarted during the dwell (PID 1 is new) -- FAIL", indent=2)
+                dump_pod_logs(pod_id, image)
+                return "FAIL", (
+                    f"container restarted during the {config.DWELL_SEC}s dwell "
+                    "(PID 1 start time changed)"
+                )
+            return None
+        if attempt < attempts:
+            log(
+                f"ssh re-probe failed ({err}), attempt {attempt}/{attempts}, "
+                f"retrying in {config.DWELL_PROBE_SLEEP}s",
+                indent=2,
+            )
+            time.sleep(config.DWELL_PROBE_SLEEP)
     log(
-        f"ssh probe failed after dwell ({err}) -- "
+        f"ssh probe failed after dwell ({err}, {attempts} attempt(s)) -- "
         "container crashed -- FAIL",
         indent=2,
     )
@@ -582,7 +832,7 @@ def _run_dwell_step(
 
 
 def _run_post_dwell_steps(
-    pod_id: str, image: str, group: str,
+    pod_id: str, image: str, group: str, log_tail: int = 0,
 ) -> Optional[_Outcome]:
     """Re-probe ComfyUI and scan logs after the dwell window."""
     if config.DWELL_SEC <= 0:
@@ -604,8 +854,19 @@ def _run_post_dwell_steps(
                 f"dwell (post-dwell probe: {detail})"
             )
         log(f"ComfyUI re-probe passed ({detail})", indent=2)
+    if config.GROUP_TEST_VLLM.get(group, False):
+        log("re-probing vLLM after dwell...", indent=2)
+        ok, detail = probe_vllm_alive(pod_id)
+        if not ok:
+            log(f"vLLM re-probe FAILED after dwell ({detail})", indent=2)
+            dump_pod_logs(pod_id, image)
+            return "FAIL", (
+                f"vLLM stopped serving or opened up during the "
+                f"{config.DWELL_SEC}s dwell ({detail})"
+            )
+        log(f"vLLM re-probe passed ({detail})", indent=2)
     log("re-scanning container logs after dwell...", indent=2)
-    return _run_log_scan_step(pod_id, image)
+    return _run_log_scan_step(pod_id, image, tail=log_tail)
 
 
 def test_pair(
@@ -629,6 +890,9 @@ def test_pair(
                          endpoint within CREATE_TIMEOUT. Almost always a bad
                          host in the scheduler pool, not an image bug — caller
                          should try a different instance type.
+        'BUDGET'       — SPEND_CAP_USD has no room for this pod, so none was
+                         created; or the pod outlived its spend hold and was
+                         deleted mid-check. Says nothing about the image.
 
     `group` is the manifest section name (e.g. 'pytorch', 'base_gpu') and
     is used to select the appropriate GPU/CUDA functional check."""
@@ -637,10 +901,18 @@ def test_pair(
     _set_host_cuda("")
     is_cpu, gpu_id = _log_attempt_header(image, instance, group, cuda_pin, cloud)
 
+    # CPU pods aren't priced from the GPU catalog and no sweep uses them.
+    token, why = (0, "") if is_cpu else spend.reserve(instance, cloud)
+    if token is None:
+        log(f"not creating a pod: {why}", indent=2)
+        return "BUDGET", why
+    started = time.monotonic()
+
     pod_id, early, early_detail = _create_pod_with_retries(
         image, instance, gpu_id, is_cpu, group, cuda_pin, cloud,
     )
     if early:
+        spend.release(token)
         return early, early_detail
     # _create_pod_with_retries' contract: when `early` is empty, pod_id is
     # guaranteed non-None. Assert so the type checker can narrow.
@@ -652,62 +924,154 @@ def test_pair(
         f"(timeout {config.CREATE_TIMEOUT}s)",
         indent=2,
     )
+    _attempt.steps = []
 
+    # Under a spend cap the hold is the pod's budget, so the pod lives no
+    # longer than it: a slow pull or a hung check would otherwise bill past
+    # what the cap approved. The checks it cut short say nothing about the
+    # image, so that cell is reported untested (BUDGET), not FAIL.
+    expired = threading.Event()
+    deleted_at: list[float] = []
+    watchdog: Optional[threading.Timer] = None
+    if token:
+        def _expire() -> None:
+            expired.set()
+            log(
+                f"pod {pod_id} reached its {config.SPEND_RESERVE_MINUTES:g}-minute "
+                "spend hold — deleting it",
+                indent=2,
+            )
+            cleanup_pod(pod_id)
+            deleted_at.append(time.monotonic())
+
+        remaining = config.SPEND_RESERVE_MINUTES * 60 - (time.monotonic() - started)
+        watchdog = threading.Timer(max(0.0, remaining), _expire)
+        watchdog.daemon = True
+        watchdog.start()
+
+    outcome: _Outcome = ("FAIL", "")
     try:
-        state, wait_detail, endpoint = wait_for_running(pod_id)
-        if state != "RUNNING":
-            return _classify_non_running(state, wait_detail, pod_id, image)
-
-        log(f"smoke check passed: {wait_detail}", indent=2)
-        st = pod_state(pod_id)
-        # Every later check reuses the endpoint that answered readiness,
-        # carried by value. Re-reading ssh.direct would throw away a working
-        # proxy connection, and addressing a proxy by (host, port) alone
-        # would collide with every other pod on ssh.runpod.io.
-        assert endpoint is not None
-
-        # pod_state already carries cudaVersion, so the common path costs no
-        # extra request. It is nullable until the scheduler has assigned a
-        # machine, hence the retrying fallback.
-        host_cuda = st.get("cuda_version") or fetch_pod_cuda_version(pod_id)
-        if host_cuda:
-            _set_host_cuda(host_cuda)
-            log(f"host CUDA: {host_cuda}", indent=2)
-
-        # Sequence the checks. Each returns None on pass/skip, or a FAIL
-        # outcome to surface to the caller. Kept as straight-line code
-        # (no fancy abstraction) so the failure points stay easy to read
-        # in stack traces / logs.
-        outcome = _run_cuda_step(endpoint, image, group, pod_id)
-        if outcome is not None:
-            return outcome
-        outcome = _run_hygiene_steps(endpoint, pod_id, image, group)
-        if outcome is not None:
-            return outcome
-        outcome = _run_jupyter_steps(endpoint, pod_id, image, group)
-        if outcome is not None:
-            return outcome
-        outcome = _run_port_steps(endpoint, pod_id, image, group)
-        if outcome is not None:
-            return outcome
-        outcome = _run_comfyui_steps(endpoint, pod_id, image, group)
-        if outcome is not None:
-            return outcome
-        outcome = _run_log_scan_step(pod_id, image)
-        if outcome is not None:
-            return outcome
-        outcome = _run_dwell_step(endpoint, pod_id, image)
-        if outcome is not None:
-            return outcome
-        outcome = _run_post_dwell_steps(pod_id, image, group)
-        if outcome is not None:
-            return outcome
-
-        dump_pod_logs(pod_id, image)
-        return "PASS", ""
+        outcome = _check_pod(pod_id, image, group, instance)
+    except Exception:
+        if not expired.is_set():
+            raise
     finally:
-        # Always clean up this specific pod, even on exception.
-        cleanup_pod(pod_id)
+        if watchdog is not None:
+            watchdog.cancel()
+        # Always clean up this specific pod, even on exception. An expired
+        # hold's timer thread has already deleted it.
+        if not expired.is_set():
+            cleanup_pod(pod_id)
+        # Billing stopped when the timer's delete returned, not when the
+        # interrupted check gave up afterwards.
+        ended = deleted_at[0] if deleted_at else time.monotonic()
+        spend.settle(token, ended - started)
+        with _POD_RUNS_LOCK:
+            POD_RUNS[(image, group)] = {
+                "instance": instance,
+                "pod_id": pod_id,
+                "host_cuda": _host_cuda_now(),
+                "steps": list(getattr(_attempt, "steps", None) or []),
+            }
+        _attempt.steps = None
+    if expired.is_set() and outcome[0] != "PASS":
+        return "BUDGET", (
+            f"spend cap: the pod outlived its {config.SPEND_RESERVE_MINUTES:g}-minute "
+            "spend hold and was deleted before its checks finished"
+        )
+    return outcome
+
+
+
+def _check_pod(
+    pod_id: str, image: str, group: str, instance: str = "",
+) -> _Outcome:
+    """Wait for the pod and run every check in order. The caller owns the
+    pod's deletion and its spend."""
+    state, wait_detail, endpoint = wait_for_running(pod_id)
+    if state != "RUNNING":
+        _record_step("SSH ready", ("FAIL", ""))
+        return _classify_non_running(state, wait_detail, pod_id, image)
+    _record_step("SSH ready", None)
+
+    log(f"smoke check passed: {wait_detail}", indent=2)
+    st = pod_state(pod_id)
+    # Every later check reuses the endpoint that answered readiness,
+    # carried by value. Re-reading ssh.direct would throw away a working
+    # proxy connection, and addressing a proxy by (host, port) alone
+    # would collide with every other pod on ssh.runpod.io.
+    assert endpoint is not None
+
+    # pod_state already carries cudaVersion, so the common path costs no
+    # extra request. It is nullable until the scheduler has assigned a
+    # machine, hence the retrying fallback.
+    host_cuda = st.get("cuda_version") or fetch_pod_cuda_version(pod_id)
+    if host_cuda:
+        _set_host_cuda(host_cuda)
+        log(f"host CUDA: {host_cuda}", indent=2)
+
+    # Sequence the checks. Each returns None on pass/skip, or a FAIL
+    # outcome to surface to the caller. Kept as straight-line code
+    # (no fancy abstraction) so the failure points stay easy to read
+    # in stack traces / logs.
+    torch_packages = config.GROUP_TEST_TORCH_PACKAGES.get(group, False)
+    if cuda_check_command(image, torch_packages):
+        label = (
+            "CUDA / torch + torchvision/audio/codec" if torch_packages
+            else "CUDA / torch"
+        )
+    else:
+        label = ""
+    outcome = _run_cuda_step(endpoint, image, group, pod_id, instance)
+    if label:
+        _record_step(label, outcome)
+    if outcome is not None:
+        return outcome
+    outcome = _run_hygiene_steps(endpoint, pod_id, image, group)
+    if outcome is not None:
+        return outcome
+    outcome = _run_jupyter_steps(endpoint, pod_id, image, group)
+    if config.GROUP_TEST_JUPYTER.get(group, False):
+        _record_step("Jupyter via proxy", outcome)
+    if outcome is not None:
+        return outcome
+    outcome = _run_port_steps(endpoint, pod_id, image, group)
+    if config.GROUP_TEST_PORTS.get(group):
+        _record_step("test ports", outcome)
+    if outcome is not None:
+        return outcome
+    outcome = _run_comfyui_steps(endpoint, pod_id, image, group)
+    if config.GROUP_TEST_COMFYUI.get(group, False):
+        _record_step("ComfyUI", outcome)
+    if outcome is not None:
+        return outcome
+    outcome = _run_vllm_steps(pod_id, image, group)
+    if config.GROUP_TEST_VLLM.get(group, False):
+        _record_step("vLLM", outcome)
+    if outcome is not None:
+        return outcome
+    # The Manager step runs before this and logs a pip resolve plus a reboot,
+    # so the boot markers need a wider window to still be in the backfill.
+    log_tail = (
+        config.LOG_API_TAIL_VERBOSE
+        if config.GROUP_TEST_COMFYUI_MANAGER.get(group, False)
+        else 0
+    )
+    outcome = _run_log_scan_step(pod_id, image, tail=log_tail)
+    if config.LOG_ERROR_SCAN:
+        _record_step("log scan", outcome)
+    if outcome is not None:
+        return outcome
+    outcome = _run_dwell_step(endpoint, pod_id, image)
+    if outcome is None:
+        outcome = _run_post_dwell_steps(pod_id, image, group, log_tail=log_tail)
+    if config.DWELL_SEC > 0:
+        _record_step(f"alive after {config.DWELL_SEC}s", outcome)
+    if outcome is not None:
+        return outcome
+
+    dump_pod_logs(pod_id, image)
+    return "PASS", ""
 
 
 def test_image(
@@ -736,15 +1100,23 @@ def test_image(
     whether this image works" must not be filed under "no capacity".
     """
     log(f"image: {image}")
+    attempt = test_pair
+    if config.GROUP_CLUSTER.get(group, False):
+        # Imported here: cluster_runner reuses this module's step helpers.
+        from .cluster_runner import test_cluster_pair
+        attempt = test_cluster_pair
     stuck_instances: list[str] = []
     unavailable_instances: list[str] = []
+    quota_hit = False
     unverified: list[tuple[str, str]] = []
     last_create_error = ""
     last_create_inst = ""
+    budget_detail = ""
+    budget_inst = ""
     for inst in instances:
         set_worker_context(inst)
         try:
-            result, detail = test_pair(image, inst, group, cuda_pin, cloud)
+            result, detail = attempt(image, inst, group, cuda_pin, cloud)
         finally:
             set_worker_context(None)
         host_cuda = _take_host_cuda()
@@ -765,12 +1137,18 @@ def test_image(
             last_create_error = detail
             last_create_inst = inst
             continue
+        if result == "BUDGET":
+            # Holds only grow until pods finish, and candidates are tried in
+            # order, so the rest of the list wouldn't fit either.
+            budget_detail, budget_inst = detail, inst
+            break
         if result == "STUCK":
             stuck_instances.append(inst)
         if result == "UNVERIFIED":
             unverified.append((inst, detail))
         if result == "UNAVAILABLE":
             unavailable_instances.append(inst)
+            quota_hit = quota_hit or detail == ACCOUNT_GPU_QUOTA_NOTE
     if last_create_error:
         # We never got past pod-create on any instance and the errors
         # weren't capacity-shortages. Surface the last orchestrator error
@@ -778,22 +1156,27 @@ def test_image(
         return "FAIL", last_create_error, last_create_inst, ""
     if unverified:
         insts = [inst for inst, _d in unverified]
+        # An unresponsive SSH endpoint is only one of the ways a check can
+        # come back unverified, so the reason has to come from the attempt.
+        reason = unverified[0][1] or "no reason recorded"
         log(
             f"{len(unverified)} instance(s) left the image unverified "
-            f"({insts}) — an SSH endpoint was assigned but never answered",
+            f"({insts}) — {reason}",
             indent=1,
         )
         return (
             "UNVERIFIED",
             (
-                "could not determine whether the image works: an SSH "
-                "endpoint was assigned but never answered"
+                "could not determine whether the image works"
                 + _over_candidates(len(unverified))
-                + f" — {unverified[0][1]}"
+                + f" — {reason}"
             ),
             ", ".join(insts),
             "",
         )
+    if budget_detail:
+        log(f"not tested: {budget_detail}", indent=1)
+        return "SKIP", budget_detail, budget_inst, ""
     if stuck_instances:
         # We tried every instance and Runpod never gave us a working host
         # on any of them — surface that distinctly from "no capacity at
@@ -813,10 +1196,11 @@ def test_image(
             ", ".join(stuck_instances),
             "",
         )
-    log(f"all {len(instances)} instances unavailable (no capacity)", indent=1)
+    reason = ACCOUNT_GPU_QUOTA_NOTE if quota_hit else "no capacity"
+    log(f"all {len(instances)} instances unavailable ({reason})", indent=1)
     return (
         "SKIP",
-        "no capacity" + _over_candidates(len(instances)),
+        reason + _over_candidates(len(instances)),
         ", ".join(unavailable_instances),
         "",
     )

@@ -103,9 +103,14 @@ Setup (nothing new — same secret as Jupyter):
 
 Notes:
 - **Dev pods:** set `RUNPOD_PROXY_BASE=dev-proxy.runpod.net` so `post_start.sh`
-  builds the correct `root_url` (defaults to `proxy.runpod.net`).
+  builds the correct `root_url` (defaults to `proxy.runpod.net`). Only
+  `proxy.runpod.net` and `dev-proxy.runpod.net` are accepted; any other value
+  (or a pod id that isn't lowercase letters and digits) leaves `root_url` unset.
 - The logged-in user is `GRAFANA_PROXY_USER` (default `runpod`, Admin via
   `auto_assign_org_role`).
+- `GRAFANA_UPSTREAM` (default `127.0.0.1:3300`) must be `127.0.0.1` or
+  `localhost`: the proxy forwards `?token=` upstream, so any other host falls
+  back to the default with a warning.
 - **No admin/admin login.** The username/password login form and HTTP basic auth
   are disabled, and the built-in admin account gets a random password at startup
   — the auth proxy is the only way in.

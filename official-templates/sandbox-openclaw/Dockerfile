@@ -11,11 +11,16 @@ ARG DEBIAN_FRONTEND=noninteractive
 USER root
 
 # Install. apt-get upgrade also pulls the patched ca-certificates
-# (CON-1869: drops emSign root, CVE-2026-111943).
+# (CON-1869: drops emSign root, CVE-2026-111943) and OpenSSL. The build cache
+# keeps this layer, so a cached upgrade can predate a security release; the
+# floor check fails the build instead, and raising it re-runs the layer.
 RUN apt-get update --yes && \
     apt-get upgrade --yes && \
     apt-get install --yes --no-install-recommends \
     build-essential jq less python3-pip ripgrep tmux unzip wget zip zstd sudo && \
+    min=3.5.10-1~deb13u1 && \
+    cur="$(dpkg-query -W -f='${Version}' libssl3t64)" && \
+    if ! dpkg --compare-versions "$cur" ge "$min"; then echo "libssl3t64 $cur < $min"; exit 1; fi && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
@@ -31,6 +36,25 @@ RUN apt-get update --yes && \
     libxext6 libxfixes3 libxkbcommon0 libxrandr2 && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
+
+# Upstream's Node 24.22.1 carries HIGH advisories fixed in 24.22.3. Only the
+# binary is swapped for the official build of the same line; upstream's npm and
+# corepack stay. A newer upstream Node is kept, so a later OpenClaw bump never
+# downgrades it. Drop this once an upstream release ships Node >= 24.22.3.
+ARG NODE_VERSION=24.22.3
+ARG NODE_SHA256=061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2
+RUN have="$(node --version)" && have="${have#v}" && \
+    if [ "$(printf '%s\n' "${NODE_VERSION}" "${have}" | sort -V | head -n 1)" = "${NODE_VERSION}" ]; then \
+        echo "upstream Node ${have} >= ${NODE_VERSION}, keeping it"; \
+    else \
+        curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/node.tar.gz \
+            "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.gz" && \
+        echo "${NODE_SHA256}  /tmp/node.tar.gz" | sha256sum -c - && \
+        tar -xzf /tmp/node.tar.gz -C /usr/local --strip-components=1 \
+            "node-v${NODE_VERSION}-linux-x64/bin/node" && \
+        rm /tmp/node.tar.gz && \
+        test "$(node --version)" = "v${NODE_VERSION}"; \
+    fi
 
 # Upstream runs as `node` with no route to root, so nothing can be installed
 # from inside a sandbox.
