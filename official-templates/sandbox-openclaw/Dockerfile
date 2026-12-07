@@ -18,10 +18,9 @@ RUN apt-get update --yes && \
     apt-get upgrade --yes && \
     apt-get install --yes --no-install-recommends \
     build-essential jq less python3-pip ripgrep tmux unzip wget zip zstd sudo && \
-    for fix in libssl3t64:3.5.10-1~deb13u1; do \
-      cur="$(dpkg-query -W -f='${Version}' "${fix%%:*}")"; \
-      if ! dpkg --compare-versions "$cur" ge "${fix#*:}"; then echo "${fix%%:*} $cur < ${fix#*:}"; exit 1; fi; \
-    done && \
+    min=3.5.10-1~deb13u1 && \
+    cur="$(dpkg-query -W -f='${Version}' libssl3t64)" && \
+    if ! dpkg --compare-versions "$cur" ge "$min"; then echo "libssl3t64 $cur < $min"; exit 1; fi && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
