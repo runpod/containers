@@ -65,9 +65,9 @@ jobs:
       - name: Prune ephemeral Docker Hub tags
         shell: bash
         env:
-          # A service account's PAT with the "Read, Write, Delete" scope; its
-          # team needs delete rights on every runpod/<repo> and <repo>-dev.
-          # OIDC connections and org access tokens cannot delete tags.
+          # Organization access token: username is the org name (runpod), scopes
+          # Tag Read + Tag Admin on all runpod repositories. The OIDC push
+          # connections cannot delete tags.
           DOCKERHUB_CLEANUP_USERNAME: ${{ secrets.DOCKERHUB_CLEANUP_USERNAME }}
           DOCKERHUB_CLEANUP_TOKEN: ${{ secrets.DOCKERHUB_CLEANUP_TOKEN }}
           EVENT: ${{ github.event_name }}
@@ -104,7 +104,7 @@ jobs:
           CUTOFF=$(date -u -d "${RETENTION_DAYS} days ago" +%s)
           echo "Dry run: ${DRY_RUN} | retention: ${RETENTION_DAYS} days | cutoff: $(date -u -d @"${CUTOFF}")"
 
-          # Exchange the PAT for a short-lived Hub API bearer token. Deletion
+          # Exchange the OAT for a short-lived Hub API bearer token. Deletion
           # requires it; a dry-run can still preview public repos without it,
           # but anonymous listing stops after 10 pages (1000 tags). Soft
           # (|| true) so a failed login does not abort under `set -e`.
@@ -151,7 +151,7 @@ jobs:
             else
               echo "deleting ${NAMESPACE}/$1:$2"
               curl -fsS -X DELETE -H "Authorization: Bearer ${TOKEN}" \
-                "https://hub.docker.com/v2/repositories/${NAMESPACE}/$1/tags/$2/"
+                "https://hub.docker.com/v2/namespaces/${NAMESPACE}/repositories/$1/tags/$2"
             fi
           }
 
@@ -164,7 +164,7 @@ jobs:
             # we can make two passes over the same data.
             tags="$(mktemp)"
             skip=false
-            url="https://hub.docker.com/v2/repositories/${NAMESPACE}/${repo}/tags/?page_size=100"
+            url="https://hub.docker.com/v2/namespaces/${NAMESPACE}/repositories/${repo}/tags?page_size=100"
             while [ -n "${url}" ] && [ "${url}" != "null" ]; do
               rc=0
               resp=$(api_get "${url}") || rc=$?
@@ -174,7 +174,7 @@ jobs:
               elif [ "${rc}" -eq 43 ]; then
                 # Skip the whole repo: with a partial tag list, pass 2 would
                 # take signatures of unlisted live images for orphans.
-                echo "::warning::Skipping ${NAMESPACE}/${repo}: no access (401/403): $(printf '%s' "${resp}" | jq -r '.message // .detail // empty' 2>/dev/null || true) — add it to the cleanup account's Docker Hub team"
+                echo "::warning::Skipping ${NAMESPACE}/${repo}: no access (401/403): $(printf '%s' "${resp}" | jq -r '.message // .detail // empty' 2>/dev/null || true) — check the cleanup token's repository scopes"
                 no_access+=("${repo}")
                 skip=true
                 break

@@ -526,12 +526,13 @@ either.
   `DOCKERHUB_OIDC_CONNECTIONID`, `DOCKERHUB_DEV_OIDC_CONNECTIONID`,
   `DOCKERHUB_CLEANUP_USERNAME`, `DOCKERHUB_CLEANUP_TOKEN`,
   `TESTING_RUNPOD_API_KEY`, `TESTING_RUNPOD_SSH_PRIVATE_KEY`.
-  The cleanup workflows delete tags, which the OIDC connections and org access
-  tokens cannot do. They log in as a Docker Hub service account with a PAT of
-  scope **Read, Write, Delete**; its team must have delete rights on every
-  `runpod/<repo>` and `runpod/<repo>-dev`. Docker Hub grants team access per
-  repository, so a new image family needs both of its repos added to that team,
-  or cleanup skips them with a "no access" warning.
+  The cleanup workflows delete tags, which the OIDC connections cannot do.
+  `DOCKERHUB_CLEANUP_TOKEN` is an organization access token (username: the org
+  name, `runpod`) with **Tag Read** and **Tag Admin** on **All runpod
+  repositories**, so new families are covered without a change. OATs only work
+  on the `/v2/namespaces/{ns}/repositories/...` Hub API paths; the legacy
+  `/v2/repositories/...` paths answer `403 token issued from organization
+  access token is not allowed`.
   The staleness scraper needs no *GitHub* credential of its own: it runs on the
   workflow's own `GITHUB_TOKEN`, split across two jobs so the half that reads untrusted
   upstream text holds a read-only one. `research` runs the agent with
