@@ -84,6 +84,8 @@ declare -A port_owner=(
     [$DASHBOARD_AGENT_PORT]="the dashboard agent" [8889]="Grafana's token proxy"
     [3300]=Grafana [9090]=Prometheus [9100]=node_exporter [9400]=dcgm-exporter
     [4000]="the inference API (LiteLLM)" [8000]=vLLM
+    [3001]=nginx [7270]=nginx [7861]=nginx [8001]=nginx [8081]=nginx [9091]=nginx
+    [10001]="Ray's client server" [44217]="Ray's autoscaler metrics" [44227]="Ray's dashboard metrics"
 )
 for name in RAY_GCS_PORT RAY_DASHBOARD_PORT RAY_METRICS_PORT; do
     port=${!name}
