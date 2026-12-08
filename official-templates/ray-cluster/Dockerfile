@@ -68,6 +68,7 @@ COPY --chmod=755 post_start.sh /post_start.sh
 # directory, so splice one include into its http block.
 COPY config/nginx/ray-dashboard.conf /etc/nginx/ray-dashboard.conf
 COPY config/nginx/ray-dashboard-login.conf /etc/nginx/ray-dashboard-login.conf
+COPY config/nginx/ray-dashboard-guard.conf /etc/nginx/ray-dashboard-guard.conf
 RUN echo "set \$ray_dashboard 127.0.0.1:${RAY_DASHBOARD_PORT};" > /etc/nginx/ray-dashboard-address.conf && \
     sed -i 's|^http {$|&\n    include /etc/nginx/ray-dashboard.conf;|' /etc/nginx/nginx.conf && \
     grep -q 'include /etc/nginx/ray-dashboard.conf;' /etc/nginx/nginx.conf && \
@@ -75,7 +76,8 @@ RUN echo "set \$ray_dashboard 127.0.0.1:${RAY_DASHBOARD_PORT};" > /etc/nginx/ray
 
 #   8266  Ray dashboard for the cluster owner's browser: nginx turns the
 #         console's `?token=` into Ray's session cookie, then proxies to the
-#         dashboard. Map this one in the Runpod template.
+#         dashboard. Map this one in the Runpod template. Answers 403 except on
+#         the head (ray-dashboard-guard.conf).
 #   RAY_DASHBOARD_PORT  Ray dashboard (internal; browsers and API clients use
 #         8266). Token-authenticated by Ray itself (the entrypoint sets
 #         RAY_AUTH_MODE=token).

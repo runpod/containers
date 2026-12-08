@@ -76,6 +76,14 @@ class GraphqlErrors(unittest.TestCase):
             status, data = api.graphql("q")
         self.assertEqual(api.classify_error(status, data), "UNAVAILABLE")
 
+    def test_account_gpu_quota_is_capacity(self):
+        detail = (
+            "This account's plan allows 48 concurrent GPUs across Pods and "
+            "Serverless; 37 are in use. Upgrade the plan or free capacity to "
+            "deploy more."
+        )
+        self.assertEqual(api.classify_error(400, {"detail": detail}), "UNAVAILABLE")
+
     def test_server_error_stays_transient(self):
         payload = {"errors": [{"message": "boom"}]}
         with mock.patch.object(api, "_send", return_value=(502, payload)):
@@ -635,9 +643,11 @@ class SlurmOnlyOnSlurmClusters(unittest.TestCase):
 
 
 class SlurmLogScan(unittest.TestCase):
-    """Only a new slurmctld's missing-state lines and slurmd's container
-    cgroup lines are expected; the image ships the Slurm a SLURM cluster
-    runs, so its other errors are findings."""
+    """Only a new slurmctld's missing-state lines, slurmd's container cgroup
+    lines, the platform's per-node slurm.conf hash warning and a worker's
+    registration attempts before the controller listens are expected;
+    the image ships the Slurm a SLURM cluster runs, so its other errors are
+    findings."""
 
     FIRST_BOOT = [
         "Starting Jupyter Lab...",
@@ -675,6 +685,40 @@ class SlurmLogScan(unittest.TestCase):
         ]
         ok, report = self._scan(variants)
         self.assertTrue(ok, report)
+
+    def test_platform_slurm_conf_hash_warning_is_ignored(self):
+        conf = ("[2026-12-02T16:17:40.242] error: Node node-1 appears to have "
+                "a different slurm.conf than the slurmctld.  This could cause "
+                "issues with communication and functionality.  Please review "
+                "both files and make sure they are the same.  If this is "
+                "expected ignore, and set DebugFlags=NO_CONF_HASH in your "
+                "slurm.conf.")
+        ok, report = self._scan(self.FIRST_BOOT + [conf])
+        self.assertTrue(ok, report)
+        self.assertIn("3 expected line(s) ignored", report)
+
+    def test_worker_booting_before_the_controller_is_ignored(self):
+        early = [
+            "[2026-12-04T13:47:32.510] error: Unable to register: "
+            "Unable to contact slurm controller (connect failure)",
+            "[2026-12-04T13:47:44.798] error: Unable to register: "
+            "Unable to contact slurm controller (connect failure)",
+        ]
+        ok, report = self._scan(self.FIRST_BOOT + early)
+        self.assertTrue(ok, report)
+        self.assertIn("4 expected line(s) ignored", report)
+
+    def test_other_register_errors_fail(self):
+        other = ("[2026-12-04T13:47:32.510] error: Unable to register: "
+                 "Zero Bytes were transmitted or received")
+        ok, _ = self._scan([other])
+        self.assertFalse(ok)
+
+    def test_other_slurm_conf_errors_fail(self):
+        other = ("[2026-12-02T16:17:40.242] error: "
+                 "Node node-1 has low real_memory size")
+        ok, _ = self._scan([other])
+        self.assertFalse(ok)
 
     def test_other_cgroup_errors_fail(self):
         other = ("[2026-11-11T07:49:25.426] error: "

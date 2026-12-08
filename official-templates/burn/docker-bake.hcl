@@ -64,10 +64,24 @@ group "cuda1320" {
   ]
 }
 
+group "cuda1331" {
+  targets = [
+    for build in BURN_BUILDS :
+    "burn-${build.ubuntu_name}-cuda${build.cuda_code}"
+    if build.cuda_code == "1331"
+  ]
+}
+
 target "burn-base" {
+  inherits   = ["_oci-labels"]
   context    = "official-templates/burn"
   dockerfile = "Dockerfile"
   platforms  = ["linux/amd64"]
+
+  labels = {
+    "org.opencontainers.image.title"       = "Runpod Burn"
+    "org.opencontainers.image.description" = "Runpod image for the Burn deep learning framework: runpod/base plus the Rust toolchain and a pre-compiled Burn starter project."
+  }
 }
 
 target "burn-matrix" {

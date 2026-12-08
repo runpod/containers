@@ -89,7 +89,7 @@ RUN . /etc/os-release && \
     libgl1 libhdf5-dev libjpeg-dev liblapack-dev libnuma-dev libpng-dev ${release_pkgs} \
     libsm6 libssl-dev libswscale-dev libtiff-dev libv4l-dev libx264-dev libxrender-dev \
     libxvidcore-dev lsof make mtr nano nfs-common nginx openssh-server rsync slurm-wlm \
-    sudo tmux unzip vim wget zip zstd && \
+    sudo tini tmux unzip vim wget zip zstd && \
     rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub && \
     rm -rf /var/lib/apt/lists/*
 
@@ -277,8 +277,8 @@ RUN [[ -n "$RP_SKIP_PYTHON" ]] && exit 0; \
     done;
 
 # Install pip via verified get-pip.py
-ARG GET_PIP_COMMIT=0d4515b4d114f9cd820446a4bd4bd0986393d454
-ARG GET_PIP_SHA256=66904bccb878e363db6236ea900e6935e507dcb887e9f178f6212edfe7f46a76
+ARG GET_PIP_COMMIT=03f582d4710047617da50bd36a871b596e651363 # 26.3
+ARG GET_PIP_SHA256=f7654c5589318e1d0789575b2586ce76937eb9943602adda8b15b3be3aa0dac3
 RUN [[ -n "$RP_SKIP_PYTHON" ]] && exit 0; \
     curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/get-pip.py \
         "https://raw.githubusercontent.com/pypa/get-pip/${GET_PIP_COMMIT}/public/get-pip.py" && \
@@ -327,6 +327,9 @@ COPY README.md /usr/share/nginx/html/README.md
 # Start Script
 COPY --from=scripts --chmod=755 start.sh /
 
+# Keeps the parent image's own entrypoint in the chain under tini.
+COPY --from=scripts --chmod=755 nvidia-init.sh /opt/runpod/nvidia-init
+
 # Welcome Message
 COPY --from=logo runpod.txt /etc/runpod.txt
 RUN cat >> /root/.bashrc <<'EOF'
@@ -340,4 +343,12 @@ and https://blog.runpod.io
 BANNER
 EOF
 
+# Platform scripts in the pod run their own tini; without this they warn three
+# lines into the pod log. The ENTRYPOINT below passes -s regardless.
+ENV TINI_SUBREAPER=1
+
+# -s: a Runpod Pod does not start the image's entrypoint as PID 1, and without
+# it tini reaps nothing. nvidia-init then runs the CUDA/NGC parent entrypoint
+# when the parent has one, and the CMD below in either case.
+ENTRYPOINT ["/usr/bin/tini", "-s", "-g", "--", "/opt/runpod/nvidia-init"]
 CMD ["/start.sh"]

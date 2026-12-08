@@ -27,7 +27,6 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 BASE_YML = REPO / ".github" / "workflows" / "base.yml"
 GENERATOR = REPO / ".github" / "scripts" / "generate_test_manifest.py"
-CUDA_GROUPS = ["cu1281", "cu1290", "cu1300", "cu1320"]
 
 # Catalog display names, one per Blackwell family the patterns have to catch.
 BLACKWELL = ["B200", "B300", "B300 MIG 34GB", "RTX 5090", "RTX PRO 6000"]
@@ -43,12 +42,25 @@ def _load_generator():
     return module
 
 
+def _cuda_groups(job: str) -> list[str]:
+    """The bake groups `job` shards over: its `cuda: [...]` matrix in base.yml."""
+    lines = BASE_YML.read_text().splitlines()
+    start = lines.index(f"  {job}:")
+    for line in lines[start + 1:]:
+        if re.match(r"  [a-z][a-z0-9-]*:$", line):
+            break
+        m = re.fullmatch(r"\s+cuda: \[(.*)\]", line)
+        if m:
+            return [g.strip() for g in m.group(1).split(",")]
+    raise AssertionError(f"{job}: no cuda matrix in base.yml")
+
+
 def _bake_targets(template: str) -> dict:
     out = subprocess.run(
         ["docker", "buildx", "bake",
          "-f", "official-templates/shared/versions.hcl",
          "-f", f"official-templates/{template}/docker-bake.hcl",
-         "--print", *CUDA_GROUPS],
+         "--print", *_cuda_groups(f"build-{template}")],
         cwd=REPO, check=True, capture_output=True, text=True,
     ).stdout
     return json.loads(out)["target"]

@@ -39,11 +39,17 @@ die() {
 
 [[ $# -gt 0 ]] || set -- /start.sh
 
+# tini lives here rather than in the ENTRYPOINT so the worker below can drop
+# the Jupyter env first; from the ENTRYPOINT it would keep the unscrubbed
+# environment readable in /proc/1/environ for the life of the pod. -s because a
+# pod does not always start the entrypoint as PID 1.
+tini=(/usr/bin/tini -s -g --)
+
 # Not a cluster pod (no daemon-injected rank): run the CMD without Ray, so the
 # image still boots as a plain pod.
 if [[ -z "${NODE_RANK:-}" ]]; then
     log "NODE_RANK unset: not a Ray cluster pod, starting without Ray"
-    exec "$@"
+    exec "${tini[@]}" "$@"
 fi
 # Bounded so the arithmetic below can't overflow; canonical (no leading zeros)
 # and re-exported, so a rank of "00" is the head here and in /post_start.sh.
@@ -113,36 +119,35 @@ echo "set \$ray_dashboard 127.0.0.1:$RAY_DASHBOARD_PORT;" > /etc/nginx/ray-dashb
 # sessions (/start.sh copies the env to /etc/rp_environment) inherit it.
 #
 # Fail closed: with no secret the boot fails rather than run an open
-# dashboard. RAY_AUTH_MODE=disabled is the explicit opt-out, for customers who
-# never expose the dashboard. Any other value (a typo, "off") is refused: this
-# script would log auth as on while Ray, which recognises only "token", might
-# run open.
+# dashboard. There is no opt-out: an unauthenticated dashboard runs any job it
+# is sent, as root (STO-1383), so "disabled" is refused here with a reason, as
+# Runpod refuses to create such a pod. Any other value (a typo, "off") is
+# refused as well: this script would log auth as on while Ray, which
+# recognises only "token", might run open.
 export RAY_AUTH_MODE=${RAY_AUTH_MODE:-token}
 RAY_AUTH_MODE=${RAY_AUTH_MODE,,}
-[[ "$RAY_AUTH_MODE" == token || "$RAY_AUTH_MODE" == disabled ]] ||
-    die "RAY_AUTH_MODE '$RAY_AUTH_MODE' is not 'token' or 'disabled'"
-if [[ "$RAY_AUTH_MODE" == disabled ]]; then
-    log "warn: RAY_AUTH_MODE=disabled: the Ray dashboard and GCS accept unauthenticated requests, including job submission. Never map $RAY_DASHBOARD_PORT publicly."
-else
-    if [[ -z "${RAY_AUTH_TOKEN:-}" && -z "${RAY_AUTH_TOKEN_PATH:-}" ]]; then
-        if [[ -n "${RAY_DASHBOARD_PASSWORD:-}" ]]; then
-            export RAY_AUTH_TOKEN=$RAY_DASHBOARD_PASSWORD
-            token_source=RAY_DASHBOARD_PASSWORD
-        elif [[ -n "${JUPYTER_PASSWORD:-}" ]]; then
-            export RAY_AUTH_TOKEN=$JUPYTER_PASSWORD
-            token_source=JUPYTER_PASSWORD
-        else
-            die "Ray token authentication needs a shared secret: set RAY_DASHBOARD_PASSWORD (or JUPYTER_PASSWORD) to the same value on every node. RAY_AUTH_MODE=disabled turns authentication off; the dashboard then allows unauthenticated job submission."
-        fi
-    elif [[ -n "${RAY_AUTH_TOKEN:-}" ]]; then
-        token_source=RAY_AUTH_TOKEN
+[[ "$RAY_AUTH_MODE" != disabled ]] ||
+    die "RAY_AUTH_MODE=disabled is not supported: an unauthenticated Ray dashboard runs any job it is sent, as root. Remove RAY_AUTH_MODE and set RAY_DASHBOARD_PASSWORD (or JUPYTER_PASSWORD) to the same value on every node."
+[[ "$RAY_AUTH_MODE" == token ]] ||
+    die "RAY_AUTH_MODE '$RAY_AUTH_MODE' is not 'token'"
+if [[ -z "${RAY_AUTH_TOKEN:-}" && -z "${RAY_AUTH_TOKEN_PATH:-}" ]]; then
+    if [[ -n "${RAY_DASHBOARD_PASSWORD:-}" ]]; then
+        export RAY_AUTH_TOKEN=$RAY_DASHBOARD_PASSWORD
+        token_source=RAY_DASHBOARD_PASSWORD
+    elif [[ -n "${JUPYTER_PASSWORD:-}" ]]; then
+        export RAY_AUTH_TOKEN=$JUPYTER_PASSWORD
+        token_source=JUPYTER_PASSWORD
     else
-        [[ -s "$RAY_AUTH_TOKEN_PATH" ]] ||
-            die "RAY_AUTH_TOKEN_PATH '$RAY_AUTH_TOKEN_PATH' is not a non-empty file"
-        token_source=RAY_AUTH_TOKEN_PATH
+        die "Ray token authentication needs a shared secret: set RAY_DASHBOARD_PASSWORD (or JUPYTER_PASSWORD) to the same value on every node."
     fi
-    log "Ray token authentication on (token from $token_source)"
+elif [[ -n "${RAY_AUTH_TOKEN:-}" ]]; then
+    token_source=RAY_AUTH_TOKEN
+else
+    [[ -s "$RAY_AUTH_TOKEN_PATH" ]] ||
+        die "RAY_AUTH_TOKEN_PATH '$RAY_AUTH_TOKEN_PATH' is not a non-empty file"
+    token_source=RAY_AUTH_TOKEN_PATH
 fi
+log "Ray token authentication on (token from $token_source)"
 
 # --- 2. Role and node address ----------------------------------------------- #
 # hosts_ip <name>: the IPv4 address /etc/hosts maps <name> to, read from the
@@ -169,6 +174,14 @@ for _ in $(seq 1 30); do
 done
 [[ -n "$node_ip" ]] || die "$self is not in /etc/hosts, which should list every cluster member"
 log "role=$role node=$self node_ip=$node_ip num_nodes=${NUM_NODES:-?} metrics_port=$RAY_METRICS_PORT"
+
+# The dashboard front door on 8266 (config/nginx/ray-dashboard.conf) is the
+# dashboard's public entrance, so it opens only on the head, the node that runs
+# the dashboard; Ray checks the token on everything it passes on. The image
+# ships it closed, so a worker or a plain pod keeps it shut.
+if [[ "$role" == head ]]; then
+    : > /etc/nginx/ray-dashboard-guard.conf
+fi
 
 # A derived image that upgraded Ray drifts from the version the image was tested with.
 if [[ -n "${RAY_CLUSTER_RAY_VERSION:-}" ]]; then
@@ -203,22 +216,48 @@ if [[ "$role" == head ]]; then
         # Grafana's token proxy also accepts the cluster token, so one ?token=
         # link signs in both, while its own token (GRAFANA_PASSWORD, else
         # JUPYTER_PASSWORD, which the console's Grafana link carries) still works.
-        if [[ "$RAY_AUTH_MODE" == token ]]; then
-            GRAFANA_CLUSTER_TOKEN=${RAY_AUTH_TOKEN:-$(< "$RAY_AUTH_TOKEN_PATH")}
-            export GRAFANA_CLUSTER_TOKEN
-        fi
+        GRAFANA_CLUSTER_TOKEN=${RAY_AUTH_TOKEN:-$(< "$RAY_AUTH_TOKEN_PATH")}
+        export GRAFANA_CLUSTER_TOKEN
+        bounce=0
         if [[ -n "${RUNPOD_POD_ID:-}" && -z "${RAY_GRAFANA_IFRAME_HOST:-}" ]]; then
             proxy_base=${RUNPOD_PROXY_BASE:-proxy.runpod.net}
+            # A template's env can set RUNPOD_PROXY_BASE and RUNPOD_POD_ID, so
+            # take only a Runpod proxy and a plain pod id (they go into an
+            # nginx regex below). Anything else skips the bounce and the
+            # Metrics tab's Grafana panels; Ray still signs in.
+            no_panels="not signing Grafana in from the dashboard link or embedding its panels (set RAY_GRAFANA_IFRAME_HOST to embed them)"
+            case $proxy_base in
+                proxy.runpod.net | dev-proxy.runpod.net)
+                    if [[ "$RUNPOD_POD_ID" =~ ^[a-z0-9]+$ ]]; then
+                        bounce=1
+                    else
+                        log "warn: RUNPOD_POD_ID '$RUNPOD_POD_ID' is not a pod id; $no_panels"
+                    fi
+                    ;;
+                *) log "warn: RUNPOD_PROXY_BASE '$proxy_base' is not a Runpod proxy; $no_panels" ;;
+            esac
+        fi
+        if ((bounce)); then
             export RAY_GRAFANA_IFRAME_HOST=https://${RUNPOD_POD_ID}-8889.$proxy_base
             # The panels are on Grafana's origin, so they need its cookie too:
             # the front door's ?token= login at / (the console's link) bounces
             # through the proxy's /runpod-login, which sets it and returns to
             # the dashboard. A deep link keeps its path and skips the bounce.
             export LOGIN_RETURN_URL=https://${RUNPOD_POD_ID}-8266.$proxy_base/
-            # $uri, $after_login and $arg_token are nginx's, so stay escaped.
-            printf '%s\n' "set \$after_login \$uri;" "if (\$uri = /) {" \
-                "    set \$after_login \"$RAY_GRAFANA_IFRAME_HOST/runpod-login?token=\$arg_token\";" "}" \
-                > /etc/nginx/ray-dashboard-login.conf
+            # The bounce carries the token, so it goes only to this pod's 8889
+            # when the request came in on this pod's 8266: the Runpod proxy
+            # names the host the browser opened in X-Forwarded-Host, which
+            # env can't set. A template that sets RUNPOD_POD_ID to another
+            # pod's id gets no bounce, rather than that pod getting the token.
+            # The header goes first and $login_path must be "/", so no path
+            # can spell this pod's host itself.
+            cat > /etc/nginx/ray-dashboard-login.conf << EOF
+set \$after_login \$login_path;
+set \$login_key "\$http_x_forwarded_host \$login_path";
+if (\$login_key ~ "^${RUNPOD_POD_ID}-8266\\.${proxy_base//./\\.}(:[0-9]+)?(,.*)? /\$") {
+    set \$after_login "$RAY_GRAFANA_IFRAME_HOST/runpod-login?token=\$arg_token";
+}
+EOF
         fi
     fi
 
@@ -233,7 +272,7 @@ if [[ "$role" == head ]]; then
     wait_listening "$RAY_DASHBOARD_PORT" "Ray dashboard"
     wait_listening "$RAY_METRICS_PORT" "Ray metrics endpoint"
     log "Ray head started"
-    exec "$@"
+    exec "${tini[@]}" "$@"
 fi
 
 # --- 3. Worker: wait for the head GCS ----------------------------------- #
@@ -277,8 +316,8 @@ join_head() {
 # with no members, so without the rejoin the worker stays out of the cluster
 # until its pod is restarted. Never exits: a failed join is retried on the
 # next pass.
-# A dead raylet can linger as a zombie: it is reparented to PID 1, which a CMD
-# like `sleep infinity` never reaps. So match the state field, not just the name.
+# A dead raylet is reparented to PID 1. tini reaps it, but a derived image that
+# replaces the ENTRYPOINT may not, so match the state field, not just the name.
 raylet_running() {
     local stat line
     for stat in /proc/[0-9]*/stat; do
@@ -311,4 +350,4 @@ join_forever &
 # (any node can still ray.init() into the cluster). /start.sh starts Jupyter
 # only when one of these is set. Ray itself keeps the secret, as
 # RAY_AUTH_TOKEN, when it came from JUPYTER_PASSWORD.
-exec env -u JUPYTER_PASSWORD -u JUPYTER_DISABLE_AUTH "$@"
+exec env -u JUPYTER_PASSWORD -u JUPYTER_DISABLE_AUTH "${tini[@]}" "$@"

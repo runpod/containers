@@ -220,17 +220,4 @@ if [ "${1:-}" = agent ] && [ -n "${NODE_ADDR:-}" ]; then
   echo "k3s-node: cluster network $node_ip on $node_iface" >&2
 fi
 
-# runc: k3s v1.37.1+k3s1 bundles runc 1.4.2, below the security minimum 1.4.3. A bundled tool
-# (ctr) makes k3s unpack its data dir; then our runc (Dockerfile, RUNC_VERSION) replaces its runc,
-# which k3s's containerd finds first. REMOVE this block, and the runc download in the Dockerfile,
-# once a k3s release bundles runc >= 1.4.3.
-if [ -x /usr/local/lib/k3s-node/runc ]; then
-  /bin/k3s ctr --version >/dev/null 2>&1 || true
-  k3s_data="$(readlink -f /var/lib/rancher/k3s/data/current)"
-  if [ -d "$k3s_data/bin" ]; then
-    install -m 0755 /usr/local/lib/k3s-node/runc "$k3s_data/bin/runc"
-    echo "k3s-node: $("$k3s_data/bin/runc" --version | head -1) (replaces the bundled runc)"
-  fi
-fi
-
 exec /bin/k3s "$@"

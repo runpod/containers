@@ -127,7 +127,7 @@ to this list.
 
 Source of truth in the file: `TORCH_META` (companion versions) and
 `CUDA_TORCH_COMBINATIONS` (one row per CUDA base x torch). Our CUDA bases are
-**12.8.1, 12.9.0, 13.0.0, 13.2.0** (see `official-templates/shared/versions.hcl`).
+**12.8.1, 12.9.0, 13.0.0, 13.2.0, 13.3.1** (see `official-templates/shared/versions.hcl`).
 
 Steps:
 1. Find our highest torch in `TORCH_META`. Check PyPI (`torch` on pypi.org) and the
@@ -200,9 +200,17 @@ ComfyUI release pins in its own `manager_requirements.txt` (the build asserts th
 two agree). Read it from the release, do not guess, and do not reuse the
 neighbouring entry's value.
 
+`manager-patches/comfyui-manager.patch` applies to Manager 4.2.2 only, and does
+not apply to 4.5. Add a release only if its `manager_version` is one that
+`COMFYUI_VERSIONS` already uses. For a newer one, change no files for it and
+write in the notes that the release needs the Manager patch ported first.
+
 Shared pins (one each, across all ComfyUI versions), 12-char short SHAs:
 - `KJNODES_SHA`: latest default-branch commit of `kijai/ComfyUI-KJNodes`.
-- `CIVICOMFY_SHA`: latest default-branch commit of `MoonGoblinDev/Civicomfy`.
+- `CIVICOMFY_SHA`: **held at `555e984bbcb0`, do not bump.** Upstream rewrote
+  Civicomfy on 2026-12-04 and `patches/civicomfy.patch` does not apply to the
+  rewrite. Report newer commits in the notes; a person ports the patch and
+  lifts this hold.
 - `RUNPODDIRECT_SHA`: the commit the latest release tag (`v.X.Y.Z`) of `Madiator2011Work/ComfyUI-RunpodDirect` points at, not the latest default-branch commit. Keep the `# ComfyUI-RunpodDirect v.X.Y.Z` comment above the variable in sync.
 - `FILEBROWSER_VERSION` / `FILEBROWSER_SHA256`: latest stable release of
   FileBrowser Quantum, the same binary as the `filebrowser` family. Take
@@ -212,10 +220,12 @@ Shared pins (one each, across all ComfyUI versions), 12-char short SHAs:
 
 If only some pins moved, bump just those.
 
-The comfyui `README.md` does not spell out the ComfyUI, node, or filebrowser
-version, so a pin bump usually needs no README change. The only version-bearing
-part is the "Choosing a tag" table (torch x CUDA), which you are not changing.
-Leave the README unless that table becomes wrong.
+The comfyui `README.md` has a "ComfyUI version" table under "Choosing a tag"
+with one row per entry in `COMFYUI_VERSIONS`, newest first, and the sentence
+after it names the version to pick for a new pod. When you add a release, add
+its row and move that sentence to the newest version. The README does not name
+node or filebrowser versions, so those bumps need no README change. Leave the
+CUDA table alone: it follows `CUDA_TORCH_COMBINATIONS`, which you do not change.
 
 ## autoresearch
 
@@ -278,11 +288,12 @@ risky for now: `CUDA_VERSIONS` in `official-templates/shared/versions.hcl` is
 shared by every family (base and autoresearch would start building it, pytorch
 needs hand-written `CUDA_TORCH_COMBINATIONS` rows), so a human decides when to wire
 it in. Still check Docker Hub for a `nvidia/cuda:<ver>-cudnn-devel-ubuntu*` tag of
-a CUDA version newer than our highest (12.8.1, 12.9.0, 13.0.0, 13.2.0), on
+a CUDA version newer than our highest (12.8.1, 12.9.0, 13.0.0, 13.2.0, 13.3.1), on
 **Ubuntu 24.04 or newer**, since we no longer build 22.04 anywhere. An Ubuntu
-26.04 one is worth naming separately: `UBUNTU_VERSIONS` is 24.04 only because
-NVIDIA ships no 26.04 image below CUDA 13.3, so the first 13.3+ tag is what
-unblocks adding 26.04 to the CUDA bases (the CPU base already builds it). If you
+26.04 one is worth naming separately: NVIDIA ships 26.04 images from CUDA 13.3
+on, but `UBUNTU_VERSIONS` stays 24.04 only (13.3.1 was added on 24.04 alone), so
+adding 26.04 to the CUDA bases is a separate decision (the CPU base already builds
+it). If you
 find either, do NOT edit `CUDA_VERSIONS`, `UBUNTU_VERSIONS`, the README, or
 anything else. Just mark it: write the new tag and why it was skipped into
 `/tmp/scraper-notes.md`, and if a base PR is open for get-pip, note it there too.
@@ -398,11 +409,11 @@ CPU image and must stay a 24.04 CUDA build that runpod/base publishes
 
 ## k3s-node
 
-Three pins in `official-templates/k3s-node/docker-bake.hcl`. The image is built
+Two pins in `official-templates/k3s-node/docker-bake.hcl`. The image is built
 for **amd64 and arm64**, so the binary pins need a checksum per architecture, and
 those checksums sit in the target's `args` block rather than in `variable`s.
 
-- `K3S_VERSION` (`v1.37.1+k3s1`) plus the `K3S_SHA256_AMD64` / `K3S_SHA256_ARM64`
+- `K3S_VERSION` (`v1.37.2+k3s1`) plus the `K3S_SHA256_AMD64` / `K3S_SHA256_ARM64`
   args. The release assets are `k3s` (amd64) and `k3s-arm64` (arm64); upstream
   publishes their checksums as `sha256sum-amd64.txt` and `sha256sum-arm64.txt` on
   the same release, or run `sha256-url` against each binary.
@@ -410,21 +421,13 @@ those checksums sit in the target's `args` block rather than in `variable`s.
   **Patch bumps only** (`v1.37.1+k3s1` -> `v1.37.2+k3s1`). A new Kubernetes minor
   changes which control planes this agent can join, so flag it in the job summary
   and leave the pin alone.
-- `RUNC_VERSION` plus `RUNC_SHA256_AMD64` / `RUNC_SHA256_ARM64`, assets
-  `runc.amd64` and `runc.arm64` from `opencontainers/runc`. This pin is a
-  **temporary swap**: k3s bundles a runc below our security minimum, and
-  `k3s-node.sh` replaces it at runtime. When you bump `K3S_VERSION`, check the
-  "Runc" row of the k3s release notes: once a k3s release bundles runc >= the
-  version pinned here, the whole swap should be deleted (the ARGs, the download,
-  and the swap in `k3s-node.sh`). **Do not do that deletion yourself**; say in the
-  PR body that the swap has become removable.
+  Pods run on the runc k3s bundles. Check the "Runc" row of the k3s release
+  notes: if it is below 1.4.4, the Verify step of the bump fails, so say so in
+  the PR body and leave the decision to a person.
 - `NVIDIA_CTK_VERSION` is an **apt package version** (`1.20.1-1`), not a release
   tag, and pins four packages at once (`nvidia-container-toolkit`, `-base`,
   `libnvidia-container-tools`, `libnvidia-container1`). Only bump to a version all
   four carry in NVIDIA's `libnvidia-container/stable/deb` repo.
-
-The README states "**runc 1.4.3**, in place of the 1.4.2 that this k3s release
-bundles". Update both numbers whenever the runc pin or the k3s release moves.
 
 ## sandbox-ubuntu
 
@@ -476,7 +479,50 @@ Dockerfile. Bump to the latest `harbor` release on PyPI. Update the
 `ghcr.io/openclaw/openclaw:<ver>@<digest>`). Bump to the latest openclaw release
 tag and update the digest together
 (`docker buildx imagetools inspect ghcr.io/openclaw/openclaw:<ver>`); the two must
-stay in lockstep. Update the "OpenClaw <version>" line in the README.
+stay in lockstep. Update the "OpenClaw <version>" line in the README. The
+"Verify sandbox-openclaw" step in `.github/workflows/sandbox.yml` asserts
+upstream's exact ENTRYPOINT; compare the linux/amd64 image config of the old
+and new release, and if the ENTRYPOINT changed, update that assertion and say so
+in the PR body.
+
+- **Node**: `NODE_VERSION` + `NODE_SHA256` in the Dockerfile replace only the
+  `node` binary of the upstream image, and only when upstream's Node is older. Bump
+  to the latest Node 24 LTS release, with the SHA-256 from
+  `https://nodejs.org/dist/v<ver>/SHASUMS256.txt` for the asset
+  `node-v<ver>-linux-x64.tar.gz` (`.tar.gz`, not `.tar.xz`: the upstream image may
+  have no `xz`). Never pin below the Node of the OpenClaw release you bump to;
+  a newer upstream Node is kept anyway. If upstream's Node is already at or above
+  the latest 24 LTS, say in the PR body that the swap block and these two ARGs can
+  be removed.
+
+## Grype ignore file (every family, detection only)
+
+`.github/actions/grype/ignore.yaml` lives outside `official-templates/`, so you
+never edit it; this section only feeds `/tmp/scraper-notes.md` and, when it
+overlaps a bump, the PR body. After your family's own section, walk the
+entries that belong to your family, the way that section walks pins:
+
+- An entry is yours when its comment names your family or its image, or its
+  `location:` is a path only your image has. The rocm and nvidia-pytorch
+  entries (and any that name no family) belong to the **base** run: both of
+  those families build base's Dockerfile, and nothing else checks them.
+- Each entry, or group of entries under one comment, ends with a review
+  trigger ("Review when ...", "Review on ...", "Review with ..."). Check it
+  against its upstream with the tools above: `gh release list` / `gh release
+  view` for GitHub projects, the PyPI JSON for wheels, WebFetch of
+  `https://registry.npmjs.org/<name>` for npm, the Ubuntu pool for debs.
+- For each trigger that has fired, write one line: the CVE or package, what
+  changed upstream (old -> new, with the URL), and "entry can likely be
+  removed". Do not claim the finding is gone; only a Grype run proves that.
+  If the trigger fires because of a bump you are making in this run (a new
+  k3s, NVIDIA container toolkit or OpenClaw), say it in the PR body too, so
+  the entry is dropped in the same PR.
+- Rules with **no `vulnerability:` key** (today: rocm's `/opt/conda/**` Python
+  and OpenSSL and `/opt/openssl/**`) hide every advisory for that version at
+  that path, including ones published after the rule was written. The base
+  run lists them every run, fired or not, with the age of the rocm/pytorch
+  tags they cover, so they stay visible.
+- A trigger you cannot check is reported as "could not verify", not skipped.
 
 ## PR body
 

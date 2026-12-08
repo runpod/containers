@@ -14,10 +14,11 @@ runpod/comfyui:<release>-comfyui<comfyui version>-cuda<cuda version>
 
 | tag contains | ComfyUI |
 |---|---|
+| `-comfyuiv0.46.0` | 0.46.0 |
 | `-comfyuiv0.45.0` | 0.45.0 |
 | `-comfyuiv0.44.0` | 0.44.0 |
 
-Both have the same custom nodes and PyTorch. Pick `v0.45.0` for a new pod; `v0.44.0` is for workflows and custom nodes that have
+All have the same custom nodes and PyTorch. Pick `v0.46.0` for a new pod; the older tags are for workflows and custom nodes that have
 not caught up yet.
 
 Don't update ComfyUI inside a running pod; redeploy on the tag you want. Your
@@ -31,9 +32,12 @@ in both directions.
 | `-cuda12.8` | 2.10.0, CUDA 12.8 | any GPU on a host with a 12.8 or newer driver |
 | `-cuda13.0` | 2.10.0, CUDA 13.0 | hosts with a 13.0 or newer driver |
 | `-cuda13.2` | 2.13.0, CUDA 13.2 | hosts with a 13.2 or newer driver; no Volta (V100) |
+| `-cuda13.3` | 2.13.0, CUDA 13.3 | hosts with a 13.0 or newer driver (CUDA forward compatibility); no Volta (V100) |
 
-`-cuda13.2` is on a newer PyTorch because there is no CUDA 13.2 build older
-than 2.12, and its torchaudio is the CPU build.
+`-cuda13.2` and `-cuda13.3` are on a newer PyTorch because there is no CUDA
+13.2 build older than 2.12, and their torchaudio is the CPU build. PyTorch has
+no CUDA 13.3 build, so `-cuda13.3` carries the same PyTorch as `-cuda13.2`;
+only the CUDA toolkit that custom nodes compile against is newer.
 
 Pick `-cuda12.8` unless you need CUDA 13: a CUDA 13 pod will not start on a
 host whose driver is older than the tag. The exception is datacenter GPUs (A40,
@@ -73,7 +77,8 @@ Installing from a git URL or a pip package is no longer governed by
 
 Packages installed at runtime (custom node requirements, your own
 `pip install`) go into a per-CUDA venv on the volume:
-`/workspace/runpod-slim/ComfyUI/.venv-cu128`, `.venv-cu130`, `.venv-cu132`.
+`/workspace/runpod-slim/ComfyUI/.venv-cu128`, `.venv-cu130`, `.venv-cu132`
+(`-cuda13.2` and `-cuda13.3` share it, as they have the same PyTorch).
 
 When you switch a volume to another tag, the first start creates that tag's
 venv from the previous one (hard links, so seconds and no extra space) and
@@ -141,6 +146,15 @@ carried over. Once it works, you can delete `filebrowser.db` and
 
 `JUPYTER_PASSWORD` is the login token; "Start Jupyter notebook" sets it for
 you. With `JUPYTER_DISABLE_AUTH=true`, anyone with the URL gets a root shell.
+
+Browser pages may call JupyterLab only from the pod's own `:8888` proxy URL.
+Pages on other origins, including this pod's `:8188` and `:8080`, get `404`
+on API calls and `403` on kernel and terminal websockets. There is no
+setting to allow more; open JupyterLab from its `:8888` URL instead.
+Non-browser clients are not affected.
+
+If something else already holds port 8888, JupyterLab exits (see
+`/jupyter.log`) instead of moving to another port the proxy can't reach.
 
 ## Pre-installed custom nodes
 

@@ -52,7 +52,9 @@ from runpod_smoke.manifest import (
     parse_manifest,
 )
 from runpod_smoke.pod import list_registries
-from runpod_smoke.runner import pod_run, test_image
+from runpod_smoke.runner import (
+    ACCOUNT_GPU_QUOTA_NOTE, HOST_START_FAILURE_NOTE, pod_run, test_image,
+)
 
 
 # Each entry: (image, group, instances-to-try, cuda_pin, cloud). One pod is
@@ -430,6 +432,10 @@ def _apply_manifest_overrides(manifest: dict[str, dict]) -> None:
                 f"group '{grp}': min_cuda_version={normalized} "
                 "(applied when image tag has no embedded CUDA)"
             )
+    for grp, contents in manifest.items():
+        patterns = [str(p) for p in contents.get("exclude_instances") or []]
+        if patterns:
+            config.GROUP_EXCLUDE_INSTANCES[grp] = patterns
     for grp, contents in manifest.items():
         if _normalize_bool(contents.get("test_jupyter")):
             config.GROUP_TEST_JUPYTER[grp] = True
@@ -1129,14 +1135,36 @@ def _print_fallback_reports() -> None:
             print(line)
 
 
+def _warn_host_start_failures(results: list[Result]) -> None:
+    """Name the images no host could start, for runs that accept UNVERIFIED.
+
+    A refused pull is usually Runpod's registry token for the private -dev
+    repos and clears on a retry, but a missing image or broken registry
+    credentials look the same. The release gates fail on UNVERIFIED anyway;
+    under ON_SKIP=pass (the catalog sweep) this is the only signal left."""
+    images = sorted({
+        img for img, status, note, *_rest in results
+        if status == "UNVERIFIED" and HOST_START_FAILURE_NOTE in note
+    })
+    if images:
+        print()
+        print(
+            f"::warning::{len(images)} image(s) never started on any host "
+            "(image pull refused or host error). This run stays green under "
+            "ON_SKIP=pass, but a missing image or broken registry "
+            "credentials produce the same error: " + ", ".join(images)
+        )
+
+
 def _print_summary(results: list[Result]) -> int:
     """Print the SUMMARY block and return the exit code.
 
     FAIL is ALWAYS fatal (exit 1) — a broken container is never something
     we want to slip past CI.
 
-    UNVERIFIED (an SSH endpoint was assigned but never answered, so we could
-    not tell a wedged host from an image that never starts sshd) is fatal
+    UNVERIFIED (the host stopped the check — an SSH endpoint that never
+    answered, an image pull the host was refused, no container logs — so we
+    could not tell a host problem from a broken image) is fatal
     too, EXCEPT under `ON_SKIP=pass`. Only the catalog sweep sets that, and
     it deliberately accepts dozens of flaky hosts per run; every release
     gate uses 'warn' or 'fail', where an image we could not verify must not
@@ -1205,13 +1233,35 @@ def _print_summary(results: list[Result]) -> int:
     if counts["UNVERIFIED"] > 0 and config.ON_SKIP != "pass":
         print()
         print(
-            f"::error::{counts['UNVERIFIED']} image(s) UNVERIFIED — an SSH "
-            "endpoint was assigned but never answered, so a wedged host and "
-            "an image that never starts sshd cannot be told apart. Re-run to "
-            "find out; set ON_SKIP=pass to accept unverified rows, as the "
-            "catalog sweep does."
+            f"::error::{counts['UNVERIFIED']} image(s) UNVERIFIED — after "
+            "every retry round the host still could not run the check (SSH "
+            "endpoint never answered, image pull refused, or no container "
+            "logs), so a host problem and a broken image cannot be told "
+            "apart. Re-run to find out; set ON_SKIP=pass to accept "
+            "unverified rows, as the catalog sweep does."
         )
         return 1
+    if config.ON_SKIP == "pass":
+        _warn_host_start_failures(results)
+    quota_skips = sorted({
+        img for img, status, note, *_rest in results
+        if status == "SKIP" and ACCOUNT_GPU_QUOTA_NOTE in note
+    })
+    if quota_skips:
+        msg = (
+            f"{len(quota_skips)} image(s) not tested because the account's GPU "
+            "quota stayed reached through every retry round — not a Runpod "
+            "capacity gap. Free GPUs on the CI account or raise its quota, "
+            "then re-run: " + ", ".join(quota_skips)
+        )
+        print()
+        if config.ON_SKIP == "pass":
+            print(f"::warning::{msg}")
+        else:
+            # Under 'warn' a capacity SKIP keeps the release going; an untested
+            # image must not ship on a quota that nobody is told about.
+            print(f"::error::{msg}")
+            return 1
     if counts["SKIP"] == 0 or config.ON_SKIP == "pass":
         return 0
 
