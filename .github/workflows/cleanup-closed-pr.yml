@@ -84,13 +84,25 @@ jobs:
           # requires it; a dry-run can still preview public repos without it,
           # but anonymous listing stops after 10 pages (1000 tags). Soft
           # (|| true) so a failed login does not abort under `set -e`.
-          LOGIN_RESP=$(jq -n --arg id "${DOCKERHUB_CLEANUP_USERNAME}" --arg secret "${DOCKERHUB_CLEANUP_TOKEN}" \
-              '{identifier: $id, secret: $secret}' \
-            | curl -sS -H "Content-Type: application/json" -d @- \
-              https://hub.docker.com/v2/auth/token 2>/dev/null || true)
-          TOKEN=$(printf '%s' "${LOGIN_RESP}" | jq -r '.access_token // empty' 2>/dev/null || true)
-          if [ -z "${TOKEN}" ]; then
-            reason=$(printf '%s' "${LOGIN_RESP}" | jq -r '.message // .detail // empty' 2>/dev/null || true)
+          login() {
+            local resp new_token reason
+            resp=$(jq -n --arg id "${DOCKERHUB_CLEANUP_USERNAME}" --arg secret "${DOCKERHUB_CLEANUP_TOKEN}" \
+                '{identifier: $id, secret: $secret}' \
+              | curl -sS -H "Content-Type: application/json" -d @- \
+                https://hub.docker.com/v2/auth/token 2>/dev/null || true)
+            new_token=$(printf '%s' "${resp}" | jq -r '.access_token // empty' 2>/dev/null || true)
+            if [ -n "${new_token}" ]; then
+              TOKEN="${new_token}"
+              TOKEN_AT=$(date +%s)
+              return 0
+            fi
+            reason=$(printf '%s' "${resp}" | jq -r '.message // .detail // empty' 2>/dev/null || true)
+            if [ -n "${TOKEN}" ]; then
+              # Failed refresh: the current token is still valid for a while, and
+              # the next request retries, so one Hub blip doesn't end the sweep.
+              echo "::warning::Docker Hub token refresh failed (${reason:-no response}); keeping the current token"
+              return 0
+            fi
             echo "Docker Hub login failed: ${reason:-no response}"
             if [ "${DRY_RUN}" = "true" ]; then
               echo "::warning::Docker Hub login failed; continuing unauthenticated (dry-run previews public repos only)"
@@ -98,7 +110,18 @@ jobs:
               echo "::error::Docker Hub login failed and this is not a dry-run — cannot delete."
               exit 1
             fi
-          fi
+          }
+          TOKEN=""
+          login
+
+          # The bearer token is documented to expire 10 min after login (401s
+          # were seen at ~16 min), sooner than a large sweep takes. Renew at
+          # 5 min. Must run in the main shell, not inside $(...), so TOKEN sticks.
+          refresh_token() {
+            if [ -n "${TOKEN}" ] && [ $(( $(date +%s) - TOKEN_AT )) -ge 300 ]; then
+              login
+            fi
+          }
 
           # GET with the bearer token when we have one, anonymously otherwise
           # (public repos). Prints the response body; returns 0 on 2xx, 44 on
@@ -126,6 +149,7 @@ jobs:
               echo "[dry-run] would delete ${NAMESPACE}/$1:$2"
             else
               echo "deleting ${NAMESPACE}/$1:$2"
+              refresh_token
               curl -fsS -X DELETE -H "Authorization: Bearer ${TOKEN}" \
                 "https://hub.docker.com/v2/namespaces/${NAMESPACE}/repositories/$1/tags/$2"
             fi
@@ -143,6 +167,7 @@ jobs:
             url="https://hub.docker.com/v2/namespaces/${NAMESPACE}/repositories/${repo}/tags?page_size=100"
             while [ -n "${url}" ] && [ "${url}" != "null" ]; do
               rc=0
+              refresh_token
               resp=$(api_get "${url}") || rc=$?
               if [ "${rc}" -eq 44 ] && [ "${listed}" = "true" ]; then
                 # A stale tag count after deletes can leave `next` one page past
