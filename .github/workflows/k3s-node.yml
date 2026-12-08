@@ -114,9 +114,8 @@ jobs:
               official-templates/k3s-node/docker-bake.hcl
           }
           K3S_VERSION=$(bake_default K3S_VERSION)
-          RUNC_VERSION=$(bake_default RUNC_VERSION)
           NVIDIA_CTK_VERSION=$(bake_default NVIDIA_CTK_VERSION)
-          test -n "$K3S_VERSION" && test -n "$RUNC_VERSION" && test -n "$NVIDIA_CTK_VERSION"
+          test -n "$K3S_VERSION" && test -n "$NVIDIA_CTK_VERSION"
 
           # tini is the init and the entrypoint wraps `k3s agent`; the Runpod pod
           # only sets env.
@@ -126,7 +125,7 @@ jobs:
 
           echo linux/amd64
           docker run --rm --platform linux/amd64 \
-            -e K3S_VERSION="$K3S_VERSION" -e RUNC_VERSION="$RUNC_VERSION" -e NVIDIA_CTK_VERSION="$NVIDIA_CTK_VERSION" \
+            -e K3S_VERSION="$K3S_VERSION" -e NVIDIA_CTK_VERSION="$NVIDIA_CTK_VERSION" \
             --entrypoint bash "$IMAGE" -eo pipefail -c '
             say() { printf "  %-14s %s\n" "$1" "$2"; }
 
@@ -136,11 +135,6 @@ jobs:
             v=$(k3s --version)
             grep -qF "k3s version ${K3S_VERSION} " <<< "$v"
             say k3s "$(head -1 <<< "$v" | cut -d" " -f3)"
-
-            # The security minimum k3s does not bundle yet; k3s-node swaps it in.
-            v=$(/usr/local/lib/k3s-node/runc --version)
-            grep -qx "runc version ${RUNC_VERSION#v}" <<< "$v"
-            say runc "$(head -1 <<< "$v" | cut -d" " -f3)"
 
             # k3s adds the nvidia containerd runtime when it finds this binary.
             test -x /usr/bin/nvidia-container-runtime
@@ -157,64 +151,33 @@ jobs:
             grep -q "waiting for control plane" <<< "$out"
             say waits "no K3S_TOKEN: sleeps until the control plane exists"
 
-            # The swap only makes sense while k3s bundles an older runc than the pin: once it
-            # bundles the pin or newer, the swap would hold runc back, so remove it.
-            # sort -V puts a pre-release above its release (1.5.0-rc.1 > 1.5.0): a bundled
-            # pre-release of the pinned version would fail here and need a look, not a removal.
+            # Pods run on the runc k3s bundles, so it must meet the security minimum. A k3s
+            # bump that ships an older one fails here.
             # Nothing has unpacked the data dir yet, so this reads the runc k3s bundles.
             k3s ctr --version >/dev/null
             bundled=$(/var/lib/rancher/k3s/data/current/bin/runc --version | sed -n "s/^runc version //p")
             test -n "$bundled"
-            if [ "$(printf "%s\n" "$bundled" "${RUNC_VERSION#v}" | sort -V | head -1)" != "$bundled" ] \
-                || [ "$bundled" = "${RUNC_VERSION#v}" ]; then
-              echo "k3s bundles runc $bundled, not older than the pinned ${RUNC_VERSION#v}: remove the runc swap" >&2
+            if [ "$(printf "%s\n" 1.4.4 "$bundled" | sort -V | head -1)" != 1.4.4 ]; then
+              echo "k3s bundles runc $bundled, below the security minimum 1.4.4" >&2
               exit 1
             fi
-            say runc-bundled "$bundled, below the pin"
-
-            # The entrypoint puts the pinned runc in the k3s data dir before k3s starts. Any
-            # other subcommand than agent skips the control plane wait and runs the swap.
-            out=$(/usr/local/bin/k3s-node --version 2>&1)
-            grep -qx "k3s-node: runc ${RUNC_VERSION#v} (replaces the bundled runc)" <<< "$out"
-            v=$(/var/lib/rancher/k3s/data/current/bin/runc --version)
-            grep -qx "runc version ${RUNC_VERSION#v}" <<< "$v"
-            say runc-swap "k3s data dir runc is ${RUNC_VERSION#v}"
-
-            # An installed runc that does not report the pinned version stops the entrypoint.
-            cp /usr/local/lib/k3s-node/runc.version "$HOME/runc.version"
-            echo 0.0.0 > /usr/local/lib/k3s-node/runc.version
-            if out=$(/usr/local/bin/k3s-node --version 2>&1); then
-              echo "k3s-node started with a runc that is not the pinned version" >&2
-              exit 1
-            fi
-            grep -q "runc is version .${RUNC_VERSION#v}., want 0.0.0; not starting k3s on the bundled runc" <<< "$out"
-            cp "$HOME/runc.version" /usr/local/lib/k3s-node/runc.version
-            say runc-mismatch "runc not the pinned version: the entrypoint exits"
-
-            # Without the pinned runc, k3s must not start on the bundled one.
-            rm /usr/local/lib/k3s-node/runc
-            if out=$(/usr/local/bin/k3s-node --version 2>&1); then
-              echo "k3s-node started without the pinned runc" >&2
-              exit 1
-            fi
-            grep -q "the pinned runc is missing; not starting k3s on the bundled runc" <<< "$out"
-            say runc-fail "no pinned runc: the entrypoint exits"
+            say runc "$bundled, bundled with k3s"
           '
 
           # arm64 is built under emulation, but this runner cannot run arm64
           # containers: setup-qemu-action's registration did not stick here
-          # ("exec format error"). The build already checked the arm64 k3s and runc
-          # downloads against their checksums, so check the arm64 variant exists
+          # ("exec format error"). The build already checked the arm64 k3s
+          # download against its checksum, so check the arm64 variant exists
           # and its binaries are aarch64, without running them.
           echo linux/arm64
           cid=$(docker create --platform linux/arm64 "$IMAGE")
           trap 'docker rm -f "$cid" >/dev/null' EXIT
-          for bin in /bin/k3s /usr/local/lib/k3s-node/runc /usr/bin/nvidia-container-runtime /usr/bin/bash; do
+          for bin in /bin/k3s /usr/bin/nvidia-container-runtime /usr/bin/bash; do
             docker cp -L "$cid:$bin" "$RUNNER_TEMP/arm64-bin"
             # ELF e_machine at offset 18, little endian: 0x00b7 is aarch64.
             test "$(od -An -tx2 -j18 -N2 "$RUNNER_TEMP/arm64-bin" | tr -d ' ')" = 00b7
           done
-          say binaries "k3s, runc, nvidia-container-runtime and bash are aarch64"
+          say binaries "k3s, nvidia-container-runtime and bash are aarch64"
 
       - name: Generate SBOMs
         id: sbom
