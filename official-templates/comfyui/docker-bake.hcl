@@ -6,12 +6,15 @@
 variable "COMFYUI_VERSIONS" {
   default = [
     { version = "v0.44.0", manager_version = "4.2.2" },
-    { version = "v0.45.0", manager_version = "4.2.2" }
+    { version = "v0.45.0", manager_version = "4.2.2" },
+    { version = "v0.46.0", manager_version = "4.2.2" }
   ]
 }
 variable "KJNODES_SHA" {
-  default = "57105374f47d"
+  default = "a0fc6e47bdb6" # 2026-12-06
 }
+# Held: upstream rewrote Civicomfy on 2026-12-04 and patches/civicomfy.patch
+# does not apply to it. Port the patch before moving this pin.
 variable "CIVICOMFY_SHA" {
   default = "555e984bbcb0"
 }
