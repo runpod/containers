@@ -13,6 +13,92 @@ ignore:
       name: ffmpeg
       type: binary
 
+  # FFmpeg 9.0.2 bundled in wheels: av 19.0.2 (av.libs/, required by ComfyUI)
+  # and opencv-python(-headless) 5.1.0.95 (opencv_python*.libs/). Fixed in
+  # FFmpeg 9.1, but no release of either wheel bundles it yet; both are the
+  # latest on PyPI. Scoped to FFmpeg 9.0.2 inside wheel-bundled libraries, so
+  # the apt ffmpeg and any other FFmpeg version or build still fail. Review when PyAV or opencv-python
+  # publishes a wheel whose libavcodec reports FFmpeg >= 9.1
+  # (`grep -a 'FFmpeg version'`).
+  - vulnerability: CVE-2026-135706
+    package:
+      name: ffmpeg
+      version: "9.0.2"
+      type: binary
+      location: "**/*.libs/libav*"
+  - vulnerability: CVE-2026-135709
+    package:
+      name: ffmpeg
+      version: "9.0.2"
+      type: binary
+      location: "**/*.libs/libav*"
+  - vulnerability: CVE-2026-135722
+    package:
+      name: ffmpeg
+      version: "9.0.2"
+      type: binary
+      location: "**/*.libs/libav*"
+  - vulnerability: CVE-2026-135723
+    package:
+      name: ffmpeg
+      version: "9.0.2"
+      type: binary
+      location: "**/*.libs/libav*"
+  - vulnerability: CVE-2026-135725
+    package:
+      name: ffmpeg
+      version: "9.0.2"
+      type: binary
+      location: "**/*.libs/libav*"
+  - vulnerability: CVE-2026-135734
+    package:
+      name: ffmpeg
+      version: "9.0.2"
+      type: binary
+      location: "**/*.libs/libav*"
+  - vulnerability: CVE-2026-135736
+    package:
+      name: ffmpeg
+      version: "9.0.2"
+      type: binary
+      location: "**/*.libs/libav*"
+  - vulnerability: CVE-2026-135737
+    package:
+      name: ffmpeg
+      version: "9.0.2"
+      type: binary
+      location: "**/*.libs/libav*"
+  - vulnerability: CVE-2026-135738
+    package:
+      name: ffmpeg
+      version: "9.0.2"
+      type: binary
+      location: "**/*.libs/libav*"
+  - vulnerability: CVE-2026-135739
+    package:
+      name: ffmpeg
+      version: "9.0.2"
+      type: binary
+      location: "**/*.libs/libav*"
+  - vulnerability: CVE-2026-135740
+    package:
+      name: ffmpeg
+      version: "9.0.2"
+      type: binary
+      location: "**/*.libs/libav*"
+  - vulnerability: CVE-2026-135742
+    package:
+      name: ffmpeg
+      version: "9.0.2"
+      type: binary
+      location: "**/*.libs/libav*"
+  - vulnerability: CVE-2026-135743
+    package:
+      name: ffmpeg
+      version: "9.0.2"
+      type: binary
+      location: "**/*.libs/libav*"
+
   # tar in the sandbox images is deliberately held at the 24.04 build: the
   # 26.04 one calls openat2, which gVisor does not implement, so `tar -x`
   # fails inside a sandbox (see sandbox-ubuntu/Dockerfile). Both "fixes" are
@@ -61,3 +147,353 @@ ignore:
       name: golang.org/x/net
       type: go-module
       location: /usr/local/bin/runpodctl
+
+  # tar 7.5.x vendored inside npm, in three places: the global npm of
+  # sandbox-ubuntu (inherited by sandbox-harbor and sandbox-browser) and of the
+  # upstream OpenClaw image, OpenClaw's own npm@12 dependency, and the pnpm in
+  # OpenClaw's corepack cache (the version upstream ships, not one we choose).
+  # Fixed in tar 8.0.x (one also in 7.5.24), but every npm release, 11.21.3 and
+  # 12.2.3 included, still bundles tar 7.5.x and depends on tar ^7, so we cannot
+  # swap in 8.x. Scoped to those bundled copies, so tar pulled in by anything
+  # else still fails. Review when an npm 11 release bundles tar >= 8.0.2
+  # (`npm view npm@11 dependencies.tar`), and on each OpenClaw bump.
+  - vulnerability: GHSA-25mm-r35j-6hgm
+    package:
+      name: tar
+      type: npm
+      location: "/{usr/local/lib/node_modules/npm,app/node_modules/.pnpm/npm@*/node_modules/npm,usr/local/share/corepack/v1/pnpm/*/dist}/node_modules/tar/**"
+  - vulnerability: GHSA-3wwj-8j6r-q339
+    package:
+      name: tar
+      type: npm
+      location: "/{usr/local/lib/node_modules/npm,app/node_modules/.pnpm/npm@*/node_modules/npm,usr/local/share/corepack/v1/pnpm/*/dist}/node_modules/tar/**"
+  - vulnerability: GHSA-4pf9-5fpx-xmr6
+    package:
+      name: tar
+      type: npm
+      location: "/{usr/local/lib/node_modules/npm,app/node_modules/.pnpm/npm@*/node_modules/npm,usr/local/share/corepack/v1/pnpm/*/dist}/node_modules/tar/**"
+  - vulnerability: GHSA-6wwr-g865-f46r
+    package:
+      name: tar
+      type: npm
+      location: "/{usr/local/lib/node_modules/npm,app/node_modules/.pnpm/npm@*/node_modules/npm,usr/local/share/corepack/v1/pnpm/*/dist}/node_modules/tar/**"
+  - vulnerability: GHSA-72fp-85cc-g945
+    package:
+      name: tar
+      type: npm
+      location: "/{usr/local/lib/node_modules/npm,app/node_modules/.pnpm/npm@*/node_modules/npm,usr/local/share/corepack/v1/pnpm/*/dist}/node_modules/tar/**"
+  - vulnerability: GHSA-7c32-79xj-j3jp
+    package:
+      name: tar
+      type: npm
+      location: "/{usr/local/lib/node_modules/npm,app/node_modules/.pnpm/npm@*/node_modules/npm,usr/local/share/corepack/v1/pnpm/*/dist}/node_modules/tar/**"
+  - vulnerability: GHSA-98v3-7xjr-fg83
+    package:
+      name: tar
+      type: npm
+      location: "/{usr/local/lib/node_modules/npm,app/node_modules/.pnpm/npm@*/node_modules/npm,usr/local/share/corepack/v1/pnpm/*/dist}/node_modules/tar/**"
+  - vulnerability: GHSA-9239-v992-p74f
+    package:
+      name: tar
+      type: npm
+      location: "/{usr/local/lib/node_modules/npm,app/node_modules/.pnpm/npm@*/node_modules/npm,usr/local/share/corepack/v1/pnpm/*/dist}/node_modules/tar/**"
+  - vulnerability: GHSA-9hmx-4f52-v64x
+    package:
+      name: tar
+      type: npm
+      location: "/{usr/local/lib/node_modules/npm,app/node_modules/.pnpm/npm@*/node_modules/npm,usr/local/share/corepack/v1/pnpm/*/dist}/node_modules/tar/**"
+  - vulnerability: GHSA-ffhw-4r4q-5cwv
+    package:
+      name: tar
+      type: npm
+      location: "/{usr/local/lib/node_modules/npm,app/node_modules/.pnpm/npm@*/node_modules/npm,usr/local/share/corepack/v1/pnpm/*/dist}/node_modules/tar/**"
+  - vulnerability: GHSA-gvrf-jx37-rjv5
+    package:
+      name: tar
+      type: npm
+      location: "/{usr/local/lib/node_modules/npm,app/node_modules/.pnpm/npm@*/node_modules/npm,usr/local/share/corepack/v1/pnpm/*/dist}/node_modules/tar/**"
+  - vulnerability: GHSA-hqgx-p3r3-2cfg
+    package:
+      name: tar
+      type: npm
+      location: "/{usr/local/lib/node_modules/npm,app/node_modules/.pnpm/npm@*/node_modules/npm,usr/local/share/corepack/v1/pnpm/*/dist}/node_modules/tar/**"
+  - vulnerability: GHSA-jmj2-9c5q-vw73
+    package:
+      name: tar
+      type: npm
+      location: "/{usr/local/lib/node_modules/npm,app/node_modules/.pnpm/npm@*/node_modules/npm,usr/local/share/corepack/v1/pnpm/*/dist}/node_modules/tar/**"
+  - vulnerability: GHSA-mhqm-9wj8-w7r4
+    package:
+      name: tar
+      type: npm
+      location: "/{usr/local/lib/node_modules/npm,app/node_modules/.pnpm/npm@*/node_modules/npm,usr/local/share/corepack/v1/pnpm/*/dist}/node_modules/tar/**"
+  - vulnerability: GHSA-mpg7-vg3p-wc3m
+    package:
+      name: tar
+      type: npm
+      location: "/{usr/local/lib/node_modules/npm,app/node_modules/.pnpm/npm@*/node_modules/npm,usr/local/share/corepack/v1/pnpm/*/dist}/node_modules/tar/**"
+  - vulnerability: GHSA-ph3c-p786-j4rp
+    package:
+      name: tar
+      type: npm
+      location: "/{usr/local/lib/node_modules/npm,app/node_modules/.pnpm/npm@*/node_modules/npm,usr/local/share/corepack/v1/pnpm/*/dist}/node_modules/tar/**"
+  - vulnerability: GHSA-qv2w-fc3h-pm27
+    package:
+      name: tar
+      type: npm
+      location: "/{usr/local/lib/node_modules/npm,app/node_modules/.pnpm/npm@*/node_modules/npm,usr/local/share/corepack/v1/pnpm/*/dist}/node_modules/tar/**"
+  - vulnerability: GHSA-rgjp-p5j7-w36x
+    package:
+      name: tar
+      type: npm
+      location: "/{usr/local/lib/node_modules/npm,app/node_modules/.pnpm/npm@*/node_modules/npm,usr/local/share/corepack/v1/pnpm/*/dist}/node_modules/tar/**"
+  - vulnerability: GHSA-wpwg-r92p-fjjh
+    package:
+      name: tar
+      type: npm
+      location: "/{usr/local/lib/node_modules/npm,app/node_modules/.pnpm/npm@*/node_modules/npm,usr/local/share/corepack/v1/pnpm/*/dist}/node_modules/tar/**"
+  - vulnerability: GHSA-xm6h-2993-3ch9
+    package:
+      name: tar
+      type: npm
+      location: "/{usr/local/lib/node_modules/npm,app/node_modules/.pnpm/npm@*/node_modules/npm,usr/local/share/corepack/v1/pnpm/*/dist}/node_modules/tar/**"
+
+  # Go stdlib go1.26.10 and klauspost/compress v1.20.0 compiled into the k3s
+  # v1.37.2+k3s1 release binary (k3s-node). Fixed in go1.26.11 and compress
+  # 1.20.2, which only v1.37.3+k3s1 has, and that is still a pre-release and
+  # moves to runc 1.5.3 (see the runc swap in k3s-node.sh). Scoped to
+  # /usr/bin/k3s: /bin links to /usr/bin, and Grype reports the real path.
+  # Review when v1.37.3+k3s1 or later is a full release.
+  - vulnerability: CVE-2026-97033
+    package:
+      name: stdlib
+      type: go-module
+      location: "/usr/bin/k3s"
+  - vulnerability: CVE-2026-97034
+    package:
+      name: stdlib
+      type: go-module
+      location: "/usr/bin/k3s"
+  - vulnerability: CVE-2026-97035
+    package:
+      name: stdlib
+      type: go-module
+      location: "/usr/bin/k3s"
+  - vulnerability: CVE-2026-97036
+    package:
+      name: stdlib
+      type: go-module
+      location: "/usr/bin/k3s"
+  - vulnerability: CVE-2026-97037
+    package:
+      name: stdlib
+      type: go-module
+      location: "/usr/bin/k3s"
+  - vulnerability: CVE-2026-97038
+    package:
+      name: stdlib
+      type: go-module
+      location: "/usr/bin/k3s"
+  - vulnerability: CVE-2026-97039
+    package:
+      name: stdlib
+      type: go-module
+      location: "/usr/bin/k3s"
+  - vulnerability: CVE-2026-97043
+    package:
+      name: stdlib
+      type: go-module
+      location: "/usr/bin/k3s"
+  - vulnerability: GO-2026-6865
+    package:
+      name: github.com/klauspost/compress
+      type: go-module
+      location: "/usr/bin/k3s"
+
+  # Go stdlib go1.27.3 compiled into the nvidia-container-toolkit 1.20.2
+  # binaries (nvidia-ctk, nvidia-cdi-hook, nvidia-container-runtime[-hook]) and
+  # libnvidia-container-go.so in k3s-node. Fixed in go1.27.4; 1.20.2 is the
+  # latest release. Scoped to those files (the lib directory differs per arch).
+  # Review on the next nvidia-container-toolkit release.
+  - vulnerability: CVE-2026-97033
+    package:
+      name: stdlib
+      type: go-module
+      location: "/usr/{bin/nvidia-*,lib/*/libnvidia-container-go.so*}"
+  - vulnerability: CVE-2026-97034
+    package:
+      name: stdlib
+      type: go-module
+      location: "/usr/{bin/nvidia-*,lib/*/libnvidia-container-go.so*}"
+  - vulnerability: CVE-2026-97035
+    package:
+      name: stdlib
+      type: go-module
+      location: "/usr/{bin/nvidia-*,lib/*/libnvidia-container-go.so*}"
+  - vulnerability: CVE-2026-97036
+    package:
+      name: stdlib
+      type: go-module
+      location: "/usr/{bin/nvidia-*,lib/*/libnvidia-container-go.so*}"
+  - vulnerability: CVE-2026-97037
+    package:
+      name: stdlib
+      type: go-module
+      location: "/usr/{bin/nvidia-*,lib/*/libnvidia-container-go.so*}"
+  - vulnerability: CVE-2026-97038
+    package:
+      name: stdlib
+      type: go-module
+      location: "/usr/{bin/nvidia-*,lib/*/libnvidia-container-go.so*}"
+  - vulnerability: CVE-2026-97039
+    package:
+      name: stdlib
+      type: go-module
+      location: "/usr/{bin/nvidia-*,lib/*/libnvidia-container-go.so*}"
+  - vulnerability: CVE-2026-97043
+    package:
+      name: stdlib
+      type: go-module
+      location: "/usr/{bin/nvidia-*,lib/*/libnvidia-container-go.so*}"
+
+  # golang.org/x/net v0.43.0 compiled into runc 1.4.4, which k3s-node swaps in
+  # for k3s's bundled runc. 1.4.4 is the latest 1.4.x and runc 1.5.3 is still on
+  # x/net 0.55.0, below these fixes (0.53.0-0.62.0), so no runc release clears
+  # them. Scoped to that runc. Remove with the runc swap once k3s bundles runc
+  # >= 1.4.4, or when a runc release ships x/net >= 0.62.0.
+  - vulnerability: GO-2026-4918
+    package:
+      name: golang.org/x/net
+      type: go-module
+      location: "/usr/local/lib/k3s-node/runc"
+  - vulnerability: GO-2026-5026
+    package:
+      name: golang.org/x/net
+      type: go-module
+      location: "/usr/local/lib/k3s-node/runc"
+  - vulnerability: GO-2026-5942
+    package:
+      name: golang.org/x/net
+      type: go-module
+      location: "/usr/local/lib/k3s-node/runc"
+  - vulnerability: GO-2026-6603
+    package:
+      name: golang.org/x/net
+      type: go-module
+      location: "/usr/local/lib/k3s-node/runc"
+  - vulnerability: GO-2026-6610
+    package:
+      name: golang.org/x/net
+      type: go-module
+      location: "/usr/local/lib/k3s-node/runc"
+  - vulnerability: GO-2026-6611
+    package:
+      name: golang.org/x/net
+      type: go-module
+      location: "/usr/local/lib/k3s-node/runc"
+  - vulnerability: GO-2026-6612
+    package:
+      name: golang.org/x/net
+      type: go-module
+      location: "/usr/local/lib/k3s-node/runc"
+  - vulnerability: GO-2026-6617
+    package:
+      name: golang.org/x/net
+      type: go-module
+      location: "/usr/local/lib/k3s-node/runc"
+  - vulnerability: GO-2026-6860
+    package:
+      name: golang.org/x/net
+      type: go-module
+      location: "/usr/local/lib/k3s-node/runc"
+
+  # Upstream rocm/pytorch (PyTorch's CI image, rocm6.4.4 tags last rebuilt
+  # 2025-09) ships a conda env in /opt/conda: Python 3.12.11 and conda's
+  # OpenSSL 3.5.3, the interpreter torch and ROCm run on. Fixed builds exist in
+  # conda, but swapping the interpreter under the upstream torch build is a
+  # solver-driven change to a frozen image, not a pin. Every advisory for these
+  # exact versions is ignored, only under /opt/conda, so the apt python3 and
+  # libssl3 still fail. Review when the rocm template moves to a newer
+  # rocm/pytorch base.
+  - package:
+      name: python
+      version: "3.12.11"
+      type: binary
+      location: "/opt/conda/**"
+  - package:
+      name: openssl
+      version: "3.5.3"
+      type: binary
+      location: "/opt/conda/**"
+
+  # OpenSSL 1.1.1k (EOL) built from source into /opt/openssl by the same
+  # upstream image's install_openssl.sh (pytorch 2.7.1 tag only). It is a CI
+  # build dependency: not on PATH or LD_LIBRARY_PATH, and there is no 1.1.1
+  # release to move to. Removing it would leave the image's OPENSSL_ROOT_DIR
+  # pointing at nothing. Review with the rocm/pytorch base bump above.
+  - package:
+      name: openssl
+      version: "1.1.1k"
+      type: binary
+      location: "/opt/openssl/**"
+
+  # Dependencies locked by OpenClaw 2026.12.1 in its own pnpm install under
+  # /app: undici 8.11.2 and 6.29.0 (inside its npm@12.2.1 dependency), ws
+  # 8.22.0, joi 18.2.9, cross-spawn 7.0.6, dompurify 3.4.17. Fixed releases
+  # exist (undici 8.12.2 and 6.29.1, ws 8.23.0, joi 18.3.1, cross-spawn 7.1.1,
+  # dompurify 3.5.0), but they are pinned by upstream's lockfile, unchanged in
+  # 2026.12.4 (main has only moved cross-spawn, to 7.1.2), and rewriting another
+  # project's pnpm store in our layer would ship a dependency set upstream never
+  # tested. GHSA-m6qr-m48x-3xhh and GHSA-w3gc-668g-rf8f are Windows-only;
+  # GHSA-hrxw-jjj6-2g2j needs SAFE_FOR_TEMPLATES, which OpenClaw's source does
+  # not use. Scoped to /app. Review on each OpenClaw bump.
+  - vulnerability: GHSA-2m5v-pch6-74hx
+    package:
+      name: undici
+      type: npm
+      location: "/app/node_modules/**"
+  - vulnerability: GHSA-4w7w-5xrc-9h26
+    package:
+      name: undici
+      type: npm
+      location: "/app/node_modules/**"
+  - vulnerability: GHSA-qrxm-fqhp-jwvm
+    package:
+      name: undici
+      type: npm
+      location: "/app/node_modules/**"
+  - vulnerability: GHSA-xjj6-f33q-929c
+    package:
+      name: undici
+      type: npm
+      location: "/app/node_modules/**"
+  - vulnerability: GHSA-37g9-w4hg-h9qr
+    package:
+      name: ws
+      type: npm
+      location: "/app/node_modules/**"
+  - vulnerability: GHSA-4528-x5fx-h6hg
+    package:
+      name: joi
+      type: npm
+      location: "/app/node_modules/**"
+  - vulnerability: GHSA-ghv9-86vm-4v8m
+    package:
+      name: cross-spawn
+      type: npm
+      location: "/app/node_modules/**"
+  - vulnerability: GHSA-m6qr-m48x-3xhh
+    package:
+      name: cross-spawn
+      type: npm
+      location: "/app/node_modules/**"
+  - vulnerability: GHSA-w3gc-668g-rf8f
+    package:
+      name: cross-spawn
+      type: npm
+      location: "/app/node_modules/**"
+  - vulnerability: GHSA-hrxw-jjj6-2g2j
+    package:
+      name: dompurify
+      type: npm
+      location: "/app/node_modules/**"

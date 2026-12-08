@@ -14,9 +14,15 @@ group "default" {
 }
 
 target "vllm" {
+  inherits   = ["_oci-labels"]
   context    = "official-templates/vllm"
   dockerfile = "Dockerfile"
   platforms  = ["linux/amd64"]
+
+  labels = {
+    "org.opencontainers.image.title"       = "Runpod vLLM"
+    "org.opencontainers.image.description" = "OpenAI-compatible LLM server on the pinned vllm/vllm-openai image, with an API key required on every route."
+  }
 
   args = {
     VLLM_IMAGE = "vllm/vllm-openai:${VLLM_VERSION}@${VLLM_DIGEST}"

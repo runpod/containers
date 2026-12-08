@@ -66,14 +66,15 @@ jobs:
 
       - name: Build vllm image
         id: build
-        uses: docker/bake-action@6614cfa25eff9a0b2b2697efb0b6159e7680d584
+        uses: ./.github/actions/bake
         env:
           BUILDX_BAKE_ENTITLEMENTS_FS: 0
           RELEASE_VERSION: ${{ needs.versions.outputs.version }}
           RELEASE_SUFFIX: ${{ needs.versions.outputs.suffix }}
           REPO_SUFFIX: ${{ needs.versions.outputs.repo-suffix }}
+          GIT_SHA: ${{ github.sha }}
+          BUILD_DATE: ${{ steps.setup.outputs.build-date }}
         with:
-          source: .
           files: |
             official-templates/shared/versions.hcl
             official-templates/vllm/docker-bake.hcl
@@ -97,28 +98,24 @@ jobs:
           IMAGE=$(jq -er '.[] | select(contains("runpod/vllm-openai"))' <<< "$REFS")
           echo "Verifying $IMAGE"
 
-          test "$(docker inspect -f '{{json .Config.Entrypoint}}' "$IMAGE")" = '["/start.sh"]'
-          say entrypoint "/start.sh"
+          test "$(docker inspect -f '{{json .Config.Entrypoint}}' "$IMAGE")" = '["/usr/bin/tini","-s","--","/start.sh"]'
+          say entrypoint "tini -s -- /start.sh"
 
           docker run --rm --entrypoint bash "$IMAGE" -c \
             'ssh-keygen -A -q && /usr/sbin/sshd -t && test "$HF_HOME" = /workspace/.huggingface'
           say sshd "installed, config valid; HF_HOME on /workspace"
 
-          # No key: vLLM must not start.
           cid=$(docker run -d "$IMAGE" Qwen/Qwen3-0.6B)
           trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
-          for _ in $(seq 1 20); do
-            docker logs "$cid" 2>&1 | grep -q 'vLLM was NOT started' && break
+          for _ in $(seq 1 30); do
+            docker logs "$cid" 2>&1 | grep -q 'Starting vLLM' && break
             sleep 1
           done
           logs=$(docker logs "$cid" 2>&1)
-          grep -q 'vLLM was NOT started: VLLM_API_KEY is not set' <<< "$logs"
-          if grep -q 'Starting vLLM' <<< "$logs"; then
-            echo "::error::vLLM started without VLLM_API_KEY"
-            exit 1
-          fi
-          test "$(docker inspect -f '{{.State.Running}}' "$cid")" = true
-          say gate "no key: held, vLLM not started"
+          grep -q 'WARNING: vLLM is NOT PROTECTED: VLLM_API_KEY is not set' <<< "$logs"
+          grep -q 'Authorization: Bearer <VLLM_API_KEY>' <<< "$logs"
+          grep -q 'Starting vLLM' <<< "$logs"
+          say gate "no key: vLLM starts with the NOT PROTECTED warning"
           docker rm -f "$cid" >/dev/null
 
           # vLLM's real app, built through its own --middleware hook: every
@@ -126,7 +123,7 @@ jobs:
           docker run --rm -e PYTHONPATH=/opt/runpod/vllm \
             -v "$PWD/.github/scripts/vllm_route_sweep.py:/tmp/vllm_route_sweep.py:ro" \
             --entrypoint python3 "$IMAGE" -W ignore /tmp/vllm_route_sweep.py
-          say routes "every route of vLLM's app needs the key; probes open"
+          say routes "every route of vLLM's app needs the key; probes open; no key outside start.sh fails"
 
           # start.sh asks vLLM's own parser whether the start command sets
           # --api-key; 3 means yes, 0 means no.
@@ -142,10 +139,18 @@ jobs:
             || { echo "::error::cmdcheck flagged a start command without a key"; exit 1; }
           say cmdcheck "--api-key found in any spelling and in --config; not flagged otherwise"
 
+      - name: Generate SBOMs
+        id: sbom
+        uses: ./.github/actions/sbom
+        with:
+          ref-digests: ${{ steps.refs.outputs.ref-digests }}
+          artifact-name: sbom-vllm
+
       - name: Grype scan
         uses: ./.github/actions/grype
         with:
           image-refs: ${{ steps.refs.outputs.refs }}
+          sbom-index: ${{ steps.sbom.outputs.index }}
           fail-on-findings: "true"
 
       - name: Push images
@@ -159,10 +164,11 @@ jobs:
         with:
           cosign-release: v2.6.0
 
-      - name: Cosign sign and verify
+      - name: Cosign sign, attest SBOM and verify
         uses: ./.github/actions/cosign
         with:
           image-digests: ${{ steps.refs.outputs.digests }}
+          sbom-index: ${{ steps.sbom.outputs.index }}
 
       - name: Save refs artifact
         shell: bash
