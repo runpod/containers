@@ -127,7 +127,7 @@ to this list.
 
 Source of truth in the file: `TORCH_META` (companion versions) and
 `CUDA_TORCH_COMBINATIONS` (one row per CUDA base x torch). Our CUDA bases are
-**12.8.1, 12.9.0, 13.0.0, 13.2.0** (see `official-templates/shared/versions.hcl`).
+**12.8.1, 12.9.0, 13.0.0, 13.2.0, 13.3.1** (see `official-templates/shared/versions.hcl`).
 
 Steps:
 1. Find our highest torch in `TORCH_META`. Check PyPI (`torch` on pypi.org) and the
@@ -278,11 +278,12 @@ risky for now: `CUDA_VERSIONS` in `official-templates/shared/versions.hcl` is
 shared by every family (base and autoresearch would start building it, pytorch
 needs hand-written `CUDA_TORCH_COMBINATIONS` rows), so a human decides when to wire
 it in. Still check Docker Hub for a `nvidia/cuda:<ver>-cudnn-devel-ubuntu*` tag of
-a CUDA version newer than our highest (12.8.1, 12.9.0, 13.0.0, 13.2.0), on
+a CUDA version newer than our highest (12.8.1, 12.9.0, 13.0.0, 13.2.0, 13.3.1), on
 **Ubuntu 24.04 or newer**, since we no longer build 22.04 anywhere. An Ubuntu
-26.04 one is worth naming separately: `UBUNTU_VERSIONS` is 24.04 only because
-NVIDIA ships no 26.04 image below CUDA 13.3, so the first 13.3+ tag is what
-unblocks adding 26.04 to the CUDA bases (the CPU base already builds it). If you
+26.04 one is worth naming separately: NVIDIA ships 26.04 images from CUDA 13.3
+on, but `UBUNTU_VERSIONS` stays 24.04 only (13.3.1 was added on 24.04 alone), so
+adding 26.04 to the CUDA bases is a separate decision (the CPU base already builds
+it). If you
 find either, do NOT edit `CUDA_VERSIONS`, `UBUNTU_VERSIONS`, the README, or
 anything else. Just mark it: write the new tag and why it was skipped into
 `/tmp/scraper-notes.md`, and if a base PR is open for get-pip, note it there too.
@@ -479,7 +480,50 @@ Dockerfile. Bump to the latest `harbor` release on PyPI. Update the
 `ghcr.io/openclaw/openclaw:<ver>@<digest>`). Bump to the latest openclaw release
 tag and update the digest together
 (`docker buildx imagetools inspect ghcr.io/openclaw/openclaw:<ver>`); the two must
-stay in lockstep. Update the "OpenClaw <version>" line in the README.
+stay in lockstep. Update the "OpenClaw <version>" line in the README. The
+"Verify sandbox-openclaw" step in `.github/workflows/sandbox.yml` asserts
+upstream's exact ENTRYPOINT; compare the linux/amd64 image config of the old
+and new release, and if the ENTRYPOINT changed, update that assertion and say so
+in the PR body.
+
+- **Node**: `NODE_VERSION` + `NODE_SHA256` in the Dockerfile replace only the
+  `node` binary of the upstream image, and only when upstream's Node is older. Bump
+  to the latest Node 24 LTS release, with the SHA-256 from
+  `https://nodejs.org/dist/v<ver>/SHASUMS256.txt` for the asset
+  `node-v<ver>-linux-x64.tar.gz` (`.tar.gz`, not `.tar.xz`: the upstream image may
+  have no `xz`). Never pin below the Node of the OpenClaw release you bump to;
+  a newer upstream Node is kept anyway. If upstream's Node is already at or above
+  the latest 24 LTS, say in the PR body that the swap block and these two ARGs can
+  be removed.
+
+## Grype ignore file (every family, detection only)
+
+`.github/actions/grype/ignore.yaml` lives outside `official-templates/`, so you
+never edit it; this section only feeds `/tmp/scraper-notes.md` and, when it
+overlaps a bump, the PR body. After your family's own section, walk the
+entries that belong to your family, the way that section walks pins:
+
+- An entry is yours when its comment names your family or its image, or its
+  `location:` is a path only your image has. The rocm and nvidia-pytorch
+  entries (and any that name no family) belong to the **base** run: both of
+  those families build base's Dockerfile, and nothing else checks them.
+- Each entry, or group of entries under one comment, ends with a review
+  trigger ("Review when ...", "Review on ...", "Review with ..."). Check it
+  against its upstream with the tools above: `gh release list` / `gh release
+  view` for GitHub projects, the PyPI JSON for wheels, WebFetch of
+  `https://registry.npmjs.org/<name>` for npm, the Ubuntu pool for debs.
+- For each trigger that has fired, write one line: the CVE or package, what
+  changed upstream (old -> new, with the URL), and "entry can likely be
+  removed". Do not claim the finding is gone; only a Grype run proves that.
+  If the trigger fires because of a bump you are making in this run (a new
+  k3s, NVIDIA container toolkit or OpenClaw), say it in the PR body too, so
+  the entry is dropped in the same PR.
+- Rules with **no `vulnerability:` key** (today: rocm's `/opt/conda/**` Python
+  and OpenSSL and `/opt/openssl/**`) hide every advisory for that version at
+  that path, including ones published after the rule was written. The base
+  run lists them every run, fired or not, with the age of the rocm/pytorch
+  tags they cover, so they stay visible.
+- A trigger you cannot check is reported as "could not verify", not skipped.
 
 ## PR body
 

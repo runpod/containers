@@ -83,7 +83,7 @@ runs:
 
         echo "Scanning ${#refs[@]} image(s), up to ${max_parallel} in parallel:"
         printf '  - %s\n' "${refs[@]}"
-        echo "Suppressed findings are listed in ${ignore_file}"
+        echo "Ignore rules: ${ignore_file} (matches are shown as '(suppressed)')"
 
         tmpdir="$(mktemp -d)"
 
@@ -95,6 +95,7 @@ runs:
               --scope squashed \
               -c "${ignore_file}" \
               -o table \
+              --show-suppressed \
               -q > "${tmpdir}/${idx}.log" 2>&1; then
             echo 0 > "${tmpdir}/${idx}.rc"
           else

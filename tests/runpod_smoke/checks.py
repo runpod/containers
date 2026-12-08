@@ -4,6 +4,7 @@
   * cuda_check_command / run_cuda_check — torch.cuda or nvidia-smi assertion
   * jupyter_check_command / run_jupyter_check — in-pod Jupyter probe over SSH
   * run_jupyter_proxy_check — public proxy probe from the test machine
+  * run_jupyter_origin_check — origin allow list as a logged-in browser sees it
   * pip_check / ca_certs / python_tls / uv / virtualenv / dcgm_exporter
     command builders — opt-in image checks, all run through `run_simple_check`
  * REST API v2 log helpers / dump_pod_logs — diagnose failures before termination
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import base64
 import gzip
+import http.cookiejar
 import json
 import os
 import re
@@ -375,7 +377,7 @@ _TORCH_TAG_RE = re.compile(
 # runpod/comfyui variants that bake a prebuilt SageAttention wheel (see the
 # template's docker-bake.hcl). A new CUDA variant with a wheel belongs here too,
 # so a missing install fails instead of passing unnoticed.
-_SAGEATTENTION_IMAGE_RE = re.compile(r"\bcomfyui:\S*-cuda(?:12\.8|13\.0|13\.2)$")
+_SAGEATTENTION_IMAGE_RE = re.compile(r"\bcomfyui:\S*-cuda(?:12\.8|13\.0|13\.2|13\.3)$")
 
 # Image-tag markers for AMD ROCm runtimes. Matched BEFORE the torch regex
 # so that ROCm-pytorch images (which inherit from rocm/pytorch:* and keep
@@ -1539,6 +1541,102 @@ def run_jupyter_static_check(
             time.sleep(retry_sleep)
     lines.append(f"FAIL: static asset not served ({err}) -- Lab UI renders blank")
     return False, "\n".join(lines)
+
+
+def foreign_origins(pod_id: str) -> list[str]:
+    """Origins the pod's Jupyter must refuse, attacker's view first.
+
+    The STO-1385 attack is a page on another pod behind the same proxy, so
+    the sibling pod's `:8888` and this pod's other ports go through the real
+    proxy domain, not only an unrelated site.
+    """
+    sibling = "zzzzzzzzzzzzzz" if pod_id != "zzzzzzzzzzzzzz" else "yyyyyyyyyyyyyy"
+    return [
+        config.proxy_url(sibling, 8888),
+        config.proxy_url(pod_id, 8188),
+        "https://evil.example",
+    ]
+
+
+def run_jupyter_origin_check(pod_id: str) -> tuple[bool, str]:
+    """Check Jupyter's origin allow list the way a browser meets it.
+
+    A token-authenticated request skips Jupyter's origin check, so the
+    `?token=` probe above passes whatever `allow_origin_pat` says. The
+    browser sends the token once and then rides the login cookie, and
+    cookie requests are origin-checked — for API calls (404 on refusal) and
+    kernel/terminal websockets (403) by the same rule. So: log in with the
+    token, then send `/api/status` with the cookie and an Origin. The pod's
+    own proxy origin must get 200 (else kernels never connect), and each of
+    `foreign_origins` must get Jupyter's 404 refusal (STO-1385). Returns
+    (ok, log).
+    """
+    base = config.proxy_url(pod_id, 8888)
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())
+    )
+    ua = {"User-Agent": "runpod-smoke-test/1.0"}
+
+    def status(origin: Optional[str], token: bool = False) -> int:
+        url = f"{base}/api/status"
+        if token:
+            url += f"?token={config.JUPYTER_TEST_PASSWORD}"
+        headers = {**ua, **({"Origin": origin} if origin else {})}
+        try:
+            with opener.open(urllib.request.Request(url, headers=headers), timeout=10) as resp:
+                return resp.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    lines = [f"origin checks against {base}/api/status (cookie auth)"]
+    try:
+        code = status(None, token=True)
+        lines.append(f"login with token: HTTP {code}")
+        if code != 200:
+            lines.append("FAIL: token login did not return 200")
+            return False, "\n".join(lines)
+        code = status(base)
+        lines.append(f"Origin {base}: HTTP {code}")
+        if code != 200:
+            lines.append(
+                "FAIL: the pod's own proxy origin is refused -- kernels and "
+                "terminals will not connect from the console"
+            )
+            return False, "\n".join(lines)
+        for foreign in foreign_origins(pod_id):
+            code = status(foreign)
+            lines.append(f"Origin {foreign}: HTTP {code}")
+            # Jupyter refuses an origin-checked API call with exactly 404;
+            # anything else (a proxy 502, a 500) proves nothing either way.
+            if code == 200:
+                lines.append("FAIL: a foreign origin is accepted -- allow list not applied")
+                return False, "\n".join(lines)
+            if code != 404:
+                lines.append(f"FAIL: expected Jupyter's 404 refusal, got HTTP {code}")
+                return False, "\n".join(lines)
+    except OSError as exc:
+        lines.append(f"FAIL: {type(exc).__name__}: {exc}")
+        return False, "\n".join(lines)
+    return True, "\n".join(lines)
+
+
+def jupyter_origin_diag_command() -> str:
+    """Shell snippet showing what the running Jupyter was given for origins.
+
+    Read from the Jupyter process itself, not the SSH session, whose env can
+    differ from what start.sh saw: whether RUNPOD_POD_ID reached it, and the
+    allow_origin flags it got. Only those flags are printed; the rest of the
+    command line carries the token.
+    """
+    return (
+        "pid=$(pgrep -o -f 'jupyter[- ]lab'); "
+        "if [ -z \"$pid\" ]; then echo 'no JupyterLab process'; else "
+        "echo \"jupyter pid $pid\"; "
+        "tr '\\0' '\\n' < /proc/$pid/environ | grep '^RUNPOD_POD_ID=' "
+        "|| echo 'RUNPOD_POD_ID not in jupyter env'; "
+        "tr '\\0' '\\n' < /proc/$pid/cmdline | grep -- '--ServerApp.allow_origin' "
+        "|| echo 'no allow_origin flags on jupyter command line'; fi"
+    )
 
 
 # ---------------------------------------------------------------------------

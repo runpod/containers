@@ -46,10 +46,11 @@ jobs:
       - name: Delete RC tags + signatures for the closed PR
         shell: bash
         env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          # Must be a Docker Hub access token with DELETE permission on the
-          # runpod/* repos. A read/write push token is NOT enough.
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          # Organization access token: username is the org name (runpod), scopes
+          # Tag Read + Tag Admin on all runpod repositories. The OIDC push
+          # connections cannot delete tags.
+          DOCKERHUB_CLEANUP_USERNAME: ${{ secrets.DOCKERHUB_CLEANUP_USERNAME }}
+          DOCKERHUB_CLEANUP_TOKEN: ${{ secrets.DOCKERHUB_CLEANUP_TOKEN }}
           EVENT: ${{ github.event_name }}
           PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
@@ -79,15 +80,18 @@ jobs:
           fi
           echo "Removing runpod/*:*-rc.${PR}-* tags | dry_run=${DRY_RUN}"
 
-          # Try to exchange username + token for a short-lived management JWT.
-          # Deletion REQUIRES it (PAT/OAT can't delete tags — see RELEASE docs).
-          # Listing public repos works WITHOUT it, so a dry-run can still
-          # preview. Soft (no -f / || true) so a 401 doesn't abort the script.
-          LOGIN_RESP=$(curl -sS -H "Content-Type: application/json" \
-            -d "{\"username\": \"${DOCKERHUB_USERNAME}\", \"password\": \"${DOCKERHUB_TOKEN}\"}" \
-            https://hub.docker.com/v2/users/login/ 2>/dev/null || true)
-          TOKEN=$(printf '%s' "${LOGIN_RESP}" | jq -r '.token // empty' 2>/dev/null || true)
+          # Exchange the OAT for a short-lived Hub API bearer token. Deletion
+          # requires it; a dry-run can still preview public repos without it,
+          # but anonymous listing stops after 10 pages (1000 tags). Soft
+          # (|| true) so a failed login does not abort under `set -e`.
+          LOGIN_RESP=$(jq -n --arg id "${DOCKERHUB_CLEANUP_USERNAME}" --arg secret "${DOCKERHUB_CLEANUP_TOKEN}" \
+              '{identifier: $id, secret: $secret}' \
+            | curl -sS -H "Content-Type: application/json" -d @- \
+              https://hub.docker.com/v2/auth/token 2>/dev/null || true)
+          TOKEN=$(printf '%s' "${LOGIN_RESP}" | jq -r '.access_token // empty' 2>/dev/null || true)
           if [ -z "${TOKEN}" ]; then
+            reason=$(printf '%s' "${LOGIN_RESP}" | jq -r '.message // .detail // empty' 2>/dev/null || true)
+            echo "Docker Hub login failed: ${reason:-no response}"
             if [ "${DRY_RUN}" = "true" ]; then
               echo "::warning::Docker Hub login failed; continuing unauthenticated (dry-run previews public repos only)"
             else
@@ -96,22 +100,23 @@ jobs:
             fi
           fi
 
-          # GET with the JWT when we have one, anonymously otherwise (public
-          # repos). Prints the response body; returns 0 on 2xx, 44 on 404 so a
-          # caller can skip a repo that doesn't exist yet, and 1 on any other
-          # HTTP/transport error.
+          # GET with the bearer token when we have one, anonymously otherwise
+          # (public repos). Prints the response body; returns 0 on 2xx, 44 on
+          # 404 so a caller can skip a repo that doesn't exist yet, 43 on
+          # 401/403 (no access), and 1 on any other HTTP/transport error.
           api_get() { # <url>
             local body_file code
             body_file="$(mktemp)"
             if [ -n "${TOKEN}" ]; then
-              code=$(curl -sS -o "${body_file}" -w '%{http_code}' -H "Authorization: JWT ${TOKEN}" "$1" || echo 000)
+              code=$(curl -sS -o "${body_file}" -w '%{http_code}' -H "Authorization: Bearer ${TOKEN}" "$1" || echo 000)
             else
               code=$(curl -sS -o "${body_file}" -w '%{http_code}' "$1" || echo 000)
             fi
             cat "${body_file}"; rm -f "${body_file}"
             case "${code}" in
               2*) return 0 ;;
-              404) return 44 ;;
+              404) echo "GET $1 returned HTTP 404" >&2; return 44 ;;
+              401|403) echo "GET $1 returned HTTP ${code}" >&2; return 43 ;;
               *) echo "::error::GET $1 returned HTTP ${code}" >&2; return 1 ;;
             esac
           }
@@ -121,23 +126,38 @@ jobs:
               echo "[dry-run] would delete ${NAMESPACE}/$1:$2"
             else
               echo "deleting ${NAMESPACE}/$1:$2"
-              curl -fsS -X DELETE -H "Authorization: JWT ${TOKEN}" \
-                "https://hub.docker.com/v2/repositories/${NAMESPACE}/$1/tags/$2/"
+              curl -fsS -X DELETE -H "Authorization: Bearer ${TOKEN}" \
+                "https://hub.docker.com/v2/namespaces/${NAMESPACE}/repositories/$1/tags/$2"
             fi
           }
 
           img_del=0 sig_del=0
+          no_access=()
           for repo in "${REPOS[@]}"; do
             echo "::group::${NAMESPACE}/${repo}"
 
             # Snapshot every tag once (name + manifest digest).
             tags="$(mktemp)"; delset="$(mktemp)"; liveset="$(mktemp)"
-            url="https://hub.docker.com/v2/repositories/${NAMESPACE}/${repo}/tags/?page_size=100"
+            skip=false
+            listed=false
+            url="https://hub.docker.com/v2/namespaces/${NAMESPACE}/repositories/${repo}/tags?page_size=100"
             while [ -n "${url}" ] && [ "${url}" != "null" ]; do
               rc=0
               resp=$(api_get "${url}") || rc=$?
-              if [ "${rc}" -eq 44 ]; then
+              if [ "${rc}" -eq 44 ] && [ "${listed}" = "true" ]; then
+                # A stale tag count after deletes can leave `next` one page past
+                # the end, which answers 404: the listing is complete.
+                break
+              elif [ "${rc}" -eq 44 ]; then
                 echo "::warning::Skipping ${NAMESPACE}/${repo}: repository not found (404) — likely not published yet"
+                skip=true
+                break
+              elif [ "${rc}" -eq 43 ]; then
+                # Skip the whole repo: with a partial tag list, pass 2 could
+                # delete a signature a still-live, unlisted tag references.
+                echo "::warning::Skipping ${NAMESPACE}/${repo}: no access (401/403): $(printf '%s' "${resp}" | jq -r '.message // .detail // empty' 2>/dev/null || true) — check the cleanup token's repository scopes"
+                no_access+=("${repo}")
+                skip=true
                 break
               elif [ "${rc}" -ne 0 ]; then
                 exit 1
@@ -148,7 +168,13 @@ jobs:
               # collapse the empty field and shift the platform digests into it.
               echo "${resp}" | jq -r '.results[] | [.name, (.digest // "-"), ([.images[]?.digest // empty] | join(","))] | @tsv' >> "${tags}"
               url=$(echo "${resp}" | jq -r '.next // empty')
+              listed=true
             done
+            if [ "${skip}" = "true" ]; then
+              rm -f "${tags}" "${delset}" "${liveset}"
+              echo "::endgroup::"
+              continue
+            fi
 
             set_digests() {  # <digest> <comma-separated platform digests>, one hex per line
               local d
@@ -193,3 +219,6 @@ jobs:
           done
 
           echo "PR #${PR} | image tags: ${img_del} | signatures: ${sig_del} | dry_run=${DRY_RUN}"
+          if [ "${#no_access[@]}" -gt 0 ]; then
+            echo "::warning::Not swept, no access: ${no_access[*]}"
+          fi

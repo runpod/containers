@@ -230,6 +230,7 @@ jobs:
         with:
           image-refs: ${{ steps.refs.outputs.refs }}
           sbom-index: ${{ steps.sbom.outputs.index }}
+          fail-on-findings: "true"
 
       - name: Push images
         uses: ./.github/actions/docker-push

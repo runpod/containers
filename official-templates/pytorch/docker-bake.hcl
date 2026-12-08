@@ -137,6 +137,14 @@ variable "CUDA_TORCH_COMBINATIONS" {
     { cuda_version = "13.2.0", torch = "2.12.1", whl_src = "132", audio_index = "cpu" },
     { cuda_version = "13.2.0", torch = "2.13.0", whl_src = "132", audio_index = "cpu" },
     { cuda_version = "13.2.0", torch = "2.15.0", whl_src = "132" },
+
+    # There is no cu133 index, so 13.3 takes cu132 (torch brings its own CUDA
+    # 13.2 runtime; nvcc 13.3 builds extensions). Only 2.12 and later: the
+    # older versions sit on cu126-cu130 wheels and gain nothing from 13.3.
+    { cuda_version = "13.3.1", torch = "2.12.0", whl_src = "132", audio_index = "cpu" },
+    { cuda_version = "13.3.1", torch = "2.12.1", whl_src = "132", audio_index = "cpu" },
+    { cuda_version = "13.3.1", torch = "2.13.0", whl_src = "132", audio_index = "cpu" },
+    { cuda_version = "13.3.1", torch = "2.15.0", whl_src = "132" },
   ]
 }
 
@@ -209,6 +217,14 @@ group "cu1320" {
     for build in COMPATIBLE_BUILDS:
       "pytorch-${build.ubuntu_name}-cu${build.cuda_code}-torch${build.torch_code}"
       if build.cuda_code == "1320"
+  ]
+}
+
+group "cu1331" {
+  targets = [
+    for build in COMPATIBLE_BUILDS:
+      "pytorch-${build.ubuntu_name}-cu${build.cuda_code}-torch${build.torch_code}"
+      if build.cuda_code == "1331"
   ]
 }
 
