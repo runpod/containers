@@ -103,8 +103,8 @@ log says why. Passwords are never logged.
 
 | port | service | password variable | without a password |
 |---|---|---|---|
-| `8188` | ComfyUI | `COMFYUI_PASSWORD` (12+ characters) | not started |
-| `8080` | FileBrowser, rooted at `/workspace` | `FILEBROWSER_PASSWORD` (12+ characters) | not started |
+| `8188` | ComfyUI | `COMFYUI_PASSWORD` (any nonblank value) | not started |
+| `8080` | FileBrowser, rooted at `/workspace` | `FILEBROWSER_PASSWORD` (any nonblank value) | not started |
 | `8888` | JupyterLab, rooted at `/workspace` | `JUPYTER_PASSWORD` | not started, unless `JUPYTER_DISABLE_AUTH=true` |
 
 - `22`: SSH, key only (set `PUBLIC_KEY`, or add an SSH key to your Runpod account). No root password is generated.

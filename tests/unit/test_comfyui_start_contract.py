@@ -65,22 +65,17 @@ class Sandbox(unittest.TestCase):
 class ComfyUIAuthMode(Sandbox):
     def mode(self, env: dict) -> tuple[str, str]:
         result = self.run_bash(
-            constants("COMFYUI_PASSWORD_MIN_LENGTH")
-            + function("resolve_comfyui_auth")
+            function("resolve_comfyui_auth")
             + '\nresolve_comfyui_auth\necho "MODE=$COMFYUI_AUTH_MODE"'
             + '\necho "REASON=$COMFYUI_OFF_REASON"', env)
         mode = re.search(r"^MODE=(\w*)$", result.stdout, re.M).group(1)
         return mode, result.stdout + result.stderr
 
-    def test_short_password_does_not_start_comfyui(self) -> None:
-        for password in ("a", "x" * 11):
-            with self.subTest(length=len(password)):
-                mode, out = self.mode({"COMFYUI_PASSWORD": password})
-                self.assertEqual(mode, "off")
-                self.assertIn("REASON=is shorter than 12 characters", out)
-        self.assertEqual(self.mode({"COMFYUI_PASSWORD": "x" * 12})[0], "proxy")
-        _, out = self.mode({})
-        self.assertIn("REASON=is not set", out)
+    def test_nonblank_password_starts_comfyui(self) -> None:
+        for password in ("a", "x" * 11, " x "):
+            with self.subTest(password=password):
+                self.assertEqual(self.mode({"COMFYUI_PASSWORD": password})[0], "proxy")
+        self.assertEqual(self.mode({"COMFYUI_PASSWORD": " \t"})[0], "off")
 
     def test_password_puts_the_proxy_in_front(self) -> None:
         mode, out = self.mode({"COMFYUI_PASSWORD": SECRET})
@@ -468,8 +463,7 @@ class FileBrowser(Sandbox):
         funcs = (function("filebrowser_not_started") + "\n" + function("start_filebrowser")
                  ).replace("/filebrowser.log", str(base / "filebrowser.log")
                  ).replace("/tmp/filebrowser-migrate.yaml", str(base / "migrate.yaml"))
-        script = (constants("FILEBROWSER_DB", "CLASSIC_FILEBROWSER_DB",
-                            "FILEBROWSER_PASSWORD_MIN_LENGTH").replace("/workspace/runpod-slim", str(slim))
+        script = (constants("FILEBROWSER_DB", "CLASSIC_FILEBROWSER_DB").replace("/workspace/runpod-slim", str(slim))
                   + funcs + "\nstart_filebrowser\nwait")
         result = self.run_bash(script, {
             "RECORD": str(record), "FILEBROWSER_CONFIG": str(baked),
@@ -498,13 +492,14 @@ class FileBrowser(Sandbox):
         run, out = self.start({"FILEBROWSER_PASSWORD": ""})
         self.assert_not_started(run, out, "is not set")
 
-    def test_short_password_does_not_start_filebrowser(self) -> None:
-        for password in ("a", "x" * 11, "adminadmin1"):
-            with self.subTest(length=len(password)):
-                run, out = self.start({"FILEBROWSER_PASSWORD": password})
-                self.assert_not_started(run, out, "is shorter than 12 characters")
-        run, _ = self.start({"FILEBROWSER_PASSWORD": "x" * 12})
-        self.assertEqual(run.get("ADMIN_PASSWORD"), "match")
+    def test_nonblank_password_starts_filebrowser(self) -> None:
+        for password in ("a", "x" * 11, " x "):
+            with self.subTest(password=password):
+                run, _ = self.start({"FILEBROWSER_PASSWORD": password})
+                self.assertEqual(run.get("ADMIN_PASSWORD"), "match")
+                self.assertRegex(run["config_text"], r"(?m)^      minLength: 1$")
+        run, out = self.start({"FILEBROWSER_PASSWORD": " \t"})
+        self.assert_not_started(run, out, "is not set")
 
     def test_no_default_password_anywhere(self) -> None:
         for text in (function("start_filebrowser"), CONFIG.read_text()):

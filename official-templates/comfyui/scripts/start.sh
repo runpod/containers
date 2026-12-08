@@ -31,9 +31,6 @@ SYSTEM_PYTHON="/usr/bin/python3.12"
 AUTH_PROXY_RESTART_DELAY=5
 AUTH_PROXY_MAX_FAST_FAILURES=5
 AUTH_PROXY_FAST_FAILURE_SECONDS=30
-# The :8188 and :8080 URLs are public and guessable.
-COMFYUI_PASSWORD_MIN_LENGTH=12
-FILEBROWSER_PASSWORD_MIN_LENGTH=12
 
 # ---------------------------------------------------------------------------- #
 #                          Function Definitions                                  #
@@ -187,21 +184,16 @@ start_jupyter() {
 filebrowser_not_started() {
     echo "============================================="
     echo "  FILEBROWSER_PASSWORD $1, so FileBrowser was not started."
-    echo "  Set FILEBROWSER_PASSWORD, at least $FILEBROWSER_PASSWORD_MIN_LENGTH characters, on the pod"
-    echo "  and restart it; sign in as admin with it."
+    echo "  Set FILEBROWSER_PASSWORD on the pod and restart it."
+    echo "  Sign in as admin with that password."
     echo "============================================="
 }
 
 # FileBrowser always requires a login: FILEBROWSER_PASSWORD is the admin
-# password, and without one, or with one shorter than
-# FILEBROWSER_PASSWORD_MIN_LENGTH, FileBrowser is not started.
+# password. FileBrowser requires a nonblank value.
 start_filebrowser() {
-    if [ -z "${FILEBROWSER_PASSWORD:-}" ]; then
+    if [[ "${FILEBROWSER_PASSWORD:-}" != *[![:space:]]* ]]; then
         filebrowser_not_started "is not set"
-        return 0
-    fi
-    if [ "${#FILEBROWSER_PASSWORD}" -lt "$FILEBROWSER_PASSWORD_MIN_LENGTH" ]; then
-        filebrowser_not_started "is shorter than $FILEBROWSER_PASSWORD_MIN_LENGTH characters"
         return 0
     fi
 
@@ -230,18 +222,13 @@ start_filebrowser() {
 # no opt-out:
 #   COMFYUI_PASSWORD set   ComfyUI on loopback, the password proxy on 8188
 #   not set                ComfyUI is not started
-# A password shorter than COMFYUI_PASSWORD_MIN_LENGTH counts as not set: the
-# URL is public, so a short one could be guessed.
 # Sets COMFYUI_AUTH_MODE to proxy or off, and for off, COMFYUI_OFF_REASON to
 # finish the sentence "COMFYUI_PASSWORD ...". The password is never printed.
 resolve_comfyui_auth() {
     COMFYUI_OFF_REASON=""
-    if [ -z "${COMFYUI_PASSWORD:-}" ]; then
+    if [[ "${COMFYUI_PASSWORD:-}" != *[![:space:]]* ]]; then
         COMFYUI_AUTH_MODE=off
         COMFYUI_OFF_REASON="is not set"
-    elif [ "${#COMFYUI_PASSWORD}" -lt "$COMFYUI_PASSWORD_MIN_LENGTH" ]; then
-        COMFYUI_AUTH_MODE=off
-        COMFYUI_OFF_REASON="is shorter than $COMFYUI_PASSWORD_MIN_LENGTH characters"
     else
         COMFYUI_AUTH_MODE=proxy
     fi
@@ -1263,8 +1250,8 @@ if [ "$COMFYUI_AUTH_MODE" = off ]; then
     echo "  COMFYUI_PASSWORD $COMFYUI_OFF_REASON, so ComfyUI was not started."
     echo "  ComfyUI has no login of its own: without a password, anyone"
     echo "  with this pod's :8188 URL could use your GPU and run code here."
-    echo "  Set COMFYUI_PASSWORD, at least $COMFYUI_PASSWORD_MIN_LENGTH characters, on the"
-    echo "  pod and restart it; the browser then asks for it."
+    echo "  Set COMFYUI_PASSWORD on the pod and restart it."
+    echo "  The browser then asks for the password."
     echo "  SSH, JupyterLab and FileBrowser are not affected."
     echo "============================================="
     hold_pod
