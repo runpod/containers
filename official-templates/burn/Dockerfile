@@ -29,7 +29,7 @@ COPY --chmod=644 rust-env.sh /etc/profile.d/rust-env.sh
 ARG TARGETARCH
 ARG RUSTUP_VERSION=1.29.3
 ARG RUSTUP_SHA256=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
-ARG RUST_VERSION=1.100.0
+ARG RUST_VERSION=1.100.1
 RUN if [ "${TARGETARCH:-amd64}" != "amd64" ]; then \
         echo "Only linux/amd64 is supported (RUSTUP_SHA256 is for x86_64), got ${TARGETARCH}" >&2; \
         exit 1; \
@@ -86,7 +86,7 @@ COPY nvidia_egl_icd.json /usr/share/vulkan/icd.d/nvidia_egl_icd.json
 # --install` only writes root's per-user kernel directory, so the kernelspec is
 # moved to the system one (/usr/local/share/jupyter/kernels), where every user
 # sees it.
-ARG EVCXR_VERSION=0.22.0
+ARG EVCXR_VERSION=0.23.0
 RUN --mount=type=cache,target=/root/.cache/evcxr-target,sharing=locked \
     groupadd --system rust && \
     chgrp rust "${CARGO_HOME}" && \
