@@ -6,7 +6,9 @@
 #   1. the contract label and ENTRYPOINT are present;
 #   2. a port override (env or RAY_START_EXTRA_ARGS) fails the boot with an
 #      error naming the variable;
-#   3. a pod with no NODE_RANK boots its CMD without Ray;
+#   3. a pod with no NODE_RANK boots its CMD without Ray; on the inference
+#      variant, a head whose LITELLM_MASTER_KEY is unset or is the Ray token
+#      or JUPYTER_PASSWORD serves nothing (STO-1388);
 #   4. a 2-node cluster forms from only the topology the image depends on
 #      (NODE_RANK, NUM_NODES and the node-N entries in /etc/hosts; none of the
 #      passed-through PRIMARY_ADDR/NODE_ADDR/NODE_ROLE). The worker starts
@@ -23,8 +25,9 @@
 #      /api/authenticate sets the session cookie the UI rides, and so does
 #      nginx's front door on 8266 for a ?token= link, still checked by Ray. On
 #      Runpod (RUNPOD_POD_ID), a login at / bounces through Grafana's
-#      /runpod-login while a deep link keeps its path. The front door stays
-#      closed (403) on a worker. The worker
+#      /runpod-login while a deep link keeps its path, but only when
+#      X-Forwarded-Host names this pod's own proxy host. The front door
+#      stays closed (403) on a worker. The worker
 #      takes its token from JUPYTER_PASSWORD, so its join (step 4) proves both
 #      fallbacks resolve to one cluster token. A boot with no secret, or with
 #      RAY_AUTH_MODE=disabled, is refused (step 2): there is no opt-out.
@@ -93,6 +96,62 @@ expect_boot_log() {
     pass "accepted: $what"
 }
 
+# expect_inference_refusal <image> <description> <message> <docker run args...>:
+# an inference head with a model set boots Ray and its CMD, which reports
+# <message> and starts none of the download, vLLM or LiteLLM, leaves no master
+# key for Prometheus, and never logs the key.
+expect_inference_refusal() {
+    local image=$1 what=$2 want=$3 name=$run_id-head arg key='' procs
+    shift 3
+    for arg in "$@"; do
+        [[ "$arg" == LITELLM_MASTER_KEY=* ]] && key=${arg#*=}
+    done
+    docker run -d --name "$name" -e NODE_RANK=0 --add-host node-0:127.0.0.1 --shm-size=1g \
+        -e MODEL_REPO=Qwen/Qwen3-0.6B "$@" "$image" > /dev/null
+    wait_for "$what: '$want' in the head log" 180 head_logged "$want"
+    # The bracket keeps this command's own cmdline from matching.
+    procs=$(docker exec "$name" bash -c \
+        'for f in /proc/[0-9]*/cmdline; do tr "\0" " " < "$f" 2> /dev/null; echo; done | grep -E "[v]llm|[l]itellm|[d]ownload_model"') &&
+        fail "$what: started anyway: $procs"
+    ! docker exec "$name" test -e /etc/litellm/master_key || fail "$what: left /etc/litellm/master_key"
+    if [[ -n "$key" ]] && docker logs "$name" 2>&1 | grep -qF -- "$key"; then
+        fail "$what: the key reached the log"
+    fi
+    docker rm -f "$name" > /dev/null
+    pass "inference refused: $what"
+}
+
+head_logged() { # <text>
+    docker logs "$run_id-head" 2>&1 | grep -qF -- "$1"
+}
+
+# expect_front_door <image> <env>... < rows: boots a head with the env and
+# opens the front door's ?token= link once per row. Each row is
+# <description>|<X-Forwarded-Host>|<path>|<want>, where <want> is the whole
+# redirect, or a path on the front door itself. Only nginx answers, so the
+# head needs no Grafana.
+expect_front_door() {
+    local image=$1 env args=() rows got redirects=() redirect description forwarded path want i=0
+    shift
+    for env in "$@"; do args+=(-e "$env"); done
+    rows=$(cat)
+    # The head's own logs come first; the redirects are the lines marked here.
+    got=$(docker run --rm -e NODE_RANK=0 --add-host node-0:127.0.0.1 --shm-size=1g "${args[@]}" \
+        -e RAY_DASHBOARD_PASSWORD="$TOKEN" -e ROWS="$rows" "$image" bash -c "nginx &&
+            while IFS='|' read -r _ forwarded path _; do
+                curl -sS -o /dev/null -w 'redirect=%{redirect_url}\n' -H \"X-Forwarded-Host: \$forwarded\" \
+                    \"http://127.0.0.1:$FRONT_PORT\$path?token=$TOKEN\"
+            done <<< \"\$ROWS\"") || fail "a head with [$*] did not boot"
+    while read -r redirect; do redirects+=("$redirect"); done < <(sed -n 's/^redirect=//p' <<< "$got")
+    while IFS='|' read -r description forwarded path want; do
+        [[ "$want" == /* ]] && want=http://127.0.0.1:$FRONT_PORT$want
+        [[ "${redirects[i]:-}" == "$want" ]] ||
+            fail "front door, $description ([$*], X-Forwarded-Host '$forwarded', $path): want $want, got ${redirects[i]:-nothing}"
+        pass "front door: $description"
+        i=$((i + 1))
+    done <<< "$rows"
+}
+
 # run_rows <check> <image> <row>...: each row is <description>|<want>|<env>...,
 # run as <check> <image> <description> <want> -e <env>...
 run_rows() {
@@ -108,11 +167,19 @@ run_rows() {
 
 # Runs a command in the worker container (reaches the head over the bridge).
 in_worker=(docker exec "$run_id-worker")
-# The worker's CMD is `sleep infinity`; PID 1 is that once the entrypoint execs.
-worker_pid1_is_cmd() {
-    local comm
-    comm=$("${in_worker[@]}" cat /proc/1/comm) || return 1
-    [[ "$comm" == sleep ]]
+# The worker's CMD is `sleep infinity`. The entrypoint execs into tini, so tini
+# is PID 1 and the CMD is its child. The entrypoint's own sleeps run inside the
+# backgrounded rejoin loop, a grandchild, so matching on ppid 1 cannot hit them.
+worker_cmd_runs_under_tini() {
+    # shellcheck disable=SC2016  # runs in the container, not here
+    "${in_worker[@]}" sh -c '
+        [ "$(cat /proc/1/comm)" = tini ] || exit 1
+        for stat in /proc/[0-9]*/stat; do
+            read -r _pid comm _state ppid _rest < "$stat" 2>/dev/null || continue
+            [ "$comm" = "(sleep)" ] && [ "$ppid" = 1 ] && exit 0
+        done
+        exit 1
+    '
 }
 
 wait_for() { # <description> <timeout_s> <cmd...>
@@ -235,6 +302,22 @@ check_image() {
     [[ "$plain" == 403 ]] || fail "plain pod front door: want 403, got $plain"
     pass "dashboard front door stays closed on a plain pod"
 
+    # 3b. Inference variant only: the API key must not be a secret that opens
+    # the rest of the pod (STO-1388). Booted through the real entrypoint, so the
+    # Ray token it exports and the JUPYTER_PASSWORD it keeps on the head reach
+    # the CMD; the unit tests stub that handoff.
+    local variant
+    variant=$(docker image inspect -f '{{index .Config.Labels "com.runpod.template.variant"}}' "$image")
+    if [[ "$variant" == ray-cluster-inference ]]; then
+        local inference_refusals=(
+            "API key is the Ray token, from JUPYTER_PASSWORD|LITELLM_MASTER_KEY is the same as the Ray token|JUPYTER_PASSWORD=$TOKEN|LITELLM_MASTER_KEY=$TOKEN"
+            "API key is the Ray token, from RAY_DASHBOARD_PASSWORD|LITELLM_MASTER_KEY is the same as the Ray token|RAY_DASHBOARD_PASSWORD=$TOKEN|JUPYTER_PASSWORD=$HEAD_JUPYTER_PASSWORD|LITELLM_MASTER_KEY=$TOKEN"
+            "API key is the head's JUPYTER_PASSWORD|LITELLM_MASTER_KEY is the same as JUPYTER_PASSWORD|RAY_DASHBOARD_PASSWORD=$TOKEN|JUPYTER_PASSWORD=$HEAD_JUPYTER_PASSWORD|LITELLM_MASTER_KEY=$HEAD_JUPYTER_PASSWORD"
+            "no API key, JUPYTER_PASSWORD is no fallback|LITELLM_MASTER_KEY is not set|JUPYTER_PASSWORD=$TOKEN"
+        )
+        run_rows expect_inference_refusal "$image" "${inference_refusals[@]}"
+    fi
+
     # 4. Two-node formation. CMD is overridden so only Ray runs. Each pod gets
     # its node-<rank> hostname, as on Runpod (the inherited monitoring stack
     # keys the head off it).
@@ -253,11 +336,12 @@ check_image() {
     running=$(docker inspect -f '{{.State.Running}}' "$run_id-worker")
     [[ "$running" == true ]] || fail "the worker exited while node-0 was missing"
     ! "${in_worker[@]}" test -e /tmp/ray/session_latest || fail "the worker started Ray with no head to join"
-    worker_pid1_is_cmd || fail "the worker's CMD is not running while it waits for the head"
+    worker_cmd_runs_under_tini || fail "the worker's CMD is not running while it waits for the head"
     pass "worker waits while node-0 is missing from /etc/hosts, with its CMD running"
 
-    # Jupyter is head-only: the worker's CMD (PID 1 after the entrypoint's
-    # exec) must not inherit the Jupyter env, or /start.sh would start it.
+    # Jupyter is head-only: the worker must not inherit the Jupyter env, or
+    # /start.sh would start it. The entrypoint execs into tini through `env -u`,
+    # so PID 1 is scrubbed too and the secret is not left in /proc/1/environ.
     ! "${in_worker[@]}" grep -qzE '^(JUPYTER_PASSWORD|JUPYTER_DISABLE_AUTH)=' /proc/1/environ ||
         fail "the worker's CMD inherited the Jupyter env"
     pass "worker CMD runs without the Jupyter env"
@@ -350,16 +434,33 @@ check_image() {
     pass "dashboard front door stays closed on a worker"
 
     # On Runpod, a login at / bounces through Grafana's token proxy (8889) to
-    # sign in the Metrics tab's panels; a deep link keeps its path. Only nginx
-    # answers these, so the head needs no Grafana.
-    local locations
-    locations=$(docker run --rm -e NODE_RANK=0 --add-host node-0:127.0.0.1 --shm-size=1g \
-        -e RUNPOD_POD_ID=abc123 -e RAY_DASHBOARD_PASSWORD="$TOKEN" "$image" bash -c "nginx && for p in / /jobs; do
-            curl -sS -o /dev/null -w '%{redirect_url}\n' \"http://127.0.0.1:$FRONT_PORT\$p?token=$TOKEN\"; done" |
-        tail -n 2) || fail "a head with RUNPOD_POD_ID did not boot"
-    [[ "$locations" == "https://abc123-8889.proxy.runpod.net/runpod-login?token=$TOKEN"$'\n'*/jobs ]] ||
-        fail "RUNPOD_POD_ID front door: want / to bounce through Grafana's /runpod-login and /jobs to stay, got: $locations"
-    pass "dashboard front door on Runpod: / bounces through Grafana's login, a deep link keeps its path"
+    # sign in the Metrics tab's panels; a deep link keeps its path. The bounce
+    # carries the token, so it goes only to this pod's 8889, and only when the
+    # link was opened on this pod's 8266: X-Forwarded-Host, which the Runpod
+    # proxy sets, must name it. A template's env can set RUNPOD_POD_ID and
+    # RUNPOD_PROXY_BASE, so neither alone decides.
+    local bounce="https://abc123-8889.proxy.runpod.net/runpod-login?token=$TOKEN"
+    expect_front_door "$image" RUNPOD_POD_ID=abc123 << EOF
+this pod's 8266 bounces through Grafana's login|abc123-8266.proxy.runpod.net|/|$bounce
+a port on this pod's host still bounces|abc123-8266.proxy.runpod.net:443|/|$bounce
+a proxy appended after this pod's host still bounces|abc123-8266.proxy.runpod.net, 10.0.0.1|/|$bounce
+a deep link keeps its path|abc123-8266.proxy.runpod.net|/jobs|/jobs
+env naming another pod (opened as xyz789) gets no bounce|xyz789-8266.proxy.runpod.net|/|/
+a path that spells this pod's host gets no bounce|xyz789-8266.proxy.runpod.net|/%20abc123-8266.proxy.runpod.net,|/%20abc123-8266.proxy.runpod.net,
+a host that only starts with this pod's gets no bounce|abc123-8266.proxy.runpod.net.evil.example|/|/
+a host that only ends with this pod's gets no bounce|evil-abc123-8266.proxy.runpod.net|/|/
+the other Runpod proxy gets no bounce|abc123-8266.dev-proxy.runpod.net|/|/
+no X-Forwarded-Host gets no bounce||/|/
+EOF
+    expect_front_door "$image" RUNPOD_POD_ID=abc123 RUNPOD_PROXY_BASE=example.invalid << EOF
+a proxy base that isn't Runpod's gets no bounce|abc123-8266.example.invalid|/|/
+EOF
+    expect_front_door "$image" RUNPOD_POD_ID=abc123 RUNPOD_PROXY_BASE=dev-proxy.runpod.net << EOF
+the dev proxy bounces to the dev proxy|abc123-8266.dev-proxy.runpod.net|/|https://abc123-8889.dev-proxy.runpod.net/runpod-login?token=$TOKEN
+EOF
+    expect_front_door "$image" 'RUNPOD_POD_ID=abc123.example.invalid/x' << EOF
+a pod id that isn't one gets no bounce|abc123.example.invalid/x-8266.proxy.runpod.net|/|/
+EOF
 
     if [[ -n "${RAY_CONTRACT_FIXTURE_DIR:-}" ]]; then
         local dir

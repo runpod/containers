@@ -13,11 +13,13 @@ Two functions, both called from `test_images.py:main`:
 
 from __future__ import annotations
 
+import fnmatch
+import re
 import threading
 import time
 from typing import Optional
 
-from . import config, spend
+from . import api, config, spend
 from .checks import (
     REVOKED_CA_NAMES,
     SshEndpoint,
@@ -31,11 +33,15 @@ from .checks import (
     dump_pod_logs,
     fetch_pod_cuda_version,
     host_incompatibility,
+    host_start_failure,
+    jupyter_origin_diag_command,
+    pid1_start_ticks,
     pip_check_command,
     python_path_check_command,
     python_tls_check_command,
     run_cuda_check,
     run_jupyter_check,
+    run_jupyter_origin_check,
     run_jupyter_proxy_check,
     run_jupyter_static_check,
     run_port_check,
@@ -216,7 +222,9 @@ def _create_pod_with_retries(
             return pod_id, "", ""
         if kind == "UNAVAILABLE":
             log(f"instance unavailable, will try next ({raw[:120]})", indent=2)
-            return None, "UNAVAILABLE", ""
+            return None, "UNAVAILABLE", (
+                ACCOUNT_GPU_QUOTA_NOTE if api.is_account_gpu_quota(raw) else ""
+            )
         if kind == "TRANSIENT" and attempt < config.CREATE_RETRIES:
             backoff = config.CREATE_RETRY_BACKOFF * attempt
             log(
@@ -254,6 +262,51 @@ def _over_candidates(count: int) -> str:
     return f" on any of {count} candidate instance types"
 
 
+# SKIP note when the account's GPU cap, not Runpod's stock, kept every
+# candidate from starting; the summary makes that fatal on the release gates.
+ACCOUNT_GPU_QUOTA_NOTE = "account GPU quota reached"
+
+# Prefix of the UNVERIFIED note for a container the host could not start, so
+# the summary can single these out: a refused pull can also be permanent.
+HOST_START_FAILURE_NOTE = "host could not start the container"
+
+
+_REGISTRY_REFUSED_RE = re.compile(
+    r"unauthorized to use image|access token has insufficient scopes", re.I,
+)
+
+
+def _host_start_outcome(state: str, diagnostics) -> Optional[_Outcome]:
+    """UNVERIFIED for a container the host could not start, FAIL for a
+    missing registry credential, None when the image itself is to blame.
+
+    Only a container that never wrote a line of its own counts, and only if
+    no image fault was logged after the host's error: an earlier refused pull
+    must not hide an entrypoint that later failed to execute."""
+    lines = diagnostics.sys_lines
+    hits = [i for i, line in enumerate(lines) if host_start_failure([line])]
+    if not hits or diagnostics.container_lines:
+        return None
+    if container_startup_failure(lines[hits[-1] + 1:]):
+        return None
+    cause = host_start_failure([lines[hits[-1]]])
+    if _REGISTRY_REFUSED_RE.search(cause) and not config.REGISTRY_AUTH_ID:
+        # Private -dev images need registry auth on the pod; without it every
+        # host refuses the pull, so retrying cannot help.
+        log(f"{state.lower()} -- image pull refused and no registry auth is "
+            "configured -- FAIL", indent=2)
+        return "FAIL", (
+            f"image pull refused and the pod has no registry auth "
+            f"(set registry-auth-name for private images): {cause}"
+        )
+    log(
+        f"{state.lower()} -- host could not start the container "
+        f"({cause}) -- UNVERIFIED (trying next instance type)",
+        indent=2,
+    )
+    return "UNVERIFIED", f"{HOST_START_FAILURE_NOTE}: {cause}"
+
+
 def _classify_non_running(
     state: str, detail: str, pod_id: str, image: str,
 ) -> _Outcome:
@@ -283,8 +336,15 @@ def _classify_non_running(
         what let a broken image read as a capacity gap and keep CI green.
 
     Anything else (EXITED, TERMINATED, FAILED, RUNNING-then-died) is a
-    container problem — the image is broken and another GPU won't help."""
+    container problem — the image is broken and another GPU won't help.
+
+    Checked before all of that: a start failure the host caused (registry
+    token refused for the image, host out of kernel keyrings) is UNVERIFIED,
+    so it reaches another host or a retry round — see _host_start_outcome."""
     diagnostics = dump_pod_logs(pod_id, image)
+    host_outcome = _host_start_outcome(state, diagnostics)
+    if host_outcome:
+        return host_outcome
     blocker = host_incompatibility(diagnostics.sys_errors)
     if blocker:
         log(
@@ -323,8 +383,45 @@ def _classify_non_running(
     return "FAIL", f"pod entered {state} state: {detail}"
 
 
+_NO_KERNEL_IMAGE = "no kernel image is available for execution on the device"
+_DEVICE_NAME_RE = re.compile(r"dev0='([^']+)'")
+
+
+def _normalize_gpu(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower().replace("nvidia", "").replace("geforce", ""))
+
+
+def _landed_on_other_gpu(instance: str, output: str) -> str:
+    """The GPU the pod got, when Runpod placed it on a different model than
+    the one requested; '' otherwise."""
+    match = _DEVICE_NAME_RE.search(output)
+    if not (instance and match):
+        return ""
+    wanted = _normalize_gpu(resolve_gpu_id(instance))
+    got = match.group(1)
+    return "" if wanted and wanted in _normalize_gpu(got) else got
+
+
+def _excluded_for_group(group: str, device: str) -> bool:
+    """Is `device` (the driver's name) a GPU this group's images are kept off
+    via exclude_instances? Patterns are on catalog display names, so the
+    driver name is mapped back through the catalog first."""
+    patterns = [p.lower() for p in config.GROUP_EXCLUDE_INSTANCES.get(group, [])]
+    if not patterns:
+        return False
+    got = _normalize_gpu(device)
+    names = [
+        display for display, gpu_id in config.GPU_ID_MAP.items()
+        if _normalize_gpu(gpu_id) and _normalize_gpu(gpu_id) in got
+    ] or [re.sub(r"^(?:NVIDIA\s+)?(?:GeForce\s+)?", "", device)]
+    return any(
+        fnmatch.fnmatchcase(name.lower(), p) for name in names for p in patterns
+    )
+
+
 def _run_cuda_step(
     endpoint: SshEndpoint, image: str, group: str, pod_id: str,
+    instance: str = "",
 ) -> Optional[_Outcome]:
     """Per-group CUDA/GPU functional check — the real "does this image
     actually work" gate, distinct from "did it boot". Returns the FAIL
@@ -338,6 +435,21 @@ def _run_cuda_step(
     for line in (output or "").splitlines():
         log(f"  {line}", indent=2)
     if not ok:
+        # CI asked for an RTX 3090 and got an RTX PRO 4500 Blackwell, which a
+        # cu129 torch image is deliberately kept off. Only then is the verdict
+        # about a GPU the test never meant to cover; on a GPU the image is
+        # supposed to support, missing kernels stay a FAIL.
+        other = (
+            _landed_on_other_gpu(instance, output)
+            if _NO_KERNEL_IMAGE in (output or "") else ""
+        )
+        if other and _excluded_for_group(group, other):
+            detail = (
+                f"requested {instance} but Runpod placed the pod on {other}, "
+                "a GPU exclude_instances keeps this image off"
+            )
+            log(f"cuda check: {detail} -- UNVERIFIED (trying next instance type)", indent=2)
+            return "UNVERIFIED", detail
         log("cuda check FAILED -- image broken", indent=2)
         dump_pod_logs(pod_id, image)
         return "FAIL", "CUDA/GPU functional check failed"
@@ -460,12 +572,23 @@ def _run_jupyter_steps(
         ok, output = run_jupyter_static_check(pod_id)
         for line in (output or "").splitlines():
             log(f"  {line}", indent=2)
+        if not ok:
+            log("jupyter static asset check FAILED", indent=2)
+            dump_pod_logs(pod_id, image)
+            return "FAIL", "Jupyter serving 500s for static assets (blank Lab UI)"
+        log("jupyter static asset check passed", indent=2)
+        ok, output = run_jupyter_origin_check(pod_id)
+        for line in (output or "").splitlines():
+            log(f"  {line}", indent=2)
         if ok:
-            log("jupyter static asset check passed", indent=2)
+            log("jupyter origin check passed", indent=2)
             return None
-        log("jupyter static asset check FAILED", indent=2)
+        log("jupyter origin check FAILED", indent=2)
+        _, diag = run_simple_check(endpoint, jupyter_origin_diag_command(), timeout=30)
+        for line in (diag or "").splitlines():
+            log(f"  {line}", indent=2)
         dump_pod_logs(pod_id, image)
-        return "FAIL", "Jupyter serving 500s for static assets (blank Lab UI)"
+        return "FAIL", "Jupyter origin allow list wrong (kernels/terminals break)"
 
     log(
         "jupyter check (public proxy) FAILED — running in-pod check "
@@ -642,11 +765,18 @@ def _run_log_scan_step(
         log("log scan passed", indent=2)
         return None
 
-    detail = (
-        "log scan unverified — log API returned no container logs"
-        if report.startswith("log scan UNVERIFIED")
-        else "error markers found in container logs"
-    )
+    if report.startswith("log scan UNVERIFIED"):
+        if "0 log lines" not in report:
+            # Every fetch failed: the log API being down says nothing about
+            # the image.
+            detail = "log scan unverified — log API fetch failed"
+            log(f"{detail} -- UNVERIFIED", indent=2)
+            return "UNVERIFIED", detail
+        # The API answered and the container had printed nothing, which no
+        # supported image does.
+        detail = "log scan unverified — log API returned no container logs"
+    else:
+        detail = "error markers found in container logs"
     log(f"log scan FAILED -- {detail}", indent=2)
     dump_pod_logs(pod_id, image)
     return "FAIL", detail
@@ -665,13 +795,32 @@ def _run_dwell_step(
     """
     if config.DWELL_SEC <= 0 or not endpoint:
         return None
+    started = pid1_start_ticks(endpoint)
     log(f"dwelling {config.DWELL_SEC}s and re-probing SSH...", indent=2)
     time.sleep(config.DWELL_SEC)
-    ok, err = ssh_probe(endpoint, timeout=8)
-    if ok:
-        return None
+    attempts = config.DWELL_PROBE_ATTEMPTS
+    for attempt in range(1, attempts + 1):
+        ok, err = ssh_probe(endpoint, timeout=8)
+        if ok:
+            # Re-probes can reach a container that crashed and came back.
+            restarted = pid1_start_ticks(endpoint)
+            if started and restarted and restarted != started:
+                log("container restarted during the dwell (PID 1 is new) -- FAIL", indent=2)
+                dump_pod_logs(pod_id, image)
+                return "FAIL", (
+                    f"container restarted during the {config.DWELL_SEC}s dwell "
+                    "(PID 1 start time changed)"
+                )
+            return None
+        if attempt < attempts:
+            log(
+                f"ssh re-probe failed ({err}), attempt {attempt}/{attempts}, "
+                f"retrying in {config.DWELL_PROBE_SLEEP}s",
+                indent=2,
+            )
+            time.sleep(config.DWELL_PROBE_SLEEP)
     log(
-        f"ssh probe failed after dwell ({err}) -- "
+        f"ssh probe failed after dwell ({err}, {attempts} attempt(s)) -- "
         "container crashed -- FAIL",
         indent=2,
     )
@@ -802,7 +951,7 @@ def test_pair(
 
     outcome: _Outcome = ("FAIL", "")
     try:
-        outcome = _check_pod(pod_id, image, group)
+        outcome = _check_pod(pod_id, image, group, instance)
     except Exception:
         if not expired.is_set():
             raise
@@ -834,7 +983,9 @@ def test_pair(
 
 
 
-def _check_pod(pod_id: str, image: str, group: str) -> _Outcome:
+def _check_pod(
+    pod_id: str, image: str, group: str, instance: str = "",
+) -> _Outcome:
     """Wait for the pod and run every check in order. The caller owns the
     pod's deletion and its spend."""
     state, wait_detail, endpoint = wait_for_running(pod_id)
@@ -871,7 +1022,7 @@ def _check_pod(pod_id: str, image: str, group: str) -> _Outcome:
         )
     else:
         label = ""
-    outcome = _run_cuda_step(endpoint, image, group, pod_id)
+    outcome = _run_cuda_step(endpoint, image, group, pod_id, instance)
     if label:
         _record_step(label, outcome)
     if outcome is not None:
@@ -956,6 +1107,7 @@ def test_image(
         attempt = test_cluster_pair
     stuck_instances: list[str] = []
     unavailable_instances: list[str] = []
+    quota_hit = False
     unverified: list[tuple[str, str]] = []
     last_create_error = ""
     last_create_inst = ""
@@ -996,6 +1148,7 @@ def test_image(
             unverified.append((inst, detail))
         if result == "UNAVAILABLE":
             unavailable_instances.append(inst)
+            quota_hit = quota_hit or detail == ACCOUNT_GPU_QUOTA_NOTE
     if last_create_error:
         # We never got past pod-create on any instance and the errors
         # weren't capacity-shortages. Surface the last orchestrator error
@@ -1043,10 +1196,11 @@ def test_image(
             ", ".join(stuck_instances),
             "",
         )
-    log(f"all {len(instances)} instances unavailable (no capacity)", indent=1)
+    reason = ACCOUNT_GPU_QUOTA_NOTE if quota_hit else "no capacity"
+    log(f"all {len(instances)} instances unavailable ({reason})", indent=1)
     return (
         "SKIP",
-        "no capacity" + _over_candidates(len(instances)),
+        reason + _over_candidates(len(instances)),
         ", ".join(unavailable_instances),
         "",
     )

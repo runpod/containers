@@ -58,7 +58,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        comfyui: [cuda128, cuda130, cuda132]
+        comfyui: [cuda128, cuda130, cuda132, cuda133]
     permissions:
       contents: read
       id-token: write
@@ -77,14 +77,15 @@ jobs:
 
       - name: Build comfyui images (${{ matrix.comfyui }})
         id: build
-        uses: docker/bake-action@6614cfa25eff9a0b2b2697efb0b6159e7680d584
+        uses: ./.github/actions/bake
         env:
           BUILDX_BAKE_ENTITLEMENTS_FS: 0
           RELEASE_VERSION: ${{ needs.versions.outputs.version }}
           RELEASE_SUFFIX: ${{ needs.versions.outputs.suffix }}
           REPO_SUFFIX: ${{ needs.versions.outputs.repo-suffix }}
+          GIT_SHA: ${{ github.sha }}
+          BUILD_DATE: ${{ steps.setup.outputs.build-date }}
         with:
-          source: .
           files: |
             official-templates/shared/versions.hcl
             official-templates/comfyui/docker-bake.hcl
@@ -153,7 +154,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        comfyui: [cuda128, cuda130, cuda132]
+        comfyui: [cuda128, cuda130, cuda132, cuda133]
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
@@ -186,6 +187,11 @@ jobs:
           ssh-private-key: ${{ secrets.TESTING_RUNPOD_SSH_PRIVATE_KEY }}
           registry-auth-name: ${{ needs.versions.outputs.env == 'dev' && vars.TESTING_REGISTRY_AUTH_NAME || '' }}
           on-skip: "fail"
+          # No host reports CUDA 13.3 yet, so a floor taken from the tag finds
+          # none. -cuda13.3 runs on 13.0+ drivers: same cu132 torch as
+          # -cuda13.2, and its cuda-compat libcuda (610) takes over the driver
+          # API.
+          min-cuda-version: ${{ matrix.comfyui == 'cuda133' && '13.0' || '' }}
           manufacturer: "NVIDIA"
           budget-usd-per-hour: "3.0"
           min-vram-gb: "80"

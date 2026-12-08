@@ -33,7 +33,7 @@ cargo run --release
 ### Available configurations
 
 - **Burn**: 0.22.1
-- **CUDA**: 12.8.1, 12.9.0, 13.0.0, and 13.2.0. The tag says which toolkit the image has and which host driver it needs.
+- **CUDA**: 12.8.1, 12.9.0, 13.0.0, 13.2.0, and 13.3.1. The tag says which toolkit the image has and which host driver it needs.
 - **Ubuntu**: 24.04 (Noble)
 
 ### Links

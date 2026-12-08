@@ -12,7 +12,7 @@ variable "RUNC_VERSION" {
 
 # The apt package version of nvidia-container-toolkit and its libraries.
 variable "NVIDIA_CTK_VERSION" {
-  default = "1.20.1-1"
+  default = "1.20.2-1"
 }
 
 group "default" {
@@ -20,9 +20,15 @@ group "default" {
 }
 
 target "k3s-node" {
+  inherits   = ["_oci-labels"]
   context    = "official-templates/k3s-node"
   dockerfile = "Dockerfile"
   platforms  = ["linux/amd64", "linux/arm64"]
+
+  labels = {
+    "org.opencontainers.image.title"       = "Runpod K8S cluster node"
+    "org.opencontainers.image.description" = "k3s agent image for Runpod K8S cluster pods: containerd, flannel, the NVIDIA Container Toolkit and WireGuard tools."
+  }
 
   args = {
     # Digest-pinned, so a rebuild without a change here yields the same OS layer.

@@ -44,7 +44,7 @@ runs:
     - name: Install Grype
       shell: bash
       run: |
-        curl -fsSL https://github.com/anchore/grype/releases/download/v0.114.0/grype_0.114.0_linux_amd64.tar.gz \
+        curl -fsSL --retry 5 --retry-all-errors https://github.com/anchore/grype/releases/download/v0.114.0/grype_0.114.0_linux_amd64.tar.gz \
           -o /tmp/grype.tar.gz
         tar xz -C /tmp -f /tmp/grype.tar.gz grype
         sudo mv /tmp/grype /usr/local/bin/grype
@@ -83,7 +83,7 @@ runs:
 
         echo "Scanning ${#refs[@]} image(s), up to ${max_parallel} in parallel:"
         printf '  - %s\n' "${refs[@]}"
-        echo "Suppressed findings are listed in ${ignore_file}"
+        echo "Ignore rules: ${ignore_file} (matches are shown as '(suppressed)')"
 
         tmpdir="$(mktemp -d)"
 
@@ -95,6 +95,7 @@ runs:
               --scope squashed \
               -c "${ignore_file}" \
               -o table \
+              --show-suppressed \
               -q > "${tmpdir}/${idx}.log" 2>&1; then
             echo 0 > "${tmpdir}/${idx}.rc"
           else

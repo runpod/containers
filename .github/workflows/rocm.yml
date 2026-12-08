@@ -73,14 +73,15 @@ jobs:
 
       - name: Build rocm images (${{ matrix.rocm }})
         id: build
-        uses: docker/bake-action@6614cfa25eff9a0b2b2697efb0b6159e7680d584
+        uses: ./.github/actions/bake
         env:
           BUILDX_BAKE_ENTITLEMENTS_FS: 0
           RELEASE_VERSION: ${{ needs.versions.outputs.version }}
           RELEASE_SUFFIX: ${{ needs.versions.outputs.suffix }}
           REPO_SUFFIX: ${{ needs.versions.outputs.repo-suffix }}
+          GIT_SHA: ${{ github.sha }}
+          BUILD_DATE: ${{ steps.setup.outputs.build-date }}
         with:
-          source: .
           files: |
             official-templates/shared/versions.hcl
             official-templates/rocm/docker-bake.hcl
@@ -107,6 +108,7 @@ jobs:
         with:
           image-refs: ${{ steps.refs.outputs.refs }}
           sbom-index: ${{ steps.sbom.outputs.index }}
+          fail-on-findings: "true"
 
       - name: Push images
         uses: ./.github/actions/docker-push

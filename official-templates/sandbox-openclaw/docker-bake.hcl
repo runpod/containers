@@ -6,13 +6,13 @@
 # CVEs), and its only benefit is skipping a one-off install at first use.
 
 variable "OPENCLAW_VERSION" {
-  default = "2026.9.4"
+  default = "2026.12.1"
 }
 
 variable "OPENCLAW_DIGEST" {
   # Pinned alongside the version so the tag we publish and the bits we build
   # on can never drift apart.
-  default = "sha256:cc596b846506a5f4cfcee111394a2725f375f01cca2ebb492a161fd1b747f101"
+  default = "sha256:0085050fc72d6c4388e1369d189e849a2bce66390134cdd7ddf5568ddda27541"
 }
 
 group "default" {
@@ -20,9 +20,15 @@ group "default" {
 }
 
 target "sandbox-openclaw" {
+  inherits   = ["_oci-labels"]
   context    = "official-templates/sandbox-openclaw"
   dockerfile = "Dockerfile"
   platforms  = ["linux/amd64"]
+
+  labels = {
+    "org.opencontainers.image.title"       = "Runpod Sandbox OpenClaw"
+    "org.opencontainers.image.description" = "Runpod sandbox image built on the upstream OpenClaw container."
+  }
 
   args = {
     BASE_IMAGE = "ghcr.io/openclaw/openclaw:${OPENCLAW_VERSION}@${OPENCLAW_DIGEST}"

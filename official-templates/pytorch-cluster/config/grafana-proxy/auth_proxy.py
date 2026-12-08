@@ -29,7 +29,8 @@ Env (all optional):
                       the dashboard's link signs Grafana in while the
                       console's JUPYTER_PASSWORD link keeps working)
   PROXY_LISTEN_PORT   default 8889 (the public port Runpod maps)
-  GRAFANA_UPSTREAM    default 127.0.0.1:3300
+  GRAFANA_UPSTREAM    default 127.0.0.1:3300; any host but 127.0.0.1 or
+                      localhost falls back to it
   GRAFANA_PROXY_USER  Grafana username to log in as (default: runpod)
   AUTH_COOKIE         cookie name (default: cluster_auth)
   LOGIN_RETURN_URL    when set, GET /runpod-login?token= sets the session
@@ -49,6 +50,11 @@ import urllib.parse
 
 LISTEN = int(os.environ.get("PROXY_LISTEN_PORT", "8889"))
 UPSTREAM = os.environ.get("GRAFANA_UPSTREAM", "127.0.0.1:3300")
+# Every request goes upstream whole, ?token= included, and a template's env
+# can set this, so only Grafana on loopback is taken.
+if UPSTREAM.partition(":")[0] not in ("127.0.0.1", "localhost"):
+    print(f"warn: GRAFANA_UPSTREAM {UPSTREAM!r} is not loopback; using 127.0.0.1:3300", flush=True)
+    UPSTREAM = "127.0.0.1:3300"
 # Reuse Jupyter's shared secret; GRAFANA_PASSWORD overrides it if set.
 SECRETS = [
     s.encode()
