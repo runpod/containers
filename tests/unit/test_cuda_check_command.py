@@ -52,7 +52,7 @@ COMFYUI_IMAGE = "runpod/comfyui:1.7.0-comfyuiv0.35.0-cuda{}"
 
 class ComfyUISageAttentionCheck(unittest.TestCase):
     def test_variants_with_a_wheel_compile_and_require_it(self):
-        for cuda in ("12.8", "13.0", "13.2"):
+        for cuda in ("12.8", "13.0", "13.2", "13.3"):
             with self.subTest(cuda=cuda):
                 image = COMFYUI_IMAGE.format(cuda)
                 command = cuda_check_command(image)

@@ -4,6 +4,7 @@
   * cuda_check_command / run_cuda_check — torch.cuda or nvidia-smi assertion
   * jupyter_check_command / run_jupyter_check — in-pod Jupyter probe over SSH
   * run_jupyter_proxy_check — public proxy probe from the test machine
+  * run_jupyter_origin_check — origin allow list as a logged-in browser sees it
   * pip_check / ca_certs / python_tls / uv / virtualenv / dcgm_exporter
     command builders — opt-in image checks, all run through `run_simple_check`
  * REST API v2 log helpers / dump_pod_logs — diagnose failures before termination
@@ -14,6 +15,9 @@ group name: new groups added in the future won't silently skip the check.
 
 from __future__ import annotations
 
+import base64
+import gzip
+import http.cookiejar
 import json
 import os
 import re
@@ -125,12 +129,154 @@ def _strip_cr(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+# RunPod's SSH proxy only hands out an interactive shell: a command given on
+# the ssh command line is ignored and the session sits at a prompt until it
+# is killed. So on a PTY endpoint the command is *typed* into that shell
+# instead, base64-encoded so no quoting or heredoc can be mangled by the
+# line editor, between two markers that carry the exit status back. Each
+# marker is written split by quotes, so the terminal's echo of what we typed
+# can never be mistaken for the marker itself.
+_PTY_BEGIN = "__SMOKE_BEGIN__"
+_PTY_RC_RE = re.compile(r"^__SMOKE_RC=(\d+)__$", re.MULTILINE)
+_PTY_MAX_LINE = 4000
+
+
+def _pty_script(remote_cmd: str) -> str:
+    """The keystrokes that run `remote_cmd` in an interactive shell."""
+    def line(payload: bytes, decode: str) -> str:
+        b64 = base64.b64encode(payload).decode()
+        return (
+            f'echo "__SMOKE_""BEGIN__"; '
+            # An empty decode (no gunzip) must fail: `bash -c ""` exits 0.
+            f'SMOKE_S=$(echo {b64} | {decode}); '
+            'if [ -n "$SMOKE_S" ]; then bash -c "$SMOKE_S" </dev/null 2>&1; '
+            "else echo 'FAIL: could not decode the check'; false; fi; "
+            f'echo "__SMOKE_""RC=$?__"; exit\n'
+        )
+
+    script = line(remote_cmd.encode(), "base64 -d")
+    if len(script) > _PTY_MAX_LINE:
+        script = line(gzip.compress(remote_cmd.encode(), mtime=0),
+                      "base64 -d | gunzip")
+    if len(script) > _PTY_MAX_LINE:
+        raise ValueError(
+            f"command is {len(script)} characters typed even gzipped; a "
+            f"terminal line holds {_PTY_MAX_LINE}: shorten the check"
+        )
+    return script
+
+
+def _pty_result(stdout: str) -> tuple[Optional[int], str]:
+    """(exit status, output) from a PTY session; status is None when the
+    command never finished (no RC marker), output is what it printed."""
+    text = _strip_cr(stdout)
+    begin = text.rfind(_PTY_BEGIN + "\n")
+    body = text[begin + len(_PTY_BEGIN) + 1:] if begin >= 0 else text
+    m = _PTY_RC_RE.search(body)
+    if m is None:
+        return None, body
+    return int(m.group(1)), body[:m.start()]
+
+
+def _partial_output(exc: subprocess.TimeoutExpired) -> str:
+    """What a timed-out command printed before it was killed: for a
+    multi-stage check, the only record of the stage it was stuck in."""
+    def text(data) -> str:
+        if isinstance(data, bytes):
+            return data.decode("utf-8", "replace")
+        return data or ""
+
+    # Direct SSH keeps stderr apart; a PTY session has already merged it.
+    out, err = text(exc.output), text(exc.stderr)
+    if out and err and not out.endswith("\n"):
+        out += "\n"
+    _, body = _pty_result(out + err)
+    return "\n".join(
+        line for line in body.splitlines() if "__SMOKE_" not in line
+    ).strip()
+
+
+def _run_pty(argv: list[str], keys: str, timeout: float) -> tuple[int, str, str]:
+    """Type `keys` into an interactive session and wait for it to end.
+
+    stdin stays open until the session closes itself (our script ends with
+    `exit`): an EOF can reach the remote terminal as ^D, and an interactive
+    shell that sees ^D before it has read the line logs out without running
+    it. Raises TimeoutExpired / FileNotFoundError like subprocess.run.
+    """
+    proc = subprocess.Popen(
+        argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True,
+    )
+    out: list[str] = []
+    err: list[str] = []
+    readers = [
+        threading.Thread(target=lambda: out.append(proc.stdout.read()), daemon=True),
+        threading.Thread(target=lambda: err.append(proc.stderr.read()), daemon=True),
+    ]
+    for t in readers:
+        t.start()
+    try:
+        assert proc.stdin is not None
+        proc.stdin.write(keys)
+        proc.stdin.flush()
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        proc.kill()
+        proc.wait()
+        for t in readers:
+            t.join(timeout=5)
+        exc.output = "".join(out)
+        raise
+    except BrokenPipeError:
+        proc.wait(timeout=timeout)   # the session ended before reading
+    finally:
+        try:
+            proc.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
+    for t in readers:
+        t.join(timeout=5)
+    return proc.returncode, "".join(out), "".join(err)
+
+
+def run_ssh(
+    endpoint: SshEndpoint, remote_cmd: str, timeout: float,
+) -> subprocess.CompletedProcess:
+    """Run `remote_cmd` on the pod; same contract as `subprocess.run`
+    (raises TimeoutExpired / FileNotFoundError), with stdout already CR-free.
+
+    stdin is never inherited: an `ssh -tt` holding the caller's terminal
+    switches it to raw mode and, when killed by the timeout, leaves it there.
+    """
+    prefix = _ssh_command_prefix(endpoint)
+    if not endpoint.pty:
+        r = subprocess.run(
+            [*prefix, remote_cmd], stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=timeout,
+        )
+        return subprocess.CompletedProcess(
+            r.args, r.returncode, _strip_cr(r.stdout), r.stderr,
+        )
+    ssh_rc, stdout, stderr = _run_pty(prefix, _pty_script(remote_cmd), timeout)
+    rc, out = _pty_result(stdout)
+    if rc is None:
+        # The session ended without the command finishing: a refused or
+        # dropped connection. Keep ssh's own status and words for the log,
+        # minus the terminal's echo of what we typed.
+        said = "\n".join(
+            line for line in (stderr or out).splitlines()
+            if "__SMOKE_" not in line
+        )
+        return subprocess.CompletedProcess(prefix, ssh_rc or 255, "", said.strip())
+    return subprocess.CompletedProcess(prefix, rc, out, stderr if rc else "")
+
+
 def ssh_probe(endpoint: SshEndpoint, timeout: int = 8) -> tuple[bool, str]:
     """One-shot SSH connection attempt. Returns (success, stderr_excerpt).
     Used as the real container-readiness signal."""
-    cmd = [*_ssh_command_prefix(endpoint), "echo", "ready"]
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        r = run_ssh(endpoint, "echo ready", timeout)
     except subprocess.TimeoutExpired:
         return False, "ssh probe timed out"
     except FileNotFoundError:
@@ -138,6 +284,61 @@ def ssh_probe(endpoint: SshEndpoint, timeout: int = 8) -> tuple[bool, str]:
     if r.returncode == 0 and "ready" in r.stdout:
         return True, ""
     return False, (r.stderr or r.stdout).strip()[:200]
+
+
+def pid1_start_ticks(endpoint: SshEndpoint) -> str:
+    """When the container's PID 1 started (/proc/1/stat field 22), or '' if
+    it could not be read. A restarted container gets a new PID 1, so this
+    changes even when the container is back before the next probe."""
+    # Drop everything up to the comm field's ") " first: comm may hold spaces.
+    cmd = "sed 's/^.*) //' /proc/1/stat | cut -d' ' -f20"
+    try:
+        r = run_ssh(endpoint, cmd, 15)
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        return ""
+    lines = (r.stdout or "").strip().splitlines()
+    if r.returncode != 0 or not lines or not lines[-1].strip().isdigit():
+        return ""
+    return lines[-1].strip()
+
+
+# ssh exits 255 on its own errors. Only errors raised before the remote
+# command starts are listed: a connection reset or closed mid-run can come
+# after the check already ran, and re-running it would hide that. Matching the
+# message too keeps a command that happens to exit 255 from being re-run.
+_SSH_TRANSPORT_ERROR_RE = re.compile(
+    r"^ssh: connect to host |Permission denied \(publickey"
+    r"|Connection (?:timed out|refused)|kex_exchange_identification"
+    r"|Could not resolve hostname",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _run_over_ssh(
+    endpoint: SshEndpoint, remote_cmd: str, timeout: int,
+    attempts: int = 3, retry_sleep: int = 10,
+) -> tuple[subprocess.CompletedProcess, list[str]]:
+    """Run a check over SSH, re-running it while ssh itself failed to connect.
+
+    CI saw `Connection timed out` and the SSH proxy's `Permission denied
+    (publickey)` on pods whose previous check had just passed over the same
+    endpoint; the check never ran, so its FAIL said nothing about the image.
+    Returns the last result plus one note per retried attempt, for the log.
+    Timeouts are not retried: the command did run."""
+    notes: list[str] = []
+    for attempt in range(1, attempts + 1):
+        r = run_ssh(endpoint, remote_cmd, timeout)
+        transport_error = (
+            r.returncode == 255 and _SSH_TRANSPORT_ERROR_RE.search(r.stderr or "")
+        )
+        if not transport_error or attempt == attempts:
+            return r, notes
+        notes.append(
+            f"ssh failed to connect (attempt {attempt}/{attempts}), retrying: "
+            f"{_strip_cr(r.stderr).strip()[:160]}"
+        )
+        time.sleep(retry_sleep)
+    return r, notes
 
 
 # ---------------------------------------------------------------------------
@@ -176,7 +377,7 @@ _TORCH_TAG_RE = re.compile(
 # runpod/comfyui variants that bake a prebuilt SageAttention wheel (see the
 # template's docker-bake.hcl). A new CUDA variant with a wheel belongs here too,
 # so a missing install fails instead of passing unnoticed.
-_SAGEATTENTION_IMAGE_RE = re.compile(r"\bcomfyui:\S*-cuda(?:12\.8|13\.0|13\.2)$")
+_SAGEATTENTION_IMAGE_RE = re.compile(r"\bcomfyui:\S*-cuda(?:12\.8|13\.0|13\.2|13\.3)$")
 
 # Image-tag markers for AMD ROCm runtimes. Matched BEFORE the torch regex
 # so that ROCm-pytorch images (which inherit from rocm/pytorch:* and keep
@@ -429,15 +630,16 @@ def run_cuda_check(
         return True, "(no GPU check for this image)"
     # First sageattn call JIT-compiles its Triton quantisation kernel.
     timeout = 180 if _image_ships_sageattention(image) else 90
-    ssh_cmd = [*_ssh_command_prefix(endpoint), cmd]
     try:
-        r = subprocess.run(ssh_cmd, capture_output=True, text=True, timeout=timeout)
+        # run_ssh, not a command on the ssh line: the proxy endpoint ignores
+        # that and the check would sit in an idle shell until the timeout.
+        r, notes = _run_over_ssh(endpoint, cmd, timeout)
     except subprocess.TimeoutExpired:
         return False, f"cuda check timed out after {timeout}s"
     except FileNotFoundError:
         return False, _SSH_BINARY_NOT_FOUND
-    combined = _strip_cr(r.stdout + r.stderr).strip()
-    return (r.returncode == 0), combined
+    combined = "\n".join([*notes, _strip_cr(r.stdout + r.stderr).strip()])
+    return (r.returncode == 0), combined.strip()
 
 
 # ---------------------------------------------------------------------------
@@ -477,8 +679,10 @@ def _sh_quote_list(values: tuple[str, ...] | list[str]) -> str:
 _TLS_PROBE = (
     # HEAD, not GET: this only has to validate the TLS chain against the
     # trust store, and pypi.org/simple/ is a ~50MB index that times out on a
-    # slow pod if downloaded in full.
-    "curl -fsS --max-time 30 -I https://pypi.org/simple/ -o /dev/null; "
+    # slow pod if downloaded in full. Retried: CI saw a pod's DNS miss
+    # pypi.org once; a trust-store failure still fails, just after retries.
+    "curl -fsS --max-time 30 --retry 3 --retry-all-errors --retry-delay 5 "
+    "-I https://pypi.org/simple/ -o /dev/null; "
     "echo 'https fetch ok'"
 )
 
@@ -615,7 +819,7 @@ def python_tls_check_command(
     whose application runs in a virtualenv with its own certifi.
     """
     program = (
-        "import ssl, sys, urllib.request\n"
+        "import ssl, sys, time, urllib.error, urllib.request\n"
         "import certifi\n"
         "bundle = certifi.where()\n"
         "print('certifi', certifi.__version__, bundle)\n"
@@ -634,9 +838,18 @@ def python_tls_check_command(
         "    sys.exit(1)\n"
         "print(f'certifi bundle clean ({len(revoked)} name(s) checked)')\n"
         "ctx = ssl.create_default_context(cafile=bundle)\n"
-        "with urllib.request.urlopen('https://pypi.org/simple/',\n"
-        "                            context=ctx, timeout=30) as r:\n"
-        "    assert r.status == 200, f'pypi returned {r.status}'\n"
+        # A network miss is retried; a certificate error is the finding.
+        "for attempt in range(1, 5):\n"
+        "    try:\n"
+        "        with urllib.request.urlopen('https://pypi.org/simple/',\n"
+        "                                    context=ctx, timeout=30) as r:\n"
+        "            assert r.status == 200, f'pypi returned {r.status}'\n"
+        "        break\n"
+        "    except urllib.error.URLError as e:\n"
+        "        if isinstance(e.reason, ssl.SSLError) or attempt == 4:\n"
+        "            raise\n"
+        "        print(f'pypi fetch failed ({e.reason}), retrying in 5s')\n"
+        "        time.sleep(5)\n"
         "print('https fetch via certifi ok')\n"
     )
     if venv_activate:
@@ -803,6 +1016,42 @@ def autoresearch_check_command(
     )
 
 
+def burn_check_command() -> str:
+    """Check what the Burn image adds on top of runpod/base, none of which the
+    pod needs to boot:
+
+    - `vulkaninfo --summary` lists an NVIDIA device, i.e. the Vulkan loader
+      finds the driver through the EGL ICD the image adds;
+    - the prebuilt starter prints `cuda: OK` and `vulkan: OK`: the same matmul
+      on each backend matches the CPU result. The output is grepped rather
+      than trusting the exit code alone, so a run that skipped a backend
+      still fails;
+    - `jupyter kernelspec list` has the evcxr `rust` kernel.
+
+    vulkaninfo and the starter run with VK_ICD_FILENAMES pinned to the EGL
+    ICD. The loader would otherwise also read the GLX ICD the toolkit mounts,
+    and on a host where that one works, a broken EGL ICD would go unnoticed.
+
+    The binary runs directly instead of through `cargo run`, so a stale build
+    fingerprint cannot turn the check into a multi-minute rebuild."""
+    return (
+        "set -eo pipefail; "
+        "export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/nvidia_egl_icd.json; "
+        "vulkaninfo --summary | tee /tmp/vulkaninfo.txt; "
+        "grep -qi 'deviceName.*nvidia' /tmp/vulkaninfo.txt "
+        "|| { echo 'vulkaninfo lists no NVIDIA device' >&2; exit 1; }; "
+        "/opt/burn-starter/target/release/burn-starter | tee /tmp/burn.txt; "
+        "grep -q '^cuda: OK' /tmp/burn.txt "
+        "|| { echo 'no cuda: OK from the starter' >&2; exit 1; }; "
+        "grep -q '^vulkan: OK' /tmp/burn.txt "
+        "|| { echo 'no vulkan: OK from the starter' >&2; exit 1; }; "
+        "jupyter kernelspec list | tee /tmp/kernels.txt; "
+        "grep -qE '^[[:space:]]*rust[[:space:]]' /tmp/kernels.txt "
+        "|| { echo 'no rust kernel in jupyter kernelspec list' >&2; exit 1; }; "
+        "echo 'burn starter ok'"
+    )
+
+
 # Series the Grafana dashboards resolve their template variables from
 # (`label_values(<series>, hostname)` in official-templates/pytorch-cluster/
 # config/dashboards). If one of these stops carrying a `hostname` label, the
@@ -929,16 +1178,17 @@ def run_simple_check(
     endpoint: SshEndpoint, command: str, timeout: int = 180,
 ) -> tuple[bool, str]:
     """Run one opt-in hygiene check over SSH. Returns (ok, output)."""
-    ssh_cmd = [*_ssh_command_prefix(endpoint), command]
     try:
-        r = subprocess.run(
-            ssh_cmd, capture_output=True, text=True, timeout=timeout,
+        r, notes = _run_over_ssh(endpoint, command, timeout)
+    except subprocess.TimeoutExpired as exc:
+        partial = _partial_output(exc)
+        return False, "\n".join(
+            filter(None, (partial, f"check timed out after {timeout}s"))
         )
-    except subprocess.TimeoutExpired:
-        return False, f"check timed out after {timeout}s"
     except FileNotFoundError:
         return False, _SSH_BINARY_NOT_FOUND
-    return (r.returncode == 0), _strip_cr(r.stdout + r.stderr).strip()
+    output = "\n".join([*notes, _strip_cr(r.stdout + r.stderr).strip()])
+    return (r.returncode == 0), output.strip()
 
 
 # ---------------------------------------------------------------------------
@@ -1002,14 +1252,11 @@ def run_jupyter_check(endpoint: SshEndpoint) -> tuple[bool, str]:
     when jupyter probe exited non-zero (server not running / wrong token
     / API not healthy)."""
     cmd = jupyter_check_command(config.JUPYTER_WAIT_TIMEOUT)
-    ssh_cmd = [*_ssh_command_prefix(endpoint), cmd]
     # SSH command has its own grace loop (JUPYTER_WAIT_TIMEOUT) plus a 10s
     # curl; pad the outer timeout to leave room for SSH handshake.
     outer_timeout = config.JUPYTER_WAIT_TIMEOUT + 30
     try:
-        r = subprocess.run(
-            ssh_cmd, capture_output=True, text=True, timeout=outer_timeout
-        )
+        r = run_ssh(endpoint, cmd, outer_timeout)
     except subprocess.TimeoutExpired:
         return False, f"jupyter check timed out after {outer_timeout}s"
     except FileNotFoundError:
@@ -1062,14 +1309,15 @@ def run_port_check(
     path: str = "/",
 ) -> tuple[bool, str]:
     """Run the in-pod fallback probe with live progress and a hard timeout."""
-    ssh_cmd = [
-        *_ssh_command_prefix(endpoint),
-        port_check_command(test_port, config.PORT_WAIT_TIMEOUT, path),
-    ]
+    remote_cmd = port_check_command(test_port, config.PORT_WAIT_TIMEOUT, path)
+    ssh_cmd = _ssh_command_prefix(endpoint)
+    if not endpoint.pty:
+        ssh_cmd.append(remote_cmd)
     outer_timeout = config.PORT_WAIT_TIMEOUT + 60
     try:
         proc = subprocess.Popen(
             ssh_cmd,
+            stdin=subprocess.PIPE if endpoint.pty else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -1078,6 +1326,16 @@ def run_port_check(
     except FileNotFoundError:
         return False, _SSH_BINARY_NOT_FOUND
     assert proc.stdout is not None
+    if endpoint.pty:
+        # See _pty_script: the proxy ignores a command argument.
+        assert proc.stdin is not None
+        # Left open until the session ends — see _run_pty.
+        proc.stdin.write(_pty_script(remote_cmd))
+        proc.stdin.flush()
+    # On a PTY the prompt and our own typing come first; stream only what
+    # the command printed, between the markers.
+    in_body = not endpoint.pty
+    pty_rc: Optional[int] = None
 
     timed_out = [False]
 
@@ -1094,8 +1352,16 @@ def run_port_check(
     last_line = ""
     try:
         for raw in iter(proc.stdout.readline, ""):
-            line = raw.rstrip("\n")
-            if line:
+            line = raw.rstrip("\r\n")
+            if endpoint.pty:
+                if line == _PTY_BEGIN:
+                    in_body = True
+                    continue
+                m = _PTY_RC_RE.match(line) if in_body else None
+                if m:
+                    pty_rc, in_body = int(m.group(1)), False
+                    continue
+            if line and in_body:
                 if on_line:
                     on_line(line)
                 last_line = line
@@ -1110,11 +1376,18 @@ def run_port_check(
         return False, f"port {test_port} check errored: {exc}"
     finally:
         watchdog.cancel()
+        if proc.stdin is not None:
+            try:
+                proc.stdin.close()
+            except (BrokenPipeError, OSError):
+                pass
 
     if timed_out[0]:
         return False, (
             f"port {test_port} check wall-clock timeout after {outer_timeout}s"
         )
+    if endpoint.pty:
+        return pty_rc == 0, last_line
     return proc.returncode == 0, last_line
 
 
@@ -1131,7 +1404,7 @@ def run_port_proxy_check(
 
     `headers` are added to the request, e.g. the password a service behind
     an auth proxy needs before it answers 200."""
-    url = f"https://{pod_id}-{test_port}.proxy.runpod.net{path}"
+    url = f"{config.proxy_url(pod_id, test_port)}{path}"
     deadline = time.monotonic() + config.PORT_PROXY_TIMEOUT
     lines = [f"GET {url}"]
     last_error = ""
@@ -1167,7 +1440,7 @@ def run_port_proxy_check(
 
 
 def run_jupyter_proxy_check(pod_id: str) -> tuple[bool, str]:
-    """Hit `https://<pod-id>-8888.proxy.runpod.net/api/status?token=admin`
+    """Hit `https://<pod-id>-8888.<proxy domain>/api/status?token=admin`
     from the test machine. Verifies that:
 
       1. Runpod's public proxy has the pod registered for port 8888.
@@ -1182,14 +1455,14 @@ def run_jupyter_proxy_check(pod_id: str) -> tuple[bool, str]:
     table for ~10–30s. Returns (ok, multi-line log).
     """
     url = (
-        f"https://{pod_id}-8888.proxy.runpod.net/api/status"
+        f"{config.proxy_url(pod_id, 8888)}/api/status"
         f"?token={config.JUPYTER_TEST_PASSWORD}"
     )
     # Same URL with the token stripped — used in log lines so we never
     # write the bearer token to stdout / CI logs. The real `url` (with
     # token) only ever goes to urlopen.
     redacted_url = (
-        f"https://{pod_id}-8888.proxy.runpod.net/api/status?token=<redacted>"
+        f"{config.proxy_url(pod_id, 8888)}/api/status?token=<redacted>"
     )
     deadline = time.monotonic() + config.JUPYTER_PROXY_TIMEOUT
     lines = [f"GET {redacted_url}"]
@@ -1229,34 +1502,141 @@ def run_jupyter_proxy_check(pod_id: str) -> tuple[bool, str]:
     return False, "\n".join(lines)
 
 
-def run_jupyter_static_check(pod_id: str) -> tuple[bool, str]:
+def run_jupyter_static_check(
+    pod_id: str, retries: int = 3, retry_sleep: int = 5,
+) -> tuple[bool, str]:
     """Hit a static asset through the public proxy.
 
     `/api/status` is served by a plain handler and stays 200 even when every
     StaticFileHandler route 500s — which is what tornado 6.5.9 did to
     jupyter_server (tornadoweb/tornado#3724) and what makes the Lab UI render
-    as a blank page. Only a static fetch covers that. Returns (ok, log).
+    as a blank page. Only a static fetch covers that. Retried because a single
+    proxy timeout is not that bug; the bug answers 500 on every attempt.
+    Returns (ok, log).
     """
-    url = f"https://{pod_id}-8888.proxy.runpod.net/static/favicons/favicon.ico"
+    url = f"{config.proxy_url(pod_id, 8888)}/static/favicons/favicon.ico"
     lines = [f"GET {url}"]
     err = ""
-    try:
-        req = urllib.request.Request(
-            url, headers={"User-Agent": "runpod-smoke-test/1.0"}
-        )
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            ctype = resp.headers.get("Content-Type", "")
-            lines.append(f"HTTP {resp.status} content-type={ctype}")
-            # A redirect to the login page would also be a 200, so reject HTML.
-            if resp.status == 200 and not ctype.startswith("text/html"):
-                return True, "\n".join(lines)
-            err = f"HTTP {resp.status} content-type={ctype}"
-    except urllib.error.HTTPError as e:
-        err = f"HTTP {e.code} {e.reason}"
-    except OSError as exc:
-        err = f"{type(exc).__name__}: {exc}"
+    for attempt in range(1, retries + 1):
+        try:
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "runpod-smoke-test/1.0"}
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                ctype = resp.headers.get("Content-Type", "")
+                lines.append(
+                    f"attempt #{attempt}: HTTP {resp.status} content-type={ctype}"
+                )
+                # A redirect to the login page would also be a 200, so reject HTML.
+                if resp.status == 200 and not ctype.startswith("text/html"):
+                    return True, "\n".join(lines)
+                err = f"HTTP {resp.status} content-type={ctype}"
+        except urllib.error.HTTPError as e:
+            err = f"HTTP {e.code} {e.reason}"
+            lines.append(f"attempt #{attempt}: {err}")
+        except OSError as exc:
+            err = f"{type(exc).__name__}: {exc}"
+            lines.append(f"attempt #{attempt}: {err}")
+        if attempt < retries:
+            time.sleep(retry_sleep)
     lines.append(f"FAIL: static asset not served ({err}) -- Lab UI renders blank")
     return False, "\n".join(lines)
+
+
+def foreign_origins(pod_id: str) -> list[str]:
+    """Origins the pod's Jupyter must refuse, attacker's view first.
+
+    The STO-1385 attack is a page on another pod behind the same proxy, so
+    the sibling pod's `:8888` and this pod's other ports go through the real
+    proxy domain, not only an unrelated site.
+    """
+    sibling = "zzzzzzzzzzzzzz" if pod_id != "zzzzzzzzzzzzzz" else "yyyyyyyyyyyyyy"
+    return [
+        config.proxy_url(sibling, 8888),
+        config.proxy_url(pod_id, 8188),
+        "https://evil.example",
+    ]
+
+
+def run_jupyter_origin_check(pod_id: str) -> tuple[bool, str]:
+    """Check Jupyter's origin allow list the way a browser meets it.
+
+    A token-authenticated request skips Jupyter's origin check, so the
+    `?token=` probe above passes whatever `allow_origin_pat` says. The
+    browser sends the token once and then rides the login cookie, and
+    cookie requests are origin-checked — for API calls (404 on refusal) and
+    kernel/terminal websockets (403) by the same rule. So: log in with the
+    token, then send `/api/status` with the cookie and an Origin. The pod's
+    own proxy origin must get 200 (else kernels never connect), and each of
+    `foreign_origins` must get Jupyter's 404 refusal (STO-1385). Returns
+    (ok, log).
+    """
+    base = config.proxy_url(pod_id, 8888)
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())
+    )
+    ua = {"User-Agent": "runpod-smoke-test/1.0"}
+
+    def status(origin: Optional[str], token: bool = False) -> int:
+        url = f"{base}/api/status"
+        if token:
+            url += f"?token={config.JUPYTER_TEST_PASSWORD}"
+        headers = {**ua, **({"Origin": origin} if origin else {})}
+        try:
+            with opener.open(urllib.request.Request(url, headers=headers), timeout=10) as resp:
+                return resp.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    lines = [f"origin checks against {base}/api/status (cookie auth)"]
+    try:
+        code = status(None, token=True)
+        lines.append(f"login with token: HTTP {code}")
+        if code != 200:
+            lines.append("FAIL: token login did not return 200")
+            return False, "\n".join(lines)
+        code = status(base)
+        lines.append(f"Origin {base}: HTTP {code}")
+        if code != 200:
+            lines.append(
+                "FAIL: the pod's own proxy origin is refused -- kernels and "
+                "terminals will not connect from the console"
+            )
+            return False, "\n".join(lines)
+        for foreign in foreign_origins(pod_id):
+            code = status(foreign)
+            lines.append(f"Origin {foreign}: HTTP {code}")
+            # Jupyter refuses an origin-checked API call with exactly 404;
+            # anything else (a proxy 502, a 500) proves nothing either way.
+            if code == 200:
+                lines.append("FAIL: a foreign origin is accepted -- allow list not applied")
+                return False, "\n".join(lines)
+            if code != 404:
+                lines.append(f"FAIL: expected Jupyter's 404 refusal, got HTTP {code}")
+                return False, "\n".join(lines)
+    except OSError as exc:
+        lines.append(f"FAIL: {type(exc).__name__}: {exc}")
+        return False, "\n".join(lines)
+    return True, "\n".join(lines)
+
+
+def jupyter_origin_diag_command() -> str:
+    """Shell snippet showing what the running Jupyter was given for origins.
+
+    Read from the Jupyter process itself, not the SSH session, whose env can
+    differ from what start.sh saw: whether RUNPOD_POD_ID reached it, and the
+    allow_origin flags it got. Only those flags are printed; the rest of the
+    command line carries the token.
+    """
+    return (
+        "pid=$(pgrep -o -f 'jupyter[- ]lab'); "
+        "if [ -z \"$pid\" ]; then echo 'no JupyterLab process'; else "
+        "echo \"jupyter pid $pid\"; "
+        "tr '\\0' '\\n' < /proc/$pid/environ | grep '^RUNPOD_POD_ID=' "
+        "|| echo 'RUNPOD_POD_ID not in jupyter env'; "
+        "tr '\\0' '\\n' < /proc/$pid/cmdline | grep -- '--ServerApp.allow_origin' "
+        "|| echo 'no allow_origin flags on jupyter command line'; fi"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1284,7 +1664,7 @@ def fetch_pod_logs_api(
         return None
     tail = tail or config.LOG_API_TAIL
     req = urllib.request.Request(
-        f"https://api.runpod.io/v2/pods/{pod_id}/logs?source={source}&tail={tail}",
+        f"{config.REST_URL}/pods/{pod_id}/logs?source={source}&tail={tail}",
         headers={
             "Authorization": f"Bearer {api_key}",
             "Accept": "text/event-stream",
@@ -1491,6 +1871,31 @@ _STARTUP_FAILURE_RE = re.compile(
 )
 
 
+# Start failures caused by the host, not the image. Each was seen in CI with
+# the same image passing on re-run: Runpod's registry token for the private
+# -dev repos briefly lacking pull scope, and a host out of kernel keyrings
+# (which runc reports as an OCI error, so this is checked before that rule).
+_HOST_START_FAILURE_RE = re.compile(
+    r"unauthorized to use image|access token has insufficient scopes"
+    r"|unable to create session key: disk quota exceeded",
+    re.IGNORECASE,
+)
+
+
+def host_start_failure(log_lines: Optional[list[str]]) -> str:
+    """Summarize a host-side container start failure, or '' if none.
+
+    Another host or a later retry round is the fix, so the caller reports
+    UNVERIFIED instead of FAIL. A registry problem that never clears still
+    fails the run once the retry rounds are used up."""
+    for line in log_lines or []:
+        match = _HOST_START_FAILURE_RE.search(line)
+        if match:
+            # Keep the matched cause: it sits past 200 chars in runc's errors.
+            return line[max(0, match.start() - 120):match.end()].strip()
+    return ""
+
+
 def container_startup_failure(log_lines: Optional[list[str]]) -> str:
     """Summarize a deterministic container-start failure, or '' if none.
 
@@ -1524,17 +1929,20 @@ _LOG_SCAN_ATTEMPTS = 3
 _LOG_SCAN_RETRY_SLEEP_SEC = 10
 
 
-def scan_pod_logs_for_errors(pod_id: str) -> tuple[bool, str]:
+def scan_pod_logs_for_errors(pod_id: str, tail: int = 0) -> tuple[bool, str]:
     """Scan container stdout for configured errors.
 
     Empty API responses are retried and then fail as unverified: every
     supported image emits boot logs, so zero lines cannot prove a clean boot.
+
+    `tail` overrides the default backfill window, for groups whose own steps
+    log enough to push the boot markers out of it.
     """
     if not api.load_api_key():
         return True, "(no API key — log scan skipped)"
     failures: list[str] = []
     for attempt in range(1, _LOG_SCAN_ATTEMPTS + 1):
-        lines = fetch_pod_logs_api(pod_id)
+        lines = fetch_pod_logs_api(pod_id, tail=tail)
         if lines:
             break
         failures.append(
@@ -1550,11 +1958,23 @@ def scan_pod_logs_for_errors(pod_id: str) -> tuple[bool, str]:
         )
 
     pattern = re.compile(config.LOG_ERROR_PATTERN, re.IGNORECASE)
-    matches = [line for line in lines if pattern.search(line)]
+    ignore = (
+        re.compile(config.LOG_ERROR_IGNORE, re.IGNORECASE)
+        if config.LOG_ERROR_IGNORE else None
+    )
+    ignored = sum(1 for line in lines if ignore and ignore.search(line))
+    matches = [
+        line for line in lines
+        if pattern.search(line) and not (ignore and ignore.search(line))
+    ]
+    skipped = (
+        f" ({ignored} expected line(s) ignored per LOG_ERROR_IGNORE)"
+        if ignored else ""
+    )
     if not matches:
-        return True, f"scanned {len(lines)} log lines — no error markers"
+        return True, f"scanned {len(lines)} log lines — no error markers{skipped}"
     report = [
-        f"scanned {len(lines)} log lines — "
+        f"scanned {len(lines)} log lines{skipped} — "
         f"{len(matches)} matched /{config.LOG_ERROR_PATTERN}/i:"
     ]
     report.extend(f"  {line}" for line in matches[:40])
@@ -1606,15 +2026,14 @@ def fetch_logs_via_ssh(
     if not smi_block:
         return None
     remote_cmd = "set +e; " + smi_block
-    cmd = [*_ssh_command_prefix(endpoint), remote_cmd]
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
+        r = run_ssh(endpoint, remote_cmd, 45)
     except subprocess.TimeoutExpired:
         return None
     except FileNotFoundError:
         return None
     if r.returncode == 0 and r.stdout.strip():
-        return _strip_cr(r.stdout)
+        return r.stdout
     return f"__SSH_FAILED__\nreturncode={r.returncode}\nstderr: {r.stderr.strip()[:400]}"
 
 

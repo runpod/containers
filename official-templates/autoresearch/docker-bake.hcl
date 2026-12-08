@@ -64,10 +64,23 @@ group "cuda1320" {
   ]
 }
 
+group "cuda1331" {
+  targets = [
+    for build in AUTORESEARCH_BUILDS :
+    "autoresearch-${build.ubuntu_name}-cuda${build.cuda_code}"
+    if build.cuda_code == "1331"
+  ]
+}
+
 target "autoresearch-base" {
+  inherits   = ["_oci-labels"]
   context    = "official-templates/autoresearch"
   dockerfile = "Dockerfile"
   platforms  = ["linux/amd64"]
+  labels = {
+    "org.opencontainers.image.title"       = "Runpod Autoresearch"
+    "org.opencontainers.image.description" = "Runpod image for autoresearch, Karpathy's autonomous ML research loop, built on runpod/base."
+  }
 }
 
 target "autoresearch-matrix" {

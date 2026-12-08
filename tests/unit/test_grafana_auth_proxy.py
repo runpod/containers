@@ -169,5 +169,32 @@ class NoLogin(ProxyTest):
         self.assertEqual(FakeGrafana.seen, [(f"/runpod-login?token={CLUSTER}", "runpod")])
 
 
+class Upstream(unittest.TestCase):
+    """The proxy forwards ?token= upstream, and a template's env can set
+    GRAFANA_UPSTREAM, so only a loopback host is taken."""
+
+    CASES = [
+        # (description, GRAFANA_UPSTREAM or None for unset, upstream used)
+        ("unset is Grafana on loopback", None, "127.0.0.1:3300"),
+        ("127.0.0.1 with another port is kept", "127.0.0.1:4000", "127.0.0.1:4000"),
+        ("localhost is kept", "localhost:3300", "localhost:3300"),
+        ("another host falls back", "evil.example:80", "127.0.0.1:3300"),
+        ("a host that starts with 127.0.0.1 falls back", "127.0.0.1.evil.example:80", "127.0.0.1:3300"),
+        ("a host that starts with localhost falls back", "localhost.evil.example:3300", "127.0.0.1:3300"),
+        ("another address falls back", "10.0.0.1:3300", "127.0.0.1:3300"),
+        ("empty falls back", "", "127.0.0.1:3300"),
+    ]
+
+    def test_only_loopback_is_taken(self):
+        for description, value, want in self.CASES:
+            with self.subTest(description):
+                env = {} if value is None else {"GRAFANA_UPSTREAM": value}
+                spec = importlib.util.spec_from_file_location("auth_proxy", PROXY)
+                proxy = importlib.util.module_from_spec(spec)
+                with mock.patch.dict(os.environ, env, clear=True), mock.patch("builtins.print"):
+                    spec.loader.exec_module(proxy)
+                self.assertEqual(proxy.UPSTREAM, want)
+
+
 if __name__ == "__main__":
     unittest.main()

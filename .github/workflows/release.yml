@@ -14,13 +14,11 @@ name: Build and Release
 # main tags and releases. Everything else — develop, a PR between two feature
 # branches, a manual run off main — goes to the private runpod/<repo>-dev.
 on:
-  # Directory globs (not individual files) so no build-relevant input — e.g.
-  # requirements.txt, pre_start.sh, start.sh — is missed. Pipeline-only (ci:)
-  # changes to the workflow/action files intentionally do NOT trigger a build.
+  # No `paths:` filter: `build-result` is a required check, and a required
+  # check that never starts pins the merge button at "Expected". `plan` does
+  # the path gating instead, so a PR that touches no family's paths (docs,
+  # pipeline-only ci: changes) builds nothing and still passes.
   pull_request:
-    paths:
-      - "official-templates/**"
-      - "container-template/**"
   push:
     branches: [main, develop]
   workflow_dispatch:
@@ -170,6 +168,17 @@ jobs:
       families: ${{ needs.plan.outputs.families }}
       run-functional-tests: true
 
+  vllm:
+    needs: plan
+    if: >-
+      !cancelled()
+      && needs.plan.result == 'success'
+      && contains(fromJSON(needs.plan.outputs.workflows), 'vllm')
+    uses: ./.github/workflows/vllm.yml
+    secrets: inherit
+    with:
+      families: ${{ needs.plan.outputs.families }}
+
   sandbox:
     needs: plan
     if: >-
@@ -199,7 +208,7 @@ jobs:
   # scan that fails on one image must not keep unrelated ones unreleased while
   # their images are already pushed.
   release:
-    needs: [plan, base, nvidia, rocm, comfyui, sandbox, k3s-node]
+    needs: [plan, base, nvidia, rocm, comfyui, vllm, sandbox, k3s-node]
     if: >-
       !cancelled()
       && github.event_name == 'push'
@@ -338,6 +347,17 @@ jobs:
           echo "::endgroup::"
           echo "path=${BODY}" >> "$GITHUB_OUTPUT"
 
+      # SBOMs uploaded by this family's build job: `sbom-<family>`, or one
+      # `sbom-<family>.<shard>` per matrix leg. The dot keeps pytorch from
+      # matching pytorch-cluster's artifacts.
+      - name: Download SBOMs
+        if: steps.gate.outputs.release == 'true'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: sbom-${{ matrix.family }}{,.*}
+          path: ${{ runner.temp }}/sbom
+          merge-multiple: true
+
       - name: Create tag and GitHub Release
         if: steps.gate.outputs.release == 'true'
         uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228
@@ -346,6 +366,9 @@ jobs:
           name: ${{ steps.v.outputs.tag }}
           target_commitish: ${{ github.sha }}
           body_path: ${{ steps.notes.outputs.path }}
+          files: |
+            ${{ runner.temp }}/sbom/*.spdx.json
+            ${{ runner.temp }}/sbom/*.cdx.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -368,3 +391,23 @@ jobs:
       && needs.release.result == 'success'
     uses: ./.github/workflows/cleanup.yml
     secrets: inherit
+
+  # The one check branch rules require from this workflow. The build jobs fan
+  # out per family and CUDA version, so their names differ from run to run and
+  # none of them can be required on its own. A skipped dependency (a family
+  # outside the plan, the gate on a PR into develop) is not a failure.
+  # always(), not !cancelled(): a skipped required check counts as passed, so
+  # in a cancelled run this job must still run and fail.
+  build-result:
+    needs: [pr-source-gate, plan, base, nvidia, rocm, comfyui, vllm, sandbox, k3s-node]
+    if: always()
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    steps:
+      - name: Fail if any dependency failed or was cancelled
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "${NEEDS}"
+          jq -e '[.[] | select(.result == "failure" or .result == "cancelled")] | length == 0' \
+            <<< "${NEEDS}" > /dev/null
