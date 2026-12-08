@@ -277,6 +277,8 @@ check_image() {
         "metrics port in extra args|must not set --metrics-export-port|RAY_START_EXTRA_ARGS=--num-cpus=1 --metrics-export-port=9999"
         "dashboard port in extra args, split form|must not set --dashboard-port|RAY_START_EXTRA_ARGS=--dashboard-port 9000"
         "dashboard port on the front door|RAY_DASHBOARD_PORT 8266 is already used by the dashboard front door|RAY_DASHBOARD_PORT=8266"
+        "dashboard port on vLLM|RAY_DASHBOARD_PORT 8000 is already used by vLLM|RAY_DASHBOARD_PORT=8000"
+        "metrics port on the inference API|RAY_METRICS_PORT 4000 is already used by the inference API (LiteLLM)|RAY_METRICS_PORT=4000"
         "metrics port on Prometheus|RAY_METRICS_PORT 9090 is already used by Prometheus|RAY_METRICS_PORT=9090"
         "metrics port on the dashboard port|RAY_METRICS_PORT $default_dashboard_port is already used by RAY_DASHBOARD_PORT|RAY_METRICS_PORT=$default_dashboard_port"
         "dashboard port on the GCS port|RAY_DASHBOARD_PORT 6379 is already used by RAY_GCS_PORT|RAY_DASHBOARD_PORT=6379"

@@ -83,6 +83,7 @@ declare -A port_owner=(
     [22]=SSH [8888]=Jupyter [8266]="the dashboard front door"
     [$DASHBOARD_AGENT_PORT]="the dashboard agent" [8889]="Grafana's token proxy"
     [3300]=Grafana [9090]=Prometheus [9100]=node_exporter [9400]=dcgm-exporter
+    [4000]="the inference API (LiteLLM)" [8000]=vLLM
 )
 for name in RAY_GCS_PORT RAY_DASHBOARD_PORT RAY_METRICS_PORT; do
     port=${!name}
