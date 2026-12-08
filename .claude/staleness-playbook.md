@@ -200,9 +200,17 @@ ComfyUI release pins in its own `manager_requirements.txt` (the build asserts th
 two agree). Read it from the release, do not guess, and do not reuse the
 neighbouring entry's value.
 
+`manager-patches/comfyui-manager.patch` applies to Manager 4.2.2 only, and does
+not apply to 4.5. Add a release only if its `manager_version` is one that
+`COMFYUI_VERSIONS` already uses. For a newer one, change no files for it and
+write in the notes that the release needs the Manager patch ported first.
+
 Shared pins (one each, across all ComfyUI versions), 12-char short SHAs:
 - `KJNODES_SHA`: latest default-branch commit of `kijai/ComfyUI-KJNodes`.
-- `CIVICOMFY_SHA`: latest default-branch commit of `MoonGoblinDev/Civicomfy`.
+- `CIVICOMFY_SHA`: **held at `555e984bbcb0`, do not bump.** Upstream rewrote
+  Civicomfy on 2026-12-04 and `patches/civicomfy.patch` does not apply to the
+  rewrite. Report newer commits in the notes; a person ports the patch and
+  lifts this hold.
 - `RUNPODDIRECT_SHA`: the commit the latest release tag (`v.X.Y.Z`) of `Madiator2011Work/ComfyUI-RunpodDirect` points at, not the latest default-branch commit. Keep the `# ComfyUI-RunpodDirect v.X.Y.Z` comment above the variable in sync.
 - `FILEBROWSER_VERSION` / `FILEBROWSER_SHA256`: latest stable release of
   FileBrowser Quantum, the same binary as the `filebrowser` family. Take
@@ -212,10 +220,12 @@ Shared pins (one each, across all ComfyUI versions), 12-char short SHAs:
 
 If only some pins moved, bump just those.
 
-The comfyui `README.md` does not spell out the ComfyUI, node, or filebrowser
-version, so a pin bump usually needs no README change. The only version-bearing
-part is the "Choosing a tag" table (torch x CUDA), which you are not changing.
-Leave the README unless that table becomes wrong.
+The comfyui `README.md` has a "ComfyUI version" table under "Choosing a tag"
+with one row per entry in `COMFYUI_VERSIONS`, newest first, and the sentence
+after it names the version to pick for a new pod. When you add a release, add
+its row and move that sentence to the newest version. The README does not name
+node or filebrowser versions, so those bumps need no README change. Leave the
+CUDA table alone: it follows `CUDA_TORCH_COMBINATIONS`, which you do not change.
 
 ## autoresearch
 
