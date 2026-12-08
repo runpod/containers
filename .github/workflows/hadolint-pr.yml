@@ -30,8 +30,12 @@ jobs:
             ignore: ""
           - dockerfile: official-templates/comfyui/Dockerfile
             ignore: "DL3008"
+          - dockerfile: official-templates/vllm/Dockerfile
+            ignore: "DL3006,DL3008"
           - dockerfile: official-templates/filebrowser/Dockerfile
             ignore: ""
+          - dockerfile: official-templates/burn/Dockerfile
+            ignore: "DL3006,DL3008"
           - dockerfile: official-templates/sandbox-ubuntu/Dockerfile
             ignore: "DL3006,DL3008"
           - dockerfile: official-templates/sandbox-openclaw/Dockerfile
@@ -52,7 +56,7 @@ jobs:
         uses: ./.github/actions/hadolint
         with:
           dockerfile: ${{ matrix.dockerfile }}
-          failure-threshold: warning
+          failure-threshold: style
           format: tty
           output-file: /dev/stdout
           ignore: ${{ matrix.ignore }}

@@ -66,14 +66,20 @@ if is_head_node; then
     # <pod-id>-8889.proxy.runpod.net, which Grafana's CSRF check must trust or
     # datasource queries fail with "origin not allowed". Derive it from the pod
     # id and export before supervisord starts so Grafana inherits it.
+    # Proxy base domain — override with RUNPOD_PROXY_BASE for dev pods
+    # (dev-proxy.runpod.net). Defaults to the production proxy. A template's
+    # env can set both, and this origin is one Grafana's CSRF check trusts, so
+    # only a Runpod proxy and a plain pod id are taken.
     if [[ -n "${RUNPOD_POD_ID:-}" ]]; then
-        # Proxy base domain — override with RUNPOD_PROXY_BASE for dev pods
-        # (e.g. dev-proxy.runpod.net). Defaults to the production proxy.
         proxy_base="${RUNPOD_PROXY_BASE:-proxy.runpod.net}"
-        grafana_host="${RUNPOD_POD_ID}-8889.${proxy_base}"
-        export GF_SERVER_ROOT_URL="https://${grafana_host}/"
-        export GF_SECURITY_CSRF_TRUSTED_ORIGINS="${grafana_host}"
-        log "grafana root_url = https://${grafana_host}/"
+        if [[ "$proxy_base" =~ ^(dev-)?proxy\.runpod\.net$ && "$RUNPOD_POD_ID" =~ ^[a-z0-9]+$ ]]; then
+            grafana_host="${RUNPOD_POD_ID}-8889.${proxy_base}"
+            export GF_SERVER_ROOT_URL="https://${grafana_host}/"
+            export GF_SECURITY_CSRF_TRUSTED_ORIGINS="${grafana_host}"
+            log "grafana root_url = https://${grafana_host}/"
+        else
+            log "warn: RUNPOD_POD_ID '${RUNPOD_POD_ID}' / RUNPOD_PROXY_BASE '${proxy_base}' is not a Runpod proxy host; leaving Grafana's root_url unset"
+        fi
     fi
 
     # No admin/admin: give the built-in admin account a random password so it

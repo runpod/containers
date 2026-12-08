@@ -5,11 +5,6 @@ variable "K3S_VERSION" {
   default = "v1.37.3+k3s1"
 }
 
-# Remove with the runc swap in k3s-node.sh once k3s bundles runc >= 1.4.3.
-variable "RUNC_VERSION" {
-  default = "v1.4.3"
-}
-
 # The apt package version of nvidia-container-toolkit and its libraries.
 variable "NVIDIA_CTK_VERSION" {
   default = "1.20.2-1"
@@ -20,9 +15,15 @@ group "default" {
 }
 
 target "k3s-node" {
+  inherits   = ["_oci-labels"]
   context    = "official-templates/k3s-node"
   dockerfile = "Dockerfile"
   platforms  = ["linux/amd64", "linux/arm64"]
+
+  labels = {
+    "org.opencontainers.image.title"       = "Runpod K8S cluster node"
+    "org.opencontainers.image.description" = "k3s agent image for Runpod K8S cluster pods: containerd, flannel, the NVIDIA Container Toolkit and WireGuard tools."
+  }
 
   args = {
     # Digest-pinned, so a rebuild without a change here yields the same OS layer.
@@ -32,9 +33,6 @@ target "k3s-node" {
     K3S_SHA256_AMD64 = "08ff1663d3e1aa392785c3d8928a33b296ccb6753037e00b490ce35a9810ec3c"
     K3S_SHA256_ARM64 = "7bbdc4f00188922273a26ab6309a9faa5ae197bd9665a2c30f9449a51693af84"
 
-    RUNC_VERSION      = RUNC_VERSION
-    RUNC_SHA256_AMD64 = "f6ae8efc0fa40079e1475e97cbe9d1bd3f106a28d6af78a11d9f1bd565515e60"
-    RUNC_SHA256_ARM64 = "633301e2e32f8a5ad54031aab4901eb00308bec677dd15faa2751e8f9dab5ca4"
 
     NVIDIA_CTK_VERSION = NVIDIA_CTK_VERSION
   }
