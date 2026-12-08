@@ -162,12 +162,22 @@ ignore:
       name: tar
       type: npm
       location: "/{usr/local/lib/node_modules/npm,app/node_modules/.pnpm/npm@*/node_modules/npm,usr/local/share/corepack/v1/pnpm/*/dist}/node_modules/tar/**"
+  - vulnerability: GHSA-343g-5v7x-x325
+    package:
+      name: tar
+      type: npm
+      location: "/{usr/local/lib/node_modules/npm,app/node_modules/.pnpm/npm@*/node_modules/npm,usr/local/share/corepack/v1/pnpm/*/dist}/node_modules/tar/**"
   - vulnerability: GHSA-3wwj-8j6r-q339
     package:
       name: tar
       type: npm
       location: "/{usr/local/lib/node_modules/npm,app/node_modules/.pnpm/npm@*/node_modules/npm,usr/local/share/corepack/v1/pnpm/*/dist}/node_modules/tar/**"
   - vulnerability: GHSA-4pf9-5fpx-xmr6
+    package:
+      name: tar
+      type: npm
+      location: "/{usr/local/lib/node_modules/npm,app/node_modules/.pnpm/npm@*/node_modules/npm,usr/local/share/corepack/v1/pnpm/*/dist}/node_modules/tar/**"
+  - vulnerability: GHSA-5qxq-cgm8-6j7r
     package:
       name: tar
       type: npm
