@@ -4,12 +4,13 @@
 # that env into a running Ray node before handing off to the container's CMD.
 #
 # It does exactly this, in order:
-#   1. enforce the contract ports (dashboard 8265, metrics 20217), and turn on
-#      Ray's token authentication with the cluster's shared secret;
+#   1. validate the dashboard and metrics ports (RAY_DASHBOARD_PORT,
+#      RAY_METRICS_PORT), and turn on Ray's token authentication with the
+#      cluster's shared secret;
 #   2. take the role from NODE_RANK (rank 0 is the head) and this node's
 #      address from its node-<NODE_RANK> entry in /etc/hosts;
 #   3. on a worker, wait with no deadline for the head GCS at node-0;
-#   4. `ray start` with the contract ports, plus $RAY_START_EXTRA_ARGS;
+#   4. `ray start` on those ports, plus $RAY_START_EXTRA_ARGS;
 #   5. on a worker, do 3 and 4 in the background and keep rejoining there:
 #      its raylet exits with the head, and a restarted head is a new cluster
 #      nothing else rejoins;
@@ -25,12 +26,10 @@
 # head's current address once it runs again.
 #
 # It does not install packages, write readiness markers, or probe the fabric.
-# The ports are fixed by the contract, so an override fails the boot instead
-# of being honoured.
+# Runpod reads the dashboard and metrics ports from this container's
+# RAY_DASHBOARD_PORT and RAY_METRICS_PORT, so Ray must start on exactly those.
 set -uo pipefail
 
-readonly CONTRACT_DASHBOARD_PORT=8265
-readonly CONTRACT_METRICS_PORT=20217
 readonly DASHBOARD_AGENT_PORT=52365
 
 log() { echo "[ray-entrypoint] $*"; }
@@ -58,16 +57,26 @@ fi
 [[ "$NODE_RANK" =~ ^[0-9]{1,5}$ ]] || die "NODE_RANK '$NODE_RANK' is not a node rank"
 export NODE_RANK=$((10#$NODE_RANK))
 
-# --- 1. Contract ports ------------------------------------------------------ #
-require_port() { # <var> <contract value>
-    local name=$1 want=$2 got=${!1:-$2}
-    [[ "$got" == "$want" ]] ||
-        die "$name is fixed at $want by the Ray cluster image contract (got '$got'). Remove the override and move your own service to a different port."
+# --- 1. Ports --------------------------------------------------------------- #
+# The dashboard and metrics ports are the image's defaults (8265, 20217) or a
+# port in 20000-32767: above Ray's worker ports (10002-19999), where a worker
+# that can't bind its gRPC port fails later, and below the kernel's ephemeral
+# range (32768+), where an outgoing connection can take the port first. That
+# band holds none of the ports the image or Ray itself binds, which Ray, started
+# before /start.sh, would otherwise take from nginx, Prometheus or Grafana. The
+# values reach a `bash -c` string in wait_for_head and the nginx config, so only
+# a plain port number gets that far.
+require_port() { # <var> <default>
+    local name=$1 default=$2 value=${!1:-$2}
+    if ! [[ "$value" =~ ^[0-9]{1,5}$ ]] || { ((10#$value != default)) && ((10#$value < 20000 || 10#$value > 32767)); }; then
+        die "$name '$value' is not $default or a port in 20000-32767"
+    fi
+    export "$name=$((10#$value))"
 }
-require_port RAY_DASHBOARD_PORT "$CONTRACT_DASHBOARD_PORT"
-require_port RAY_METRICS_PORT "$CONTRACT_METRICS_PORT"
+require_port RAY_DASHBOARD_PORT 8265
+require_port RAY_METRICS_PORT 20217
 
-# Not a contract port, but it reaches a `bash -c` string in wait_for_head, so
+# Not set by Runpod, but it reaches a `bash -c` string in wait_for_head, so
 # only a plain port number gets that far.
 gcs_port=${RAY_GCS_PORT:-6379}
 if ! [[ "$gcs_port" =~ ^[0-9]{1,5}$ ]] || ((10#$gcs_port < 1 || 10#$gcs_port > 65535)); then
@@ -75,16 +84,27 @@ if ! [[ "$gcs_port" =~ ^[0-9]{1,5}$ ]] || ((10#$gcs_port < 1 || 10#$gcs_port > 6
 fi
 gcs_port=$((10#$gcs_port))
 
+# Two Ray ports on one listener would pass wait_listening while one never bound.
+[[ "$RAY_DASHBOARD_PORT" != "$RAY_METRICS_PORT" ]] || die "RAY_DASHBOARD_PORT and RAY_METRICS_PORT are both $RAY_DASHBOARD_PORT"
+[[ "$gcs_port" != "$RAY_DASHBOARD_PORT" && "$gcs_port" != "$RAY_METRICS_PORT" ]] ||
+    die "RAY_GCS_PORT $gcs_port is also the dashboard or metrics port"
+
+# The ports go to Ray only from their variables, which Runpod reads.
 read -ra extra_args <<< "${RAY_START_EXTRA_ARGS:-}"
 for arg in "${extra_args[@]}"; do
     case "$arg" in
         --metrics-export-port | --metrics-export-port=*)
-            die "RAY_START_EXTRA_ARGS must not set --metrics-export-port: RAY_METRICS_PORT is fixed at $CONTRACT_METRICS_PORT" ;;
+            die "RAY_START_EXTRA_ARGS must not set --metrics-export-port: set RAY_METRICS_PORT instead" ;;
         --dashboard-port | --dashboard-port=*)
-            die "RAY_START_EXTRA_ARGS must not set --dashboard-port: RAY_DASHBOARD_PORT is fixed at $CONTRACT_DASHBOARD_PORT" ;;
+            die "RAY_START_EXTRA_ARGS must not set --dashboard-port: set RAY_DASHBOARD_PORT instead" ;;
         *) ;;
     esac
 done
+
+# The front door on 8266 proxies to the dashboard (ray-dashboard.conf). The
+# build wrote the image's default; a stale copy would point it at the wrong port.
+echo "set \$ray_dashboard 127.0.0.1:$RAY_DASHBOARD_PORT;" > /etc/nginx/ray-dashboard-address.conf ||
+    die "cannot write /etc/nginx/ray-dashboard-address.conf"
 
 # --- 1b. Token authentication ---------------------------------------------- #
 # Unauthenticated, the dashboard's API is job submission, i.e. remote code
@@ -152,7 +172,7 @@ for _ in $(seq 1 30); do
     sleep 2
 done
 [[ -n "$node_ip" ]] || die "$self is not in /etc/hosts, which should list every cluster member"
-log "role=$role node=$self node_ip=$node_ip num_nodes=${NUM_NODES:-?}"
+log "role=$role node=$self node_ip=$node_ip num_nodes=${NUM_NODES:-?} metrics_port=$RAY_METRICS_PORT"
 
 # The dashboard front door on 8266 (config/nginx/ray-dashboard.conf) is the
 # dashboard's public entrance, so it opens only on the head, the node that runs
@@ -171,7 +191,7 @@ fi
 
 common_args=(
     --node-ip-address="$node_ip"
-    --metrics-export-port="$CONTRACT_METRICS_PORT"
+    --metrics-export-port="$RAY_METRICS_PORT"
     --dashboard-agent-listen-port="$DASHBOARD_AGENT_PORT"
 )
 
@@ -241,15 +261,15 @@ EOF
     fi
 
     # --- 4. Start the head ---------------------------------------------- #
-    log "starting Ray head: gcs :$gcs_port, dashboard 0.0.0.0:$CONTRACT_DASHBOARD_PORT, metrics :$CONTRACT_METRICS_PORT"
+    log "starting Ray head: gcs :$gcs_port, dashboard 0.0.0.0:$RAY_DASHBOARD_PORT, metrics :$RAY_METRICS_PORT"
     ray start --head \
         --port="$gcs_port" \
         --dashboard-host=0.0.0.0 \
-        --dashboard-port="$CONTRACT_DASHBOARD_PORT" \
+        --dashboard-port="$RAY_DASHBOARD_PORT" \
         "${common_args[@]}" "${extra_args[@]}" ||
         die "ray start --head failed; see /tmp/ray/session_latest/logs"
-    wait_listening "$CONTRACT_DASHBOARD_PORT" "Ray dashboard"
-    wait_listening "$CONTRACT_METRICS_PORT" "Ray metrics endpoint"
+    wait_listening "$RAY_DASHBOARD_PORT" "Ray dashboard"
+    wait_listening "$RAY_METRICS_PORT" "Ray metrics endpoint"
     log "Ray head started"
     exec "${tini[@]}" "$@"
 fi

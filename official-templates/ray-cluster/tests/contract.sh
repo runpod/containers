@@ -4,8 +4,9 @@
 # topology env and checks the image contract.
 #
 #   1. the contract label and ENTRYPOINT are present;
-#   2. a port override (env or RAY_START_EXTRA_ARGS) fails the boot with an
-#      error naming the variable;
+#   2. a dashboard or metrics port outside the default or 20000-32767, one
+#      that collides, or one set through RAY_START_EXTRA_ARGS, fails the boot
+#      with an error naming the variable;
 #   3. a pod with no NODE_RANK boots its CMD without Ray; on the inference
 #      variant, a head whose LITELLM_MASTER_KEY is unset or is the Ray token
 #      or JUPYTER_PASSWORD serves nothing (STO-1388);
@@ -16,8 +17,9 @@
 #      must run its CMD meanwhile, and must join once node-0 is added. Then:
 #      the head dashboard's /api/gcs_healthz reports success and its State
 #      API node list ($NODES_PATH) has both nodes ALIVE at their addresses,
-#      and both serve Ray metrics on 20217. The dashboard and metrics checks
-#      run from the worker.
+#      and both serve Ray metrics. The cluster runs on moved dashboard and
+#      metrics ports, so every check below also proves an override is honoured.
+#      The dashboard and metrics checks run from the worker.
 #   5. Ray token auth: the dashboard reports token mode; its API answers 401
 #      with no token and 403 with a wrong one (the head's JUPYTER_PASSWORD,
 #      which RAY_DASHBOARD_PASSWORD outranks), and 200 with the bearer token;
@@ -39,10 +41,12 @@
 set -euo pipefail
 
 readonly CONTRACT=v1
-readonly DASHBOARD_PORT=8265
+# The formation runs on moved dashboard and metrics ports (the defaults are
+# 8265 and 20217), so every check below also proves an override is honoured.
+readonly DASHBOARD_PORT=20205
 # nginx's browser front door to the dashboard (config/nginx/ray-dashboard.conf).
 readonly FRONT_PORT=8266
-readonly METRICS_PORT=20217
+readonly METRICS_PORT=20227
 readonly AGENT_PORT=52365
 # The cluster token: the head gets it as RAY_DASHBOARD_PASSWORD, the worker as
 # JUPYTER_PASSWORD. The head's own JUPYTER_PASSWORD is the wrong token.
@@ -255,8 +259,15 @@ check_image() {
     # 2. Boot input. Refusals, one row each: <description>|<error the boot
     # must report>|<env>... All are refused before Ray starts.
     local refusals=(
-        "metrics port override|RAY_METRICS_PORT is fixed at $METRICS_PORT|RAY_METRICS_PORT=8080"
-        "dashboard port override|RAY_DASHBOARD_PORT is fixed at $DASHBOARD_PORT|RAY_DASHBOARD_PORT=8266"
+        "metrics port below the band|RAY_METRICS_PORT '8080' is not 20217 or a port in 20000-32767|RAY_METRICS_PORT=8080"
+        "dashboard port on the front door|RAY_DASHBOARD_PORT '8266' is not 8265 or a port in 20000-32767|RAY_DASHBOARD_PORT=8266"
+        "dashboard port in Ray's worker port range|RAY_DASHBOARD_PORT '15000' is not|RAY_DASHBOARD_PORT=15000"
+        "metrics port in the ephemeral range|RAY_METRICS_PORT '40000' is not|RAY_METRICS_PORT=40000"
+        "metrics port above 65535|RAY_METRICS_PORT '99999999999999999999' is not|RAY_METRICS_PORT=99999999999999999999"
+        "metrics port command injection|RAY_METRICS_PORT '20217; id' is not|RAY_METRICS_PORT=20217; id"
+        "dashboard port nginx directive injection|RAY_DASHBOARD_PORT '8265; include /etc/passwd' is not|RAY_DASHBOARD_PORT=8265; include /etc/passwd"
+        "dashboard and metrics on one port|RAY_DASHBOARD_PORT and RAY_METRICS_PORT are both 20300|RAY_DASHBOARD_PORT=20300|RAY_METRICS_PORT=20300"
+        "GCS on the metrics port|RAY_GCS_PORT 20217 is also the dashboard or metrics port|RAY_GCS_PORT=20217"
         "metrics port in extra args|must not set --metrics-export-port|RAY_START_EXTRA_ARGS=--num-cpus=1 --metrics-export-port=9999"
         "dashboard port in extra args, split form|must not set --dashboard-port|RAY_START_EXTRA_ARGS=--dashboard-port 9000"
         "GCS port 0, below range|is not a TCP port|RAY_GCS_PORT=0"
@@ -278,6 +289,8 @@ check_image() {
 
     # Acceptances, one row each: <description>|<line the boot must log>|<env>...
     local accepts=(
+        "metrics port moved to the band's lower bound|metrics_port=20000|RAY_METRICS_PORT=20000|RAY_DASHBOARD_PASSWORD=$TOKEN"
+        "dashboard and metrics ports moved to the band's upper bound|metrics_port=32767|RAY_DASHBOARD_PORT=32766|RAY_METRICS_PORT=32767|RAY_DASHBOARD_PASSWORD=$TOKEN"
         "GCS port 1, lower bound|GCS at node-0:1|RAY_GCS_PORT=1|RAY_DASHBOARD_PASSWORD=$TOKEN"
         "GCS port 65535, upper bound|GCS at node-0:65535|RAY_GCS_PORT=65535|RAY_DASHBOARD_PASSWORD=$TOKEN"
         "GCS port leading zeros dropped|GCS at node-0:80|RAY_GCS_PORT=00080|RAY_DASHBOARD_PASSWORD=$TOKEN"
@@ -322,7 +335,8 @@ check_image() {
     # its node-<rank> hostname, as on Runpod (the inherited monitoring stack
     # keys the head off it).
     docker network create --subnet "$SUBNET" "$run_id" > /dev/null
-    local topo=(-e NUM_NODES=2 --shm-size=1g --network "$run_id")
+    local topo=(-e NUM_NODES=2 -e RAY_DASHBOARD_PORT="$DASHBOARD_PORT" -e RAY_METRICS_PORT="$METRICS_PORT"
+        --shm-size=1g --network "$run_id")
 
     # The worker starts while the head isn't running: node-0 is not in its
     # /etc/hosts yet. It must wait, not exit or start Ray, and run its CMD
