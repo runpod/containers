@@ -9,8 +9,8 @@ Covered families: **pytorch**, **comfyui**, **autoresearch**, **burn**, **base**
 **pytorch-cluster**, **ray-cluster** (detection only), **filebrowser**,
 **k3s-node**, **vllm**, and the four sandboxes (**sandbox-ubuntu**,
 **sandbox-browser**, **sandbox-harbor**, **sandbox-openclaw**). That is the list of families in
-`.github/families.yml`; ignore the other two, **rocm** and **nvidia-pytorch**,
-which track upstream vendor images by hand, and leave **base**'s CUDA list
+`.github/families.yml`; ignore **rocm**, which tracks upstream
+vendor images by hand, and leave **base**'s CUDA list
 human-owned as well (see its section). Components pinned *inside* a family, such
 as Ray and vLLM inside ray-cluster, belong to that family's section rather than
 to this list.
@@ -503,9 +503,9 @@ overlaps a bump, the PR body. After your family's own section, walk the
 entries that belong to your family, the way that section walks pins:
 
 - An entry is yours when its comment names your family or its image, or its
-  `location:` is a path only your image has. The rocm and nvidia-pytorch
-  entries (and any that name no family) belong to the **base** run: both of
-  those families build base's Dockerfile, and nothing else checks them.
+  `location:` is a path only your image has. The rocm entries (and any that
+  name no family) belong to the **base** run: rocm builds base's Dockerfile,
+  and nothing else checks them.
 - Each entry, or group of entries under one comment, ends with a review
   trigger ("Review when ...", "Review on ...", "Review with ..."). Check it
   against its upstream with the tools above: `gh release list` / `gh release

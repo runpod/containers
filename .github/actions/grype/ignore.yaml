@@ -4,15 +4,6 @@
 # once a fixed image is available.
 
 ignore:
-  # ffmpeg 62.x bundled in nvcr.io/nvidia/pytorch, not the apt ffmpeg we install
-  # and not a pip package. The advisory's only fix is an upstream commit, so no
-  # release carries it and there is nothing to upgrade to. Review on the next
-  # bump of the NVIDIA base image.
-  - vulnerability: CVE-2026-75146
-    package:
-      name: ffmpeg
-      type: binary
-
   # FFmpeg 9.0.2 bundled in wheels: av 19.0.2 (av.libs/, required by ComfyUI)
   # and opencv-python(-headless) 5.1.0.95 (opencv_python*.libs/). Fixed in
   # FFmpeg 9.1, but no release of either wheel bundles it yet; both are the

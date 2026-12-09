@@ -578,8 +578,7 @@ GPU_CATALOG: list[dict] = []
 # Per-group fallback CUDA version, populated in main() from the
 # `min_cuda_version:` manifest field. Looked up by `pod.create_pod` ONLY
 # when `instances.detect_cuda_version(image)` returns None (i.e. image
-# tag has no embedded CUDA — NGC `nvidia-pytorch:25.11` and similar
-# opaque tags).
+# tag has no embedded CUDA — opaque upstream tags such as `25.11`).
 #
 # Despite the "min" naming (which matches the API's underlying
 # `--min-cuda-version` flag), this field is a FALLBACK, not an override:

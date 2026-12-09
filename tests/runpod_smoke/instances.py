@@ -36,7 +36,7 @@ def detect_cuda_version(image: str) -> Optional[str]:
         runpod/comfyui:cuda13.0                 -> '13.0'
         runpod/base:...-rocm644-...             -> None
         runpod/base:...-ubuntu2404              -> None
-        runpod/nvidia-pytorch:...-25.11         -> None (NGC tag, unknown CUDA)
+        <upstream image>:25.11                  -> None (opaque tag, unknown CUDA)
 
     Used to populate `--min-cuda-version` so Runpod's scheduler only places
     the pod on a host whose driver supports that CUDA version. Without this,
