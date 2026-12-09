@@ -102,8 +102,7 @@ needs a password. Without its password a service does not start, and the pod
 log says why. Passwords are never logged.
 
 Any nonblank password is accepted, including passwords for users created in
-FileBrowser. Short passwords are easier to guess on these public URLs: use at
-least 12 characters. Startup warns when either service password is shorter.
+FileBrowser. Use a long, unique password for each public URL.
 
 | port | service | password variable | without a password |
 |---|---|---|---|

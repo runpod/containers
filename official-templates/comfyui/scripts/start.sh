@@ -31,7 +31,6 @@ SYSTEM_PYTHON="/usr/bin/python3.12"
 AUTH_PROXY_RESTART_DELAY=5
 AUTH_PROXY_MAX_FAST_FAILURES=5
 AUTH_PROXY_FAST_FAILURE_SECONDS=30
-PASSWORD_RECOMMENDED_MIN_LENGTH=12
 
 # ---------------------------------------------------------------------------- #
 #                          Function Definitions                                  #
@@ -199,18 +198,6 @@ password_absence_reason() {
     [[ "${1:-}" != *[![:space:]]* ]]
 }
 
-# Short passwords remain valid, but public service URLs make them easier to guess.
-warn_if_password_short() {
-    local name="$1" value="$2"
-    if [ "${#value}" -lt "$PASSWORD_RECOMMENDED_MIN_LENGTH" ]; then
-        echo "============================================="
-        echo "  WARNING: $name is shorter than $PASSWORD_RECOMMENDED_MIN_LENGTH characters."
-        echo "  Short passwords are easier to guess on public service URLs."
-        echo "  Use at least $PASSWORD_RECOMMENDED_MIN_LENGTH characters."
-        echo "============================================="
-    fi
-}
-
 # FileBrowser always requires a login: FILEBROWSER_PASSWORD is the admin
 # password. FileBrowser requires a nonblank value.
 start_filebrowser() {
@@ -218,7 +205,6 @@ start_filebrowser() {
         filebrowser_not_started "$PASSWORD_ABSENCE_REASON"
         return 0
     fi
-    warn_if_password_short FILEBROWSER_PASSWORD "$FILEBROWSER_PASSWORD"
 
     local config="$FILEBROWSER_CONFIG"
     if [ ! -s "$FILEBROWSER_DB" ] && [ -s "$CLASSIC_FILEBROWSER_DB" ]; then
@@ -254,7 +240,6 @@ resolve_comfyui_auth() {
         COMFYUI_OFF_REASON="$PASSWORD_ABSENCE_REASON"
     else
         COMFYUI_AUTH_MODE=proxy
-        warn_if_password_short COMFYUI_PASSWORD "$COMFYUI_PASSWORD"
     fi
 }
 
