@@ -20,7 +20,7 @@ name: Grype Ignore Audit
 on:
   schedule:
     - cron: "0 5 * * 1" # Mondays 05:00 UTC, ahead of the staleness scraper.
-  # TEST HARNESS: a push to this branch behaves like the weekly schedule.
+  # TEST HARNESS: a push to this branch behaves like the weekly schedule (trigger PR).
   push:
     branches: [test/grype-ignore-audit-e2e]
   workflow_dispatch:
