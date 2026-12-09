@@ -220,4 +220,31 @@ if [ "${1:-}" = agent ] && [ -n "${NODE_ADDR:-}" ]; then
   echo "k3s-node: cluster network $node_ip on $node_iface" >&2
 fi
 
+# runc: k3s v1.37.2+k3s1 bundles runc 1.4.2, below the security minimum 1.4.4. A bundled tool
+# (ctr) makes k3s unpack its data dir; then our runc (Dockerfile, RUNC_VERSION) replaces its runc,
+# which k3s's containerd finds first. REMOVE this block, and the runc download in the Dockerfile,
+# once a k3s release bundles runc >= 1.4.4.
+# Every step must succeed, ending with the pinned version in place: otherwise k3s would run its
+# pods on the bundled runc, so the entrypoint exits instead.
+runc_fail() {
+  echo "k3s-node: runc: $1; not starting k3s on the bundled runc" >&2
+  exit 1
+}
+runc_want="$(cat /usr/local/lib/k3s-node/runc.version)" || runc_fail "no pinned runc version"
+[ -n "$runc_want" ] || runc_fail "the pinned runc version is empty"
+[ -x /usr/local/lib/k3s-node/runc ] || runc_fail "the pinned runc is missing"
+/bin/k3s ctr --version >/dev/null || runc_fail "k3s could not unpack its data dir"
+# k3s runs from data/<hash>/bin of its own build; the data/current link names only the last
+# unpack, and a kept data dir can hold other builds. So every unpacked build gets the pinned runc.
+runc_dirs=0
+for k3s_bin in /var/lib/rancher/k3s/data/*/bin; do
+  if [ ! -d "$k3s_bin" ] || [ -L "${k3s_bin%/bin}" ]; then continue; fi
+  install -m 0755 /usr/local/lib/k3s-node/runc "$k3s_bin/runc" || runc_fail "install into $k3s_bin failed"
+  runc_have="$("$k3s_bin/runc" --version | sed -n 's/^runc version //p')"
+  [ "$runc_have" = "$runc_want" ] || runc_fail "$k3s_bin/runc is version '$runc_have', want $runc_want"
+  runc_dirs=$((runc_dirs + 1))
+done
+[ "$runc_dirs" -gt 0 ] || runc_fail "k3s did not unpack a data dir"
+echo "k3s-node: runc $runc_want (replaces the bundled runc)" >&2
+
 exec /bin/k3s "$@"
