@@ -20,6 +20,9 @@ name: Grype Ignore Audit
 on:
   schedule:
     - cron: "0 5 * * 1" # Mondays 05:00 UTC, ahead of the staleness scraper.
+  # TEST HARNESS: a push to this branch behaves like the weekly schedule.
+  push:
+    branches: [test/grype-ignore-audit-e2e]
   workflow_dispatch:
     inputs:
       publish:
@@ -42,7 +45,8 @@ permissions: {}
 
 env:
   PR_REVIEWER: bohdankanarskyi-runpod
-  LABEL: grype-ignore-audit
+  LABEL: grype-ignore-audit-test
+  BASE: test/grype-ignore-audit-e2e
   IGNORE_FILE: .github/actions/grype/ignore.yaml
   # Keep in step with the grype action, so the audit sees what the gate sees.
   GRYPE_VERSION: "0.114.0"
@@ -68,7 +72,7 @@ jobs:
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           # The schedule fires on main; what we audit is develop's ignore file.
-          ref: ${{ github.event_name == 'pull_request' && github.sha || 'develop' }}
+          ref: ${{ github.event_name == 'pull_request' && github.sha || env.BASE }}
           persist-credentials: false
           # Release tags and develop's history: has develop changed a family
           # since its release, and which develop build contains that change.
@@ -85,6 +89,8 @@ jobs:
         run: |
           set -euo pipefail
           targets="$(python3 .github/scripts/grype_ignore_audit.py targets)"
+          # TEST HARNESS: scan k3s-node as released (k3s v1.37.2), not develop's build.
+          targets="$(jq -c 'map(if .family == "k3s-node" then .dev_run = null | .dev_artifacts = [] | .error = null else . end)' <<< "$targets")"
           echo "expected=$(jq -c . <<< "$targets")" >> "$GITHUB_OUTPUT"
           # A PR only checks the plumbing: the SBOM sources (release or
           # develop), plus the small sandbox-ubuntu image for the registry
@@ -123,7 +129,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
-          ref: ${{ github.event_name == 'pull_request' && github.sha || 'develop' }}
+          ref: ${{ github.event_name == 'pull_request' && github.sha || env.BASE }}
           persist-credentials: false
           sparse-checkout: .github/actions/grype
 
@@ -272,7 +278,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
-          ref: ${{ github.event_name == 'pull_request' && github.sha || 'develop' }}
+          ref: ${{ github.event_name == 'pull_request' && github.sha || env.BASE }}
           fetch-depth: 0
           # Only the publish step pushes; nothing else here needs the token.
           persist-credentials: ${{ github.event_name != 'pull_request' }}
@@ -351,11 +357,11 @@ jobs:
       - name: Open, update or close the prune PR
         if: >-
           steps.classify.outputs.complete == 'true'
-          && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish))
+          && (github.event_name == 'schedule' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish))
         env:
           GH_TOKEN: ${{ github.token }}
           PR_TOKEN: ${{ secrets.RELEASE_PAT }}
-          BRANCH: grype-ignore-audit/prune
+          BRANCH: grype-ignore-audit-test/prune
           REPLACE_FILE: ${{ env.IGNORE_FILE }}
           REPLACE_WITH: ${{ runner.temp }}/report/ignore.yaml
           PR_JSON: ${{ runner.temp }}/report/pr.json
@@ -366,7 +372,7 @@ jobs:
     needs: report
     if: >-
       needs.report.result == 'success'
-      && (github.event_name == 'schedule'
+      && (github.event_name == 'schedule' || github.event_name == 'push'
           || (github.event_name == 'workflow_dispatch' && inputs.fix))
     runs-on: blacksmith-4vcpu-ubuntu-2404 # On the org IP allow list; ubuntu-latest is not.
     timeout-minutes: 60
@@ -375,13 +381,13 @@ jobs:
       contents: read
       pull-requests: read
     env:
-      BRANCH: grype-ignore-audit/fix
+      BRANCH: grype-ignore-audit-test/fix
       ALLOWED_PATHS: official-templates/ .github/actions/grype/ignore.yaml
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
-          ref: develop
+          ref: ${{ env.BASE }}
           persist-credentials: false
           fetch-depth: 0
 
@@ -535,7 +541,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
-          ref: develop
+          ref: ${{ env.BASE }}
           fetch-depth: 0
 
       - name: Download the agent's result
@@ -556,7 +562,7 @@ jobs:
         # reading the diff (docs/RELEASE.md, Repository requirements).
         env:
           GH_TOKEN: ${{ github.token }}
-          BRANCH: grype-ignore-audit/fix
+          BRANCH: grype-ignore-audit-test/fix
           PATCH: ${{ runner.temp }}/fix/changes.patch
           PR_JSON: ${{ runner.temp }}/fix/pr.json
           AUDIT_JSON: ${{ runner.temp }}/report/audit.json

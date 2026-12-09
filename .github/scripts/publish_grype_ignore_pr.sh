@@ -37,6 +37,7 @@ PR_TOKEN="${PR_TOKEN:-}"
 PR_REVIEWER="${PR_REVIEWER:-}"
 DRAFT="${DRAFT:-false}"
 IGNORE_FILE=.github/actions/grype/ignore.yaml
+BASE="${BASE:-develop}"
 
 # A push made with GITHUB_TOKEN starts no workflow, so with PR_TOKEN set every
 # push uses it instead. The empty value drops checkout's header first.
@@ -101,7 +102,7 @@ if [ -n "$number" ]; then
   # PR overwrites REPLACE_FILE right after, so develop's side of it is fine.
   strategy=()
   [ -n "$REPLACE_FILE" ] && strategy=(-X theirs)
-  if ! git merge --quiet --no-edit "${strategy[@]}" origin/develop; then
+  if ! git merge --quiet --no-edit "${strategy[@]}" "origin/${BASE}"; then
     git merge --abort || true
     echo "::error::${BRANCH}: #${number} conflicts with develop; resolve it by hand"
     exit 1
@@ -111,7 +112,7 @@ else
   if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
     push --delete "$BRANCH"
   fi
-  git checkout --force --quiet -B "$BRANCH" origin/develop
+  git checkout --force --quiet -B "$BRANCH" "origin/${BASE}"
 fi
 
 if [ -n "$REPLACE_FILE" ]; then
@@ -125,7 +126,7 @@ elif ! git apply --3way --index "$PATCH"; then
 fi
 
 # Re-check the PR as a whole against develop, renames split, before pushing.
-applied="$(git diff --cached --name-only --no-renames origin/develop | outside_allowed)"
+applied="$(git diff --cached --name-only --no-renames "origin/${BASE}" | outside_allowed)"
 if [ -n "$applied" ]; then
   echo "::error::${BRANCH}: the PR would change paths outside '${ALLOWED_PATHS}':"
   printf '%s\n' "$applied" | sed 's/^/  /'
@@ -134,8 +135,8 @@ fi
 
 if [ -n "$AUDIT_JSON" ]; then
   before="$(mktemp)"
-  git show "origin/develop:${IGNORE_FILE}" > "$before"
-  rebuilt="$(git diff --cached --name-only --no-renames origin/develop |
+  git show "origin/${BASE}:${IGNORE_FILE}" > "$before"
+  rebuilt="$(git diff --cached --name-only --no-renames "origin/${BASE}" |
     python3 .github/scripts/plan_families.py --changed-files - 2>/dev/null)"
   if ! python3 .github/scripts/grype_ignore_audit.py check-fix --before "$before" \
       --after "$IGNORE_FILE" --audit "$AUDIT_JSON" --rebuilt "$rebuilt"; then
@@ -144,7 +145,7 @@ if [ -n "$AUDIT_JSON" ]; then
   fi
 fi
 
-if git diff --cached --quiet origin/develop; then
+if git diff --cached --quiet "origin/${BASE}"; then
   if [ -n "$number" ]; then
     gh pr comment "$number" --body "The latest audit found nothing left to change here; closing." >/dev/null
     gh pr close "$number" --delete-branch >/dev/null
@@ -181,7 +182,7 @@ draft=()
 if [ -z "$PR_TOKEN" ]; then
   echo "::notice::opened with GITHUB_TOKEN: no checks run until someone pushes, or closes and reopens it"
 fi
-url="$(GH_TOKEN="${PR_TOKEN:-$GH_TOKEN}" gh pr create "${draft[@]}" --base develop \
+url="$(GH_TOKEN="${PR_TOKEN:-$GH_TOKEN}" gh pr create "${draft[@]}" --base "$BASE" \
   --head "$BRANCH" --title "$title" --body-file "$body")"
 number="${url##*/}"
 gh pr edit "$number" --add-label "$LABEL" >/dev/null
