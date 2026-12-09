@@ -308,7 +308,9 @@ def unproven_removals(
     A fix PR proves a deletion only through the Grype step of the families it
     rebuilds. A rule that also matched images of another family would be
     dropped there with nothing scanning it, so it must stay. A deleted rule
-    the audit never listed (it matched nothing still in use) is refused too.
+    the audit never listed is refused too, unless the audit found it unused:
+    the prune PR deletes those anyway, and an earlier week's fix commit on the
+    open branch may have deleted one that has since gone unused.
     """
     kept = {rule_key(e.rule) for g in parse_ignore(after) for e in g.entries}
     if not audit.get("complete"):
@@ -316,7 +318,7 @@ def unproven_removals(
                 if rule_key(e.rule) not in kept]
         return [f"{label}: the audit was incomplete, so which families need it is unknown"
                 for label in gone]
-    seen = {it["key"]: it for kind in ("gating", "quiet") for it in audit.get(kind, [])}
+    seen = {it["key"]: it for kind in ("gating", "quiet", "unused") for it in audit.get(kind, [])}
     bad = []
     for g in parse_ignore(before):
         for e in g.entries:
@@ -481,9 +483,13 @@ def targets(families_file: Path, develop: str = "origin/develop") -> list[dict]:
                 entry["images"] = [f"{spec['image_repo']}:{t['name']}" for t in tags]
 
         paths = family_paths(family)
-        changed = rel is None or git("diff", "--quiet", rel["tagName"], develop, "--", *paths).returncode != 0
+        # Like develop's own builds (origin/main...HEAD): only what develop
+        # added since it forked from the release counts, so a hotfix not yet
+        # merged back does not demand a develop build that never comes.
+        changed = rel is None or git("diff", "--quiet", f"{rel['tagName']}...{develop}", "--", *paths).returncode != 0
         if changed:
-            since = git("log", "-1", "--format=%H", develop, "--", *paths).stdout.strip()
+            span = develop if rel is None else f"{rel['tagName']}..{develop}"
+            since = git("log", "-1", "--format=%H", span, "--", *paths).stdout.strip()
             builds = builds or DevelopBuilds(repo)
             found = builds.find(family, since) if since else None
             if found:

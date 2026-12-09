@@ -19,10 +19,11 @@
 #
 # Env:
 #   GH_TOKEN      job token: lookups, labels, editing and closing
-#   PR_TOKEN      optional; opens the PR so its checks run. Only for PRs no
-#                 model wrote: without it the PR (opened with GITHUB_TOKEN)
-#                 gets its checks once a person pushes to it, or closes and
-#                 reopens it, after reading the diff.
+#   PR_TOKEN      optional; opens the PR and pushes every update to it, so its
+#                 checks run each time. Only for PRs no model wrote: without it
+#                 the PR (opened with GITHUB_TOKEN) gets its checks once a
+#                 person pushes to it, or closes and reopens it, after reading
+#                 the diff.
 #   BRANCH, LABEL, PR_JSON ({"title", "body"}), ALLOWED_PATHS (space-separated
 #   path prefixes), PR_REVIEWER (optional), DRAFT ("true" opens a draft)
 set -euo pipefail
@@ -36,6 +37,18 @@ PR_TOKEN="${PR_TOKEN:-}"
 PR_REVIEWER="${PR_REVIEWER:-}"
 DRAFT="${DRAFT:-false}"
 IGNORE_FILE=.github/actions/grype/ignore.yaml
+
+# A push made with GITHUB_TOKEN starts no workflow, so with PR_TOKEN set every
+# push uses it instead. The empty value drops checkout's header first.
+push() {
+  if [ -n "$PR_TOKEN" ]; then
+    git -c "http.https://github.com/.extraheader=" \
+      -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$PR_TOKEN" | base64 -w0)" \
+      push --quiet origin "$@"
+  else
+    git push --quiet origin "$@"
+  fi
+}
 
 # Prints every line of stdin that is not under one of ALLOWED_PATHS.
 outside_allowed() {
@@ -96,7 +109,7 @@ if [ -n "$number" ]; then
 else
   # A closed PR leaves its branch behind with unrelated history; drop it.
   if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
-    git push --quiet origin --delete "$BRANCH"
+    push --delete "$BRANCH"
   fi
   git checkout --force --quiet -B "$BRANCH" origin/develop
 fi
@@ -155,7 +168,7 @@ if git diff --cached --quiet; then
 else
   git commit --quiet -m "$title"
 fi
-git push --quiet origin "$BRANCH"
+push "$BRANCH"
 
 if [ -n "$number" ]; then
   gh pr edit "$number" --title "$title" --body-file "$body" >/dev/null

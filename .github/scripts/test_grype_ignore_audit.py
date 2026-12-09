@@ -165,8 +165,10 @@ check("deleting a rule another family still needs is refused",
       len(unproven_removals(SAMPLE, prune(SAMPLE, {GO1}), audit, {"k3s-node"})), 1)
 check("rebuilding every family it matched is fine",
       unproven_removals(SAMPLE, prune(SAMPLE, {GO1}), audit, {"k3s-node", "autoresearch"}), [])
-check("deleting a rule the audit did not list as in use is refused",
-      len(unproven_removals(SAMPLE, prune(SAMPLE, {OPENSSL}), audit, {"base"})), 1)
+check("deleting a rule the audit found unused is fine",
+      unproven_removals(SAMPLE, prune(SAMPLE, {OPENSSL}), audit, {"base"}), [])
+check("deleting a develop-only rule the audit has not judged is refused",
+      len(unproven_removals(SAMPLE, prune(SAMPLE, {GO2}), audit, {"base"})), 1)
 check("an incomplete audit refuses every deletion",
       len(unproven_removals(SAMPLE, prune(SAMPLE, {CVE1}), {**audit, "complete": False}, {"base"})), 1)
 check("an incomplete audit still allows deleting nothing",

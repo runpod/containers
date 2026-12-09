@@ -245,7 +245,7 @@ jobs:
             exit 1
           fi
           echo ok > "$out/status"
-          echo "::notice::${FAMILY}: ${#sources[@]} scan(s) of ${RELEASE}"
+          echo "::notice::${FAMILY}: ${#sources[@]} scan(s) of ${DEV_RUN:+develop run }${DEV_RUN:-${RELEASE}}"
 
       - name: Upload results
         if: always()
@@ -253,6 +253,9 @@ jobs:
         with:
           name: grype-audit-${{ matrix.family }}
           path: ${{ runner.temp }}/out
+          # A re-run replaces the earlier attempt's result instead of failing
+          # on the name.
+          overwrite: true
           retention-days: 7
           if-no-files-found: error
 
@@ -313,6 +316,7 @@ jobs:
           name: grype-ignore-report
           path: ${{ runner.temp }}/report
           retention-days: 14
+          overwrite: true
 
       # Only on a complete audit: a failed scan says nothing about which rules
       # are unused, so it must neither open nor close the prune PR.
@@ -501,6 +505,7 @@ jobs:
           name: grype-fix
           path: ${{ runner.temp }}/out
           retention-days: 7
+          overwrite: true
           if-no-files-found: error
 
       - name: Judge the outcome
