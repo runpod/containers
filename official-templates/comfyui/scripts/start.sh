@@ -207,11 +207,17 @@ warn_if_password_short() {
     fi
 }
 
+start_password_notice() {
+    "$SYSTEM_PYTHON" -I /opt/comfyui-auth-proxy/password_notice.py "$1" &
+    PASSWORD_NOTICE_PIDS+=("$!")
+}
+
 # FileBrowser always requires a login: FILEBROWSER_PASSWORD is the admin
 # password. FileBrowser requires a nonblank value.
 start_filebrowser() {
     if password_absence_reason "${FILEBROWSER_PASSWORD:-}"; then
         filebrowser_not_started "$PASSWORD_ABSENCE_REASON"
+        start_password_notice FileBrowser
         return 0
     fi
     warn_if_password_short FILEBROWSER_PASSWORD "$FILEBROWSER_PASSWORD"
@@ -1214,6 +1220,7 @@ setup_cuda_compat
 setup_ssh
 export_env_vars
 
+PASSWORD_NOTICE_PIDS=()
 start_filebrowser
 start_jupyter
 
@@ -1257,6 +1264,9 @@ on_shutdown() {
         pkill -TERM -f "$AUTH_PROXY" 2>/dev/null || true
     fi
     pkill -TERM -f "jupyter-lab" 2>/dev/null || true
+    for pid in "${PASSWORD_NOTICE_PIDS[@]}"; do
+        kill "$pid" 2>/dev/null || true
+    done
     pkill -TERM -x "filebrowser" 2>/dev/null || true
     exit 0
 }
@@ -1274,6 +1284,7 @@ if [ "$COMFYUI_AUTH_MODE" = off ]; then
     echo "  The browser then asks for the password."
     echo "  SSH, JupyterLab and FileBrowser are not affected."
     echo "============================================="
+    start_password_notice ComfyUI
     hold_pod
     exit 0
 fi

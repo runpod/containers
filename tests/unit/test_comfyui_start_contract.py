@@ -128,6 +128,8 @@ class MainProgram(unittest.TestCase):
             self.text, re.S | re.M)
         self.assertIsNotNone(gate, "the COMFYUI_AUTH_MODE=off gate is gone")
         self.assertIn("COMFYUI_PASSWORD $COMFYUI_OFF_REASON", gate.group(1))
+        self.assertIn("start_password_notice ComfyUI", gate.group(1))
+        self.assertLess(gate.group(1).index("start_password_notice"), gate.group(1).index("hold_pod"))
         self.assertIn("hold_pod", gate.group(1))
         self.assertIn("exit 0", gate.group(1))
         self.assertLess(gate.start(), self.text.index("\nupgrade_comfyui_if_needed\n"))
@@ -481,7 +483,7 @@ class FileBrowser(Sandbox):
         baked = base / "config.yaml"
         baked.write_text((config if config is not None else CONFIG.read_text())
                          .replace("/workspace/runpod-slim", str(slim)))
-        funcs = (function("filebrowser_not_started") + "\n" + function("start_filebrowser")
+        funcs = ('start_password_notice() { echo "NOTICE=$1"; }\n' + function("filebrowser_not_started") + "\n" + function("start_filebrowser")
                  ).replace("/filebrowser.log", str(base / "filebrowser.log")
                  ).replace("/tmp/filebrowser-migrate.yaml", str(base / "migrate.yaml"))
         script = (function("password_absence_reason") + "\n" + function("warn_if_password_short")
@@ -501,6 +503,7 @@ class FileBrowser(Sandbox):
         return run, result.stdout + result.stderr
 
     def assert_not_started(self, run: dict, out: str, reason: str) -> None:
+        self.assertIn("NOTICE=FileBrowser", out)
         self.assertNotIn("CONFIG", run, "FileBrowser must not run")
         self.assertIn(f"FILEBROWSER_PASSWORD {reason}, so FileBrowser was not started.", out)
         # Boxed like the ComfyUI banner, so it is not lost above ComfyUI's

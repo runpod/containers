@@ -364,6 +364,7 @@ COPY scripts/start.sh /start.sh
 # interpreter with ComfyUI's own aiohttp, so the build fails here if that
 # stops importing rather than every pod failing at start.
 COPY scripts/auth_proxy.py /opt/comfyui-auth-proxy/auth_proxy.py
+COPY scripts/password_notice.py /opt/comfyui-auth-proxy/password_notice.py
 RUN /usr/bin/python3.12 -I -c "import yarl; from aiohttp import web; web.AppKey" && \
     /usr/bin/python3.12 -I -m py_compile /opt/comfyui-auth-proxy/auth_proxy.py
 
