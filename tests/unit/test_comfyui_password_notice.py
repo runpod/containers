@@ -18,16 +18,16 @@ class PasswordNotice(unittest.IsolatedAsyncioTestCase):
         spec = importlib.util.spec_from_file_location("password_notice", SCRIPT)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        for service, variable in (("ComfyUI", "COMFYUI_PASSWORD"), ("FileBrowser", "FILEBROWSER_PASSWORD")):
+        for service, variable, minimum in (("ComfyUI", "COMFYUI_PASSWORD", 1), ("FileBrowser", "FILEBROWSER_PASSWORD", 14)):
             with self.subTest(service=service):
-                async with TestClient(TestServer(module.create_app(service))) as client:
+                async with TestClient(TestServer(module.create_app(service, minimum))) as client:
                     for path in ("/", "/files/?token=private-test-value"):
                         response = await client.get(path, headers={"Accept": "text/html"})
                         self.assertEqual(response.status, 200)
                         self.assertEqual(response.content_type, "text/html")
                         self.assertEqual(response.headers["Cache-Control"], "no-store")
                         page = await response.text()
-                        for text in (service, variable, "Edit Pod", "Environment Variables"):
+                        for text in (service, variable, "Edit Pod", "Environment Variables", "For your security", f"{minimum} character"):
                             self.assertIn(text, page)
                         self.assertNotIn("private-test-value", page)
                         self.assertNotIn("<form", page)

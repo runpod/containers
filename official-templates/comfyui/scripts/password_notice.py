@@ -6,13 +6,19 @@ from aiohttp import web
 
 
 SERVICES = {
-    "ComfyUI": ("COMFYUI_PASSWORD", 8188),
-    "FileBrowser": ("FILEBROWSER_PASSWORD", 8080),
+    "ComfyUI": ("COMFYUI_PASSWORD", 8188, "This prevents someone with your pod URL from running workflows on your GPU."),
+    "FileBrowser": ("FILEBROWSER_PASSWORD", 8080, "This prevents someone with your pod URL from opening or changing your workspace files."),
 }
 
 
-def create_app(service):
-    variable, _ = SERVICES[service]
+def create_app(service, minimum):
+    variable, _, reason = SERVICES[service]
+    unit = "character" if minimum == 1 else "characters"
+    requirement = (
+        f"Use at least <strong>{minimum} {unit}</strong>, including at least one non-whitespace character."
+        if minimum else
+        "The template's password minimum is invalid. Ask the template owner to set a positive whole number."
+    )
     page = f"""<!doctype html>
 <html lang="en">
 <head>
@@ -29,7 +35,8 @@ li {{ margin: .45em 0; }}
 </head>
 <body><main>
 <h1>Set your {service} password</h1>
-<p>{service} is off because <code>{variable}</code> is missing or blank.</p>
+<p>For your security, set a password before you open {service}. {reason}</p>
+<p>{requirement}</p>
 <ol>
 <li>Open <a href="https://console.runpod.io/pods">Pods in the Runpod console</a>.</li>
 <li>Select this pod and choose <strong>Edit Pod</strong>.</li>
@@ -55,5 +62,6 @@ li {{ margin: .45em 0; }}
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("service", choices=SERVICES)
-    service = parser.parse_args().service
-    web.run_app(create_app(service), host="0.0.0.0", port=SERVICES[service][1], access_log=None, print=None)
+    parser.add_argument("minimum", type=int)
+    args = parser.parse_args()
+    web.run_app(create_app(args.service, args.minimum), host="0.0.0.0", port=SERVICES[args.service][1], access_log=None, print=None)

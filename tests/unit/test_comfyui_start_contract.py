@@ -65,8 +65,8 @@ class Sandbox(unittest.TestCase):
 class ComfyUIAuthMode(Sandbox):
     def mode(self, env: dict) -> tuple[str, str]:
         result = self.run_bash(
-            constants("PASSWORD_RECOMMENDED_MIN_LENGTH")
-            + function("password_absence_reason") + "\n" + function("warn_if_password_short")
+            constants("PASSWORD_DEFAULT_MIN_LENGTH", "PASSWORD_RECOMMENDED_MIN_LENGTH")
+            + function("password_unavailable") + "\n" + function("warn_if_password_short")
             + "\n" + function("resolve_comfyui_auth")
             + '\nresolve_comfyui_auth\necho "MODE=$COMFYUI_AUTH_MODE"'
             + '\necho "REASON=$COMFYUI_OFF_REASON"', env)
@@ -74,9 +74,16 @@ class ComfyUIAuthMode(Sandbox):
         return mode, result.stdout + result.stderr
 
     def test_nonblank_password_starts_comfyui(self) -> None:
-        for password in ("a", "x" * 11, " x "):
+        for password in ("x" * 8, "x" * 11, " padded "):
             with self.subTest(password=password):
                 self.assertEqual(self.mode({"COMFYUI_PASSWORD": password})[0], "proxy")
+
+    def test_configured_minimum_controls_startup(self) -> None:
+        for minimum in (1, 8, 16):
+            env = {"RUNPOD_MIN_LENGTH_COMFYUI_PASSWORD": str(minimum)}
+            self.assertEqual(self.mode({**env, "COMFYUI_PASSWORD": "x" * minimum})[0], "proxy")
+            self.assertEqual(self.mode({**env, "COMFYUI_PASSWORD": "x" * (minimum - 1)})[0], "off")
+        self.assertEqual(self.mode({"COMFYUI_PASSWORD": "abcdefg"})[0], "off")
 
     def test_blank_password_reports_blank(self) -> None:
         for password in (" ", " \t"):
@@ -483,12 +490,12 @@ class FileBrowser(Sandbox):
         baked = base / "config.yaml"
         baked.write_text((config if config is not None else CONFIG.read_text())
                          .replace("/workspace/runpod-slim", str(slim)))
-        funcs = ('start_password_notice() { echo "NOTICE=$1"; }\n' + function("filebrowser_not_started") + "\n" + function("start_filebrowser")
+        funcs = ('start_password_notice() { echo "NOTICE=$1 MIN=$2"; }\n' + function("filebrowser_not_started") + "\n" + function("start_filebrowser")
                  ).replace("/filebrowser.log", str(base / "filebrowser.log")
                  ).replace("/tmp/filebrowser-migrate.yaml", str(base / "migrate.yaml"))
-        script = (function("password_absence_reason") + "\n" + function("warn_if_password_short")
+        script = (function("password_unavailable") + "\n" + function("warn_if_password_short")
                   + "\n" + constants("FILEBROWSER_DB", "CLASSIC_FILEBROWSER_DB",
-                                     "PASSWORD_RECOMMENDED_MIN_LENGTH").replace("/workspace/runpod-slim", str(slim))
+                                     "PASSWORD_DEFAULT_MIN_LENGTH", "PASSWORD_RECOMMENDED_MIN_LENGTH").replace("/workspace/runpod-slim", str(slim))
                   + funcs + "\nstart_filebrowser\nwait")
         result = self.run_bash(script, {
             "RECORD": str(record), "FILEBROWSER_CONFIG": str(baked),
@@ -519,11 +526,19 @@ class FileBrowser(Sandbox):
         self.assert_not_started(run, out, "is not set")
 
     def test_nonblank_password_starts_filebrowser(self) -> None:
-        for password in ("a", "x" * 11, " x "):
+        for password in ("x" * 8, "x" * 11, " padded "):
             with self.subTest(password=password):
                 run, _ = self.start({"FILEBROWSER_PASSWORD": password})
                 self.assertEqual(run.get("ADMIN_PASSWORD"), "match")
-                self.assertRegex(run["config_text"], r"(?m)^      minLength: 1$")
+                self.assertRegex(run["config_text"], r"(?m)^      minLength: 8$")
+
+    def test_filebrowser_passes_its_configured_minimum_to_the_page(self) -> None:
+        run, out = self.start({"FILEBROWSER_PASSWORD": "short", "RUNPOD_MIN_LENGTH_FILEBROWSER_PASSWORD": "9"})
+        self.assert_not_started(run, out, "must contain at least 9 characters")
+        self.assertIn("NOTICE=FileBrowser MIN=9", out)
+        run, _ = self.start({"FILEBROWSER_PASSWORD": "a", "RUNPOD_MIN_LENGTH_FILEBROWSER_PASSWORD": "1"})
+        self.assertEqual(run.get("ADMIN_PASSWORD"), "match")
+        self.assertRegex(run["config_text"], r"(?m)^      minLength: 1$")
 
     def test_blank_password_reports_blank(self) -> None:
         for password in (" ", " \t"):

@@ -101,13 +101,15 @@ Every `/http` port is reachable by anyone with the pod's proxy URL, so each one
 needs a password. Without its password, ComfyUI or FileBrowser stays off. Its HTTP port shows a
 setup page with the password variable to set under **Edit Pod**. The pod log also explains why. Passwords are never logged.
 
-Any nonblank password is accepted, including passwords for users created in
-FileBrowser. Use a long, unique password for each public URL.
+Pod passwords require eight characters by default, including at least one non-whitespace character.
+A template can set a different minimum for each password. Startup and the setup page use
+`RUNPOD_MIN_LENGTH_COMFYUI_PASSWORD` and `RUNPOD_MIN_LENGTH_FILEBROWSER_PASSWORD`, respectively.
+Use a unique password for each public URL.
 
 | port | service | password variable | without a password |
 |---|---|---|---|
-| `8188` | ComfyUI | `COMFYUI_PASSWORD` (any nonblank value) | password setup instructions |
-| `8080` | FileBrowser, rooted at `/workspace` | `FILEBROWSER_PASSWORD` (any nonblank value) | password setup instructions |
+| `8188` | ComfyUI | `COMFYUI_PASSWORD` | password setup instructions |
+| `8080` | FileBrowser, rooted at `/workspace` | `FILEBROWSER_PASSWORD` | password setup instructions |
 | `8888` | JupyterLab, rooted at `/workspace` | `JUPYTER_PASSWORD` | not started, unless `JUPYTER_DISABLE_AUTH=true` |
 
 - `22`: SSH, key only (set `PUBLIC_KEY`, or add an SSH key to your Runpod account). No root password is generated.
