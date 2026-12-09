@@ -95,6 +95,17 @@ done
 
 # The ports go to Ray only from their variables, which Runpod reads.
 read -ra extra_args <<< "${RAY_START_EXTRA_ARGS:-}"
+worker_lo=10002 worker_hi=19999
+for i in "${!extra_args[@]}"; do
+    arg=${extra_args[i]}
+    case "$arg" in
+        --min-worker-port=*) worker_lo=${arg#*=} ;;
+        --min-worker-port) worker_lo=${extra_args[i + 1]:-} ;;
+        --max-worker-port=*) worker_hi=${arg#*=} ;;
+        --max-worker-port) worker_hi=${extra_args[i + 1]:-} ;;
+        *) ;;
+    esac
+done
 for arg in "${extra_args[@]}"; do
     case "$arg" in
         --metrics-export-port | --metrics-export-port=*)
@@ -103,6 +114,20 @@ for arg in "${extra_args[@]}"; do
             die "RAY_START_EXTRA_ARGS must not set --dashboard-port: set RAY_DASHBOARD_PORT instead" ;;
         *) ;;
     esac
+done
+
+# Nor may they sit in Ray's worker port range, whose ports the raylet hands to
+# worker processes (a worker that can't bind its gRPC port fails later, far
+# from the cause), or in the kernel's ephemeral range, where any outgoing
+# connection can take the port first. A worker pool range set through
+# RAY_START_EXTRA_ARGS replaces the default; a malformed one is left to Ray.
+read -r eph_lo eph_hi 2> /dev/null < /proc/sys/net/ipv4/ip_local_port_range || { eph_lo=32768; eph_hi=60999; }
+for name in RAY_GCS_PORT RAY_DASHBOARD_PORT RAY_METRICS_PORT; do
+    port=${!name}
+    if [[ "$worker_lo" =~ ^[0-9]+$ && "$worker_hi" =~ ^[0-9]+$ ]] && ((port >= 10#$worker_lo && port <= 10#$worker_hi)); then
+        die "$name $port is in Ray's worker port range ($worker_lo-$worker_hi)"
+    fi
+    ((port < eph_lo || port > eph_hi)) || die "$name $port is in the ephemeral port range ($eph_lo-$eph_hi)"
 done
 
 # The front door on 8266 proxies to the dashboard (ray-dashboard.conf). The

@@ -26,6 +26,9 @@ on:
       - 'official-templates/ray-cluster/inference/wait_for_nodes.py'
       - 'official-templates/ray-cluster/inference/download_model.py'
       - 'official-templates/ray-cluster/inference/post_start.sh'
+      # test_ray_post_start runs the real hook and reads the panel query.
+      - 'official-templates/ray-cluster/post_start.sh'
+      - 'official-templates/ray-cluster/config/dashboards/06-ray-cluster.json'
       # test_grafana_auth_proxy runs the real proxy.
       - 'official-templates/pytorch-cluster/config/grafana-proxy/auth_proxy.py'
       # test_comfyui_auth_proxy runs the real proxy.
@@ -64,6 +67,9 @@ on:
       - 'official-templates/ray-cluster/inference/wait_for_nodes.py'
       - 'official-templates/ray-cluster/inference/download_model.py'
       - 'official-templates/ray-cluster/inference/post_start.sh'
+      # test_ray_post_start runs the real hook and reads the panel query.
+      - 'official-templates/ray-cluster/post_start.sh'
+      - 'official-templates/ray-cluster/config/dashboards/06-ray-cluster.json'
       # test_grafana_auth_proxy runs the real proxy.
       - 'official-templates/pytorch-cluster/config/grafana-proxy/auth_proxy.py'
       # test_comfyui_auth_proxy runs the real proxy.
