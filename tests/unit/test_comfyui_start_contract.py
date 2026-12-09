@@ -75,7 +75,13 @@ class ComfyUIAuthMode(Sandbox):
         for password in ("a", "x" * 11, " x "):
             with self.subTest(password=password):
                 self.assertEqual(self.mode({"COMFYUI_PASSWORD": password})[0], "proxy")
-        self.assertEqual(self.mode({"COMFYUI_PASSWORD": " \t"})[0], "off")
+
+    def test_blank_password_reports_blank(self) -> None:
+        for password in (" ", " \t"):
+            with self.subTest(password=password):
+                mode, out = self.mode({"COMFYUI_PASSWORD": password})
+                self.assertEqual(mode, "off")
+                self.assertIn("REASON=is blank (whitespace only)", out)
 
     def test_password_puts_the_proxy_in_front(self) -> None:
         mode, out = self.mode({"COMFYUI_PASSWORD": SECRET})
@@ -83,8 +89,11 @@ class ComfyUIAuthMode(Sandbox):
         self.assertNotIn(SECRET, out)
 
     def test_neither_variable_does_not_start_comfyui(self) -> None:
-        self.assertEqual(self.mode({})[0], "off")
-        self.assertEqual(self.mode({"COMFYUI_PASSWORD": ""})[0], "off")
+        for env in ({}, {"COMFYUI_PASSWORD": ""}):
+            with self.subTest(env=env):
+                mode, out = self.mode(env)
+                self.assertEqual(mode, "off")
+                self.assertIn("REASON=is not set", out)
 
     def test_there_is_no_opt_out(self) -> None:
         """COMFYUI_DISABLE_AUTH, which an earlier rc honoured, changes nothing."""
@@ -498,8 +507,12 @@ class FileBrowser(Sandbox):
                 run, _ = self.start({"FILEBROWSER_PASSWORD": password})
                 self.assertEqual(run.get("ADMIN_PASSWORD"), "match")
                 self.assertRegex(run["config_text"], r"(?m)^      minLength: 1$")
-        run, out = self.start({"FILEBROWSER_PASSWORD": " \t"})
-        self.assert_not_started(run, out, "is not set")
+
+    def test_blank_password_reports_blank(self) -> None:
+        for password in (" ", " \t"):
+            with self.subTest(password=password):
+                run, out = self.start({"FILEBROWSER_PASSWORD": password})
+                self.assert_not_started(run, out, "is blank (whitespace only)")
 
     def test_no_default_password_anywhere(self) -> None:
         for text in (function("start_filebrowser"), CONFIG.read_text()):

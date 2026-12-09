@@ -193,7 +193,11 @@ filebrowser_not_started() {
 # password. FileBrowser requires a nonblank value.
 start_filebrowser() {
     if [[ "${FILEBROWSER_PASSWORD:-}" != *[![:space:]]* ]]; then
-        filebrowser_not_started "is not set"
+        if [ -n "${FILEBROWSER_PASSWORD:-}" ]; then
+            filebrowser_not_started "is blank (whitespace only)"
+        else
+            filebrowser_not_started "is not set"
+        fi
         return 0
     fi
 
@@ -228,7 +232,11 @@ resolve_comfyui_auth() {
     COMFYUI_OFF_REASON=""
     if [[ "${COMFYUI_PASSWORD:-}" != *[![:space:]]* ]]; then
         COMFYUI_AUTH_MODE=off
-        COMFYUI_OFF_REASON="is not set"
+        if [ -n "${COMFYUI_PASSWORD:-}" ]; then
+            COMFYUI_OFF_REASON="is blank (whitespace only)"
+        else
+            COMFYUI_OFF_REASON="is not set"
+        fi
     else
         COMFYUI_AUTH_MODE=proxy
     fi
