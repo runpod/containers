@@ -163,6 +163,13 @@ class ProxyTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 200)
         self.assertNotIn("Authorization", self.seen[0]["headers"])
 
+    async def test_bearer_cannot_represent_edge_whitespace(self):
+        self.proxy.PASSWORD = " x "
+        status, _, _ = await self.call("GET", "/system_stats",
+                                       headers={"Authorization": "Bearer  x "})
+        self.assertEqual(status, 401)
+        self.assertFalse(self.seen)
+
     async def test_session_cookie_signs_in_and_is_not_forwarded(self):
         _, headers, _ = await self.call("GET", "/", headers=BEARER)
         session = next(c for c in headers.getall("Set-Cookie")

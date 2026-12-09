@@ -56,4 +56,4 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("service", choices=SERVICES)
     service = parser.parse_args().service
-    web.run_app(create_app(service), host="0.0.0.0", port=SERVICES[service][1], access_log=None)
+    web.run_app(create_app(service), host="0.0.0.0", port=SERVICES[service][1], access_log=None, print=None)
