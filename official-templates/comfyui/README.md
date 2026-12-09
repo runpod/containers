@@ -121,7 +121,9 @@ ComfyUI listens only inside the pod; port 8188 is a proxy that checks
   `COMFYUI_PASSWORD`, or open `https://<pod-id>-8188.proxy.runpod.net/?token=<COMFYUI_PASSWORD>`
   once to skip the prompt.
 - **API clients:** send `Authorization: Bearer <COMFYUI_PASSWORD>`, or Basic
-  auth with any username. Without it: `401`.
+  auth with any username. HTTP removes leading and trailing whitespace from
+  Bearer credentials, so use Basic auth for passwords with those characters.
+  Without a valid password: `401`.
 - After 10 wrong passwords in a row, the proxy answers `429` until attempts
   slow to one a second. Signed-in browsers keep working.
 - Pages on other sites cannot call this ComfyUI from a visitor's browser.
