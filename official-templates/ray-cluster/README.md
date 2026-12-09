@@ -12,7 +12,7 @@ Ray cluster pods run only on this image or one built `FROM` it. Runpod provides 
 |---|---|---|
 | Ray, Python, CUDA, torch versions | Image | Pinned at build time; head and workers share one image |
 | Launch (`ray start --head` / `--address`) | Image | `ENTRYPOINT` `/opt/runpod/ray/entrypoint`, then `exec` into tini and the CMD |
-| Static defaults (`RAY_GCS_PORT=6379`, `RAY_USAGE_STATS_ENABLED=0`, `NCCL_SOCKET_FAMILY=AF_INET`, `NCCL_DEBUG=WARN`, `NCCL_NET_GDR_LEVEL=PHB`) | Image | Dockerfile `ENV` |
+| Static defaults (`RAY_GCS_PORT=6379`, `RAY_USAGE_STATS_ENABLED=0`) | Image | Dockerfile `ENV`. No `NCCL_*` defaults: Runpod's `/etc/nccl.conf` pins the fabric, and NCCL's own defaults cover the rest |
 | Topology the image depends on: `NODE_RANK`, `NUM_NODES`, cluster membership in `/etc/hosts` (`node-0` … `node-N`) | Runpod | Environment variables; `/etc/hosts` is kept current while the pod runs, with members added as they start |
 | Topology passed through, not used by the image (`PRIMARY_ADDR`, `MASTER_ADDR`, `NODE_ADDR`, `NODE_ROLE`, `WORLD_SIZE`, …) and NIC/RDMA (`NCCL_SOCKET_IFNAME`, `GLOO_SOCKET_IFNAME`, `NCCL_IB_*`) | Runpod | Environment variables. The addresses are fixed at create, and unset when the head isn't running then, which is why the image uses `node-0` instead |
 | Observability ports: `RAY_DASHBOARD_PORT` (8265), `RAY_METRICS_PORT` (20217) | Image | Dockerfile `ENV`, overridable; Runpod hosts from v4.10.0 read them from the container's env (an older host keeps reading 8265 / 20217, so keep the defaults there), and the entrypoint accepts the default or a port in 20000-32767 |
