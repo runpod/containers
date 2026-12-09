@@ -103,9 +103,15 @@ for i in "${!extra_args[@]}"; do
         --min-worker-port) worker_lo=${extra_args[i + 1]:-} ;;
         --max-worker-port=*) worker_hi=${arg#*=} ;;
         --max-worker-port) worker_hi=${extra_args[i + 1]:-} ;;
+        --worker-port-list | --worker-port-list=*) worker_lo='' worker_hi='' ;;
         *) ;;
     esac
 done
+# Ray's own meanings: a minimum of 0 means no pool (workers take OS-assigned
+# ports, so the ephemeral check below covers it), a maximum of 0 means 65535,
+# and a worker port list replaces the range, which is then not checked.
+if [[ "$worker_lo" == 0 ]]; then worker_lo='' worker_hi=''; fi
+if [[ "$worker_hi" == 0 ]]; then worker_hi=65535; fi
 for arg in "${extra_args[@]}"; do
     case "$arg" in
         --metrics-export-port | --metrics-export-port=*)
