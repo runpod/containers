@@ -872,8 +872,8 @@ def python_tls_check_command(
 def uv_check_command() -> str:
     """Verify uv is the single pinned copy and can actually resolve.
 
-    The duplicate test is the point: the NGC bases ship a pip-installed uv
-    in /usr/local/bin that shadows the pinned /bin/uv and keeps showing up
+    The duplicate test is the point: a parent image can ship a pip-installed
+    uv in /usr/local/bin that shadows the pinned /bin/uv and keeps showing up
     in scans. The Dockerfiles remove it, and this fails the build if a base
     image brings it back.
 

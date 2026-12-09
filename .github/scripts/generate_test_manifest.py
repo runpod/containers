@@ -580,7 +580,7 @@ def main() -> int:
         help=(
             "Emit `test_uv: true`: exactly one uv on PATH, no pip-installed "
             "copy shadowing it, and a real resolve. Guards the removal of "
-            "the uv that the NGC bases ship."
+            "a pip-installed uv a parent image may ship."
         ),
     )
     ap.add_argument(
