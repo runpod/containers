@@ -102,11 +102,11 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(up{job=\"ray\", instance=~\".+:20217\"})",
+          "expr": "sum(up{job=\"ray\", instance!~\".+:(44217|44227)\"})",
           "refId": "A"
         }
       ],
-      "description": "Ray nodes whose metrics endpoint (:20217) is up. Ray's service-discovery file also lists the head's autoscaler and dashboard metrics ports, so counting every ray target would overcount."
+      "description": "Ray nodes whose metrics endpoint is up, on whatever RAY_METRICS_PORT is. Ray's service-discovery file also lists the head's autoscaler (44217) and dashboard (44227) metrics ports, so those are left out of the count."
     },
     {
       "type": "stat",
