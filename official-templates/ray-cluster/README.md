@@ -15,7 +15,7 @@ Ray cluster pods run only on this image or one built `FROM` it. Runpod provides 
 | Static defaults (`RAY_GCS_PORT=6379`, `RAY_USAGE_STATS_ENABLED=0`, `NCCL_SOCKET_FAMILY=AF_INET`, `NCCL_DEBUG=WARN`, `NCCL_NET_GDR_LEVEL=PHB`) | Image | Dockerfile `ENV` |
 | Topology the image depends on: `NODE_RANK`, `NUM_NODES`, cluster membership in `/etc/hosts` (`node-0` … `node-N`) | Runpod | Environment variables; `/etc/hosts` is kept current while the pod runs, with members added as they start |
 | Topology passed through, not used by the image (`PRIMARY_ADDR`, `MASTER_ADDR`, `NODE_ADDR`, `NODE_ROLE`, `WORLD_SIZE`, …) and NIC/RDMA (`NCCL_SOCKET_IFNAME`, `GLOO_SOCKET_IFNAME`, `NCCL_IB_*`) | Runpod | Environment variables. The addresses are fixed at create, and unset when the head isn't running then, which is why the image uses `node-0` instead |
-| Observability ports: `RAY_DASHBOARD_PORT` (8265), `RAY_METRICS_PORT` (20217) | Image | Dockerfile `ENV`, overridable; Runpod reads them from the container's env, and the entrypoint accepts the default or a port in 20000-32767 |
+| Observability ports: `RAY_DASHBOARD_PORT` (8265), `RAY_METRICS_PORT` (20217) | Image | Dockerfile `ENV`, overridable; Runpod hosts from v4.10.0 read them from the container's env (an older host keeps reading 8265 / 20217, so keep the defaults there), and the entrypoint accepts the default or a port in 20000-32767 |
 | Ray token authentication (dashboard API, GCS) | Image | The entrypoint sets `RAY_AUTH_MODE=token` with the cluster's shared secret |
 | Fabric NIC selection | Runpod | `NCCL_SOCKET_IFNAME` |
 | Customer metrics (Grafana, dashboard Metrics tab) | Image | Prometheus + Grafana on the head |
