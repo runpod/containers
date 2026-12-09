@@ -189,15 +189,20 @@ filebrowser_not_started() {
     echo "============================================="
 }
 
+# Sets PASSWORD_ABSENCE_REASON and returns success if $1 is empty or whitespace only.
+password_absence_reason() {
+    PASSWORD_ABSENCE_REASON="is not set"
+    if [ -n "${1:-}" ]; then
+        PASSWORD_ABSENCE_REASON="is blank (whitespace only)"
+    fi
+    [[ "${1:-}" != *[![:space:]]* ]]
+}
+
 # FileBrowser always requires a login: FILEBROWSER_PASSWORD is the admin
 # password. FileBrowser requires a nonblank value.
 start_filebrowser() {
-    if [[ "${FILEBROWSER_PASSWORD:-}" != *[![:space:]]* ]]; then
-        if [ -n "${FILEBROWSER_PASSWORD:-}" ]; then
-            filebrowser_not_started "is blank (whitespace only)"
-        else
-            filebrowser_not_started "is not set"
-        fi
+    if password_absence_reason "${FILEBROWSER_PASSWORD:-}"; then
+        filebrowser_not_started "$PASSWORD_ABSENCE_REASON"
         return 0
     fi
 
@@ -230,13 +235,9 @@ start_filebrowser() {
 # finish the sentence "COMFYUI_PASSWORD ...". The password is never printed.
 resolve_comfyui_auth() {
     COMFYUI_OFF_REASON=""
-    if [[ "${COMFYUI_PASSWORD:-}" != *[![:space:]]* ]]; then
+    if password_absence_reason "${COMFYUI_PASSWORD:-}"; then
         COMFYUI_AUTH_MODE=off
-        if [ -n "${COMFYUI_PASSWORD:-}" ]; then
-            COMFYUI_OFF_REASON="is blank (whitespace only)"
-        else
-            COMFYUI_OFF_REASON="is not set"
-        fi
+        COMFYUI_OFF_REASON="$PASSWORD_ABSENCE_REASON"
     else
         COMFYUI_AUTH_MODE=proxy
     fi

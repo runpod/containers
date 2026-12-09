@@ -65,7 +65,7 @@ class Sandbox(unittest.TestCase):
 class ComfyUIAuthMode(Sandbox):
     def mode(self, env: dict) -> tuple[str, str]:
         result = self.run_bash(
-            function("resolve_comfyui_auth")
+            function("password_absence_reason") + "\n" + function("resolve_comfyui_auth")
             + '\nresolve_comfyui_auth\necho "MODE=$COMFYUI_AUTH_MODE"'
             + '\necho "REASON=$COMFYUI_OFF_REASON"', env)
         mode = re.search(r"^MODE=(\w*)$", result.stdout, re.M).group(1)
@@ -472,7 +472,8 @@ class FileBrowser(Sandbox):
         funcs = (function("filebrowser_not_started") + "\n" + function("start_filebrowser")
                  ).replace("/filebrowser.log", str(base / "filebrowser.log")
                  ).replace("/tmp/filebrowser-migrate.yaml", str(base / "migrate.yaml"))
-        script = (constants("FILEBROWSER_DB", "CLASSIC_FILEBROWSER_DB").replace("/workspace/runpod-slim", str(slim))
+        script = (function("password_absence_reason") + "\n"
+                  + constants("FILEBROWSER_DB", "CLASSIC_FILEBROWSER_DB").replace("/workspace/runpod-slim", str(slim))
                   + funcs + "\nstart_filebrowser\nwait")
         result = self.run_bash(script, {
             "RECORD": str(record), "FILEBROWSER_CONFIG": str(baked),
