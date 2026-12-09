@@ -372,7 +372,7 @@ jobs:
     needs: report
     if: >-
       needs.report.result == 'success'
-      && (github.event_name == 'schedule' || github.event_name == 'push'
+      && (github.event_name == 'schedule' || github.event_name == 'pull_request'
           || (github.event_name == 'workflow_dispatch' && inputs.fix))
     runs-on: blacksmith-4vcpu-ubuntu-2404 # On the org IP allow list; ubuntu-latest is not.
     timeout-minutes: 60
