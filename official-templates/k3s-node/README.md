@@ -3,7 +3,8 @@
 **Not a template to deploy yourself.** Every pod of a Runpod K8S cluster runs this image, and the Runpod host starts it under the `sysbox-runc` runtime. It joins the pod to the cluster's control plane as a Kubernetes node.
 
 ### What's included
-- **k3s agent** with containerd, runc, flannel and the CNI plugins it bundles.
+- **k3s agent** with containerd, flannel and the CNI plugins it bundles.
+- **runc 1.4.4**, in place of the 1.4.2 that this k3s release bundles.
 - **NVIDIA Container Toolkit**, so pods on a GPU node get the GPUs the Runpod pod rents (through CDI). k3s adds the `nvidia` RuntimeClass on its own.
 - **WireGuard tools**: the node reaches the control plane through a tunnel.
 - **amd64 and arm64** (GB10/Grace hosts) in one image.
