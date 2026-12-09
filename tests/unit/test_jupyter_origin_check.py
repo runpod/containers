@@ -22,15 +22,23 @@ REFUSED = {o: 404 for o in FOREIGN}
 
 
 class _Opener:
-    """Answers by Origin: `codes` maps an Origin (None for the login) to a status."""
+    """Answers by Origin: `codes` maps an Origin (None for the login) to a status.
 
-    def __init__(self, codes):
+    `stalls` maps an Origin to how many leading requests time out first.
+    """
+
+    def __init__(self, codes, stalls=None):
         self.codes = codes
+        self.stalls = dict(stalls or {})
         self.requests = []
 
     def open(self, req, timeout=None):
         self.requests.append(req)
-        code = self.codes[req.get_header("Origin")]
+        origin = req.get_header("Origin")
+        if self.stalls.get(origin):
+            self.stalls[origin] -= 1
+            raise TimeoutError("The read operation timed out")
+        code = self.codes[origin]
         if code >= 400:
             raise urllib.error.HTTPError(req.full_url, code, "", {}, io.BytesIO(b""))
         resp = mock.MagicMock()
@@ -39,9 +47,10 @@ class _Opener:
         return resp
 
 
-def _run(codes):
-    opener = _Opener(codes)
-    with mock.patch("urllib.request.build_opener", return_value=opener):
+def _run(codes, stalls=None):
+    opener = _Opener(codes, stalls)
+    with mock.patch("urllib.request.build_opener", return_value=opener), \
+            mock.patch("time.sleep"):
         ok, log = run_jupyter_origin_check(POD)
     return ok, log, opener.requests
 
@@ -99,10 +108,31 @@ class JupyterOriginCheck(unittest.TestCase):
     def test_unreachable_proxy_fails(self):
         opener = mock.MagicMock()
         opener.open.side_effect = TimeoutError("timed out")
-        with mock.patch("urllib.request.build_opener", return_value=opener):
+        with mock.patch("urllib.request.build_opener", return_value=opener), \
+                mock.patch("time.sleep"):
             ok, log = run_jupyter_origin_check(POD)
         self.assertFalse(ok)
-        self.assertIn("TimeoutError", log)
+        self.assertIn("FAIL: TimeoutError", log)
+        self.assertEqual(opener.open.call_count, 3)
+
+    def test_proxy_stall_is_retried(self):
+        """One slow proxy read is not an origin verdict (PR #207, L4 pod)."""
+        ok, log, reqs = _run({None: 200, OWN: 200, **REFUSED}, stalls={OWN: 2})
+        self.assertTrue(ok, log)
+        self.assertEqual([r.get_header("Origin") for r in reqs[1:4]], [OWN] * 3)
+        self.assertIn("attempt #2: TimeoutError", log)
+
+    def test_stalled_login_is_retried(self):
+        ok, log, _ = _run({None: 200, OWN: 200, **REFUSED}, stalls={None: 1})
+        self.assertTrue(ok, log)
+
+    def test_http_answer_is_not_retried(self):
+        """A refusal is Jupyter's verdict; retrying could mask a flapping allow list."""
+        ok, log, reqs = _run({None: 200, OWN: 404, **REFUSED})
+        self.assertFalse(ok)
+        self.assertEqual(len(reqs), 2)
+        _, _, reqs = _run({None: 200, OWN: 200, **REFUSED, FOREIGN[0]: 200})
+        self.assertEqual(len(reqs), 3)
 
 
 if __name__ == "__main__":
