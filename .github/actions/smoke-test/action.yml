@@ -97,8 +97,8 @@ inputs:
       JUPYTER_PASSWORD, and run the in-pod + public-proxy Jupyter probes.
       Off by default — enable only for images that use our
       container-template/start.sh (runpod/base, runpod/pytorch,
-      runpod/autoresearch, runpod/base ROCm). NGC nvidia-pytorch ships
-      its own entrypoint and would fail the probe.
+      runpod/autoresearch, runpod/base ROCm). An image with its own
+      entrypoint would fail the probe.
     required: false
     default: "false"
   test-torch-packages:
@@ -357,9 +357,9 @@ inputs:
       (e.g. '13.0'). Emitted as `min_cuda_version` on every produced
       manifest group. test_images.py forwards this to
       `gpu.minCudaVersion` for images whose tag has no embedded
-      CUDA marker — NGC nvidia-pytorch:25.11 and similar opaque tags.
-      Use this for NGC PyTorch which ships torch built against CUDA 13.0
-      and refuses to run on hosts with a 12.x driver
+      CUDA marker (opaque upstream tags such as `25.11`). Use this for an
+      image whose torch is built against e.g. CUDA 13.0 and refuses to
+      run on hosts with a 12.x driver
       ('CUDA initialization: The NVIDIA driver on your system is too old').
       Empty (default) = no floor, scheduler is free to pick any compatible
       host (correct for runpod/* tags where the CUDA version is parsed

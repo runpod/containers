@@ -26,8 +26,8 @@ class TorchCheckProgram(unittest.TestCase):
                         "<cuda-check>", "exec")
 
     def test_packages_are_opt_in(self):
-        # Not every image matching the torch regex ships them — NGC
-        # nvidia-pytorch and runpod/base -pytorch251 tags carry torch alone.
+        # Not every image matching the torch regex ships them —
+        # runpod/base -pytorch251 tags carry torch alone.
         body = _python_body(PYTORCH_IMAGE)
         for package in ("torchvision", "torchaudio", "torchcodec", "nixl"):
             self.assertNotIn(package, body)

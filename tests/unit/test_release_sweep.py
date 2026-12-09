@@ -35,7 +35,7 @@ CATALOG = [
 ]
 
 CU129 = "runpod/pytorch:1.4.0-cu1290-torch280-ubuntu2404"
-NGC = "runpod/nvidia-pytorch:1.0.0-25.11"
+UNMARKED = "runpod/upstream-torch:1.0.0-25.11"
 
 
 class _ConfigReset(unittest.TestCase):
@@ -66,7 +66,7 @@ class AllowedCudaAxis(_ConfigReset):
         # The axis drops min_cuda_version (the API rejects both fields)...
         self.assertNotIn("g", config.GROUP_MIN_CUDA)
         # ...but the floor survives for the axis itself.
-        self.assertEqual(cuda_axis_for("g", "B200", NGC), ["13.0"])
+        self.assertEqual(cuda_axis_for("g", "B200", UNMARKED), ["13.0"])
 
     def test_all_keeps_every_version(self):
         T._apply_cuda_axis("g", "all")

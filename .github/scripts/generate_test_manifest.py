@@ -203,8 +203,8 @@ def build_groups(
     expose 8888/http, set JUPYTER_PASSWORD, and run the in-pod + public-
     proxy Jupyter probes. Only enable this when the underlying images
     actually use container-template/start.sh (runpod/base, runpod/pytorch,
-    runpod/autoresearch). NGC nvidia-pytorch images have a different
-    entrypoint and would fail the probe.
+    runpod/autoresearch). An image with its own entrypoint would fail
+    the probe.
 
     `test_torch_packages` is likewise opt-in. It extends the CUDA check
     with torchvision, torchaudio and torchcodec operations, and makes
@@ -236,10 +236,10 @@ def build_groups(
 
     `min_cuda_version` is the floor CUDA driver version (X.Y) the pod's
     host driver must support. test_images.py only consults this for
-    images whose tag has no embedded CUDA marker (NGC nvidia-pytorch:25.11
-    and similar opaque tags); for runpod/* tags it's derived from the tag
-    itself. Use this for NGC PyTorch which ships torch built against
-    CUDA 13.0 and refuses to run on hosts with a 12.x driver.
+    images whose tag has no embedded CUDA marker (opaque upstream tags
+    such as `25.11`); for runpod/* tags it's derived from the tag itself.
+    Use this for an image whose torch is built against e.g. CUDA 13.0 and
+    refuses to run on hosts with a 12.x driver.
     """
     exclude_instances = list(exclude_instances or [])
     instances = list(instances or [])
@@ -674,7 +674,7 @@ def main() -> int:
             "Floor CUDA driver version that the pod's host must support "
             "(e.g. '13.0'). Emitted as `min_cuda_version` on every produced "
             "group. test_images.py uses it for images whose tag has no "
-            "embedded CUDA marker — NGC nvidia-pytorch:25.11 and similar. "
+            "embedded CUDA marker (opaque upstream tags such as 25.11). "
             "Empty (default) = no floor."
         ),
     )

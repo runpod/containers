@@ -367,7 +367,7 @@ _GPU_TAG_RE = re.compile(
 # system interpreter we ssh into.
 _TORCH_TAG_RE = re.compile(
     # 'pytorch' anywhere in name or tag covers runpod/pytorch,
-    # runpod/nvidia-pytorch, and base images with -pytorch251-style tags.
+    # runpod/pytorch-cluster, and base images with -pytorch251-style tags.
     r"\bpytorch"
     # Tag fragments like 'torch260', 'torch271' — short form some images use.
     r"|(?:^|[^a-z0-9])torch\d",
@@ -537,7 +537,7 @@ def cuda_check_command(image: str, torch_packages: bool = False) -> str:
           SageAttention import, and a sageattn-vs-SDPA comparison on GPUs
           the wheel has kernels for
         - has 'pytorch' / 'torch\\d' in ref          -> run torch.cuda check
-          (covers runpod/pytorch, runpod/nvidia-pytorch — NVIDIA stack),
+          (covers runpod/pytorch, runpod/pytorch-cluster — NVIDIA stack),
           plus torchvision, torchaudio and torchcodec when
           `torch_packages` is set
         - has 'cuda' / 'cu\\d' only                  -> run nvidia-smi check
