@@ -431,6 +431,7 @@ jobs:
           printf '{"title": "", "body": ""}\n' > /tmp/grype-fix-pr.json
           printf '(nothing to report)\n' > /tmp/grype-fix-notes.md
           printf 'unknown\n' > /tmp/grype-fix-status
+          cp .claude/grype-ignore-playbook.md /tmp/grype-ignore-playbook.md
 
       - name: Look for fixes
         id: agent
@@ -444,7 +445,7 @@ jobs:
           show_full_output: true
           classify_inline_comments: "false"
           prompt: |
-            Read .claude/grype-ignore-playbook.md and follow it exactly. If it is
+            Read /tmp/grype-ignore-playbook.md and follow it exactly. If it is
             not there, stop and report that.
 
             /tmp/grype-audit.json lists the ignore rules that still match
@@ -463,7 +464,7 @@ jobs:
             --model claude-opus-4-8
             --max-turns 120
             --disallowedTools "Read(.git/**),Grep(.git/**),Glob(.git/**),Read(//proc/**)"
-            --allowedTools "Read(**),Read(//tmp/grype-audit.json),Read(//tmp/grype-fix-pr.json),Read(//tmp/grype-fix-notes.md),Read(//tmp/grype-fix-status),Glob(**),Grep(**),Edit(official-templates/**),Edit(.github/actions/grype/ignore.yaml),Edit(//tmp/grype-fix-pr.json),Edit(//tmp/grype-fix-notes.md),Edit(//tmp/grype-fix-status),WebSearch,WebFetch,Bash(gh pr list:*),Bash(gh pr view:*),Bash(gh release view:*),Bash(gh release list:*),Bash(sha256-url:*),Bash(docker buildx bake --print:*)"
+            --allowedTools "Read(**),Read(//tmp/grype-audit.json),Read(//tmp/grype-ignore-playbook.md),Read(//tmp/grype-fix-pr.json),Read(//tmp/grype-fix-notes.md),Read(//tmp/grype-fix-status),Glob(**),Grep(**),Edit(official-templates/**),Edit(.github/actions/grype/ignore.yaml),Edit(//tmp/grype-fix-pr.json),Edit(//tmp/grype-fix-notes.md),Edit(//tmp/grype-fix-status),WebSearch,WebFetch,Bash(gh pr list:*),Bash(gh pr view:*),Bash(gh release view:*),Bash(gh release list:*),Bash(sha256-url:*),Bash(docker buildx bake --print:*)"
 
       - name: Collect the result
         if: always()
