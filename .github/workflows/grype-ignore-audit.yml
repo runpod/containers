@@ -44,8 +44,10 @@ permissions: {}
 
 env:
   PR_REVIEWER: bohdankanarskyi-runpod
-  LABEL: grype-ignore-audit
-  BRANCH: grype-ignore-audit/weekly
+  # TEST HARNESS: a PR into test/grype-ignore-audit-e2e acts like the weekly schedule.
+  LABEL: grype-ignore-audit-test
+  BRANCH: grype-ignore-audit-test/weekly
+  BASE: test/grype-ignore-audit-e2e
   IGNORE_FILE: .github/actions/grype/ignore.yaml
   # Keep in step with the grype action, so the audit sees what the gate sees.
   GRYPE_VERSION: "0.114.0"
@@ -71,7 +73,7 @@ jobs:
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           # The schedule fires on main; what we audit is develop's ignore file.
-          ref: ${{ github.event_name == 'pull_request' && github.sha || 'develop' }}
+          ref: ${{ github.event_name == 'pull_request' && github.sha || env.BASE }}
           persist-credentials: false
           # Release tags and develop's history: has develop changed a family
           # since its release, and which develop build contains that change.
@@ -88,6 +90,8 @@ jobs:
         run: |
           set -euo pipefail
           targets="$(python3 .github/scripts/grype_ignore_audit.py targets)"
+          # TEST HARNESS: scan k3s-node as released (k3s v1.37.2), not develop's build.
+          targets="$(jq -c 'map(if .family == "k3s-node" then .dev_run = null | .dev_artifacts = [] | .error = null else . end)' <<< "$targets")"
           echo "expected=$(jq -c . <<< "$targets")" >> "$GITHUB_OUTPUT"
           # A PR only checks the plumbing: the SBOM sources (release or
           # develop), plus the small sandbox-ubuntu image for the registry
@@ -126,7 +130,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
-          ref: ${{ github.event_name == 'pull_request' && github.sha || 'develop' }}
+          ref: ${{ github.event_name == 'pull_request' && github.sha || env.BASE }}
           persist-credentials: false
           sparse-checkout: .github/actions/grype
 
@@ -275,7 +279,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
-          ref: ${{ github.event_name == 'pull_request' && github.sha || 'develop' }}
+          ref: ${{ github.event_name == 'pull_request' && github.sha || env.BASE }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -323,7 +327,7 @@ jobs:
     needs: report
     if: >-
       needs.report.outputs.complete == 'true'
-      && (github.event_name == 'schedule'
+      && (github.event_name == 'schedule' || github.event_name == 'pull_request'
           || (github.event_name == 'workflow_dispatch' && inputs.fix))
     runs-on: blacksmith-4vcpu-ubuntu-2404 # On the org IP allow list; ubuntu-latest is not.
     timeout-minutes: 60
@@ -337,7 +341,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
-          ref: develop
+          ref: ${{ env.BASE }}
           persist-credentials: false
           fetch-depth: 0
 
@@ -490,7 +494,7 @@ jobs:
     needs: [report, fix]
     if: >-
       always() && needs.report.outputs.complete == 'true'
-      && (github.event_name == 'schedule'
+      && (github.event_name == 'schedule' || github.event_name == 'pull_request'
           || (github.event_name == 'workflow_dispatch' && inputs.publish))
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 15
@@ -502,7 +506,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
-          ref: develop
+          ref: ${{ env.BASE }}
           fetch-depth: 0
 
       - name: Download the audit report
