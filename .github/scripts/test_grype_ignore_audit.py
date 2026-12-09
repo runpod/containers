@@ -13,10 +13,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import yaml  # noqa: E402
 
 from grype_ignore_audit import (  # noqa: E402
+    agent_text,
     classify,
     family_built,
     load_results,
     parse_ignore,
+    pr_text,
     prune,
     release_tags,
     rule_key,
@@ -210,6 +212,34 @@ hub = [
 ]
 check("release tags", [t["name"] for t in release_tags(hub, "2.2.0", "2026-12-01T12:00:00Z")],
       ["2.2.0-cu1300-torch260-ubuntu2404", "2.2.0-cu1320-torch291-ubuntu2404"])
+
+# pr_text: title and rule table come from the whole diff; the agent's text
+# survives a week in which it changed nothing.
+def text(after, rebuilt, agent=None, previous="", notes=""):
+    return pr_text(SAMPLE, after, audit, rebuilt, agent or {}, previous, notes,
+                   "https://run", "grype-ignore-audit/weekly")
+
+
+t = text(prune(SAMPLE, {OPENSSL}), [])
+check("prune only is a chore", t["title"], "chore: drop 1 unused Grype ignore rule")
+check("prune only names why", "matched nothing in any scanned image" in t["body"], True)
+check("prune only has no fixes section", "## Fixes" in t["body"], False)
+
+agent = {"summary": "base tar 1.35", "body": "Bumped tar.\n\n### For the reviewer\nNothing."}
+t = text(prune(SAMPLE, {OPENSSL, CVE1}), ["base"], agent)
+check("fix is a fix", t["title"], "fix: base tar 1.35, clear 2 Grype ignore rules")
+check("fixed rule says what cleared it", "cleared by the fix above (matched base)" in t["body"], True)
+check("checks note names the rebuilt family", "The builds of base pass" in t["body"], True)
+
+again = text(prune(SAMPLE, {OPENSSL, CVE1}), ["base"], {}, previous=t["body"], notes="- tar: no release")
+check("agent text kept from the previous body", again["title"], t["title"])
+check("previous fixes kept", "Bumped tar." in again["body"], True)
+check("notes in details", "<details><summary>Checked this week" in again["body"], True)
+check("no attribution", "Claude Code" in again["body"], False)
+check("agent text round-trips through the body", agent_text(t["body"]), agent)
+check("no agent text in a prune-only body", agent_text(text(prune(SAMPLE, {OPENSSL}), [])["body"]),
+      {"summary": "", "body": ""})
+check("bump without deletions", text(SAMPLE, ["base"], agent)["title"], "fix: base tar 1.35")
 
 if failures:
     print(f"\n{failures} failure(s)")

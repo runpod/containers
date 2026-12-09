@@ -6,8 +6,9 @@ in `.github/actions/grype/ignore.yaml` that still suppresses a finding, decide
 whether the fix it is waiting for can now be taken, and if so take it and delete
 the rule.
 
-Rules that match nothing have already been handled by the deterministic half of
-the workflow; you only see the ones in `/tmp/grype-audit.json`:
+Rules that match nothing are removed by the deterministic half of the workflow
+after you finish; leave them alone. You only see the ones in
+`/tmp/grype-audit.json`:
 
 - `gating`: still suppressing a fixed High/Critical finding. The build would
   fail without it. These are your work.
@@ -46,6 +47,16 @@ Then, in this order:
 3. Unsure whether it is compatible → change nothing and say why in the notes.
    A wrong bump fails a build; a missed one costs a week.
 
+Your own change can unblock another group. Before you leave a group because
+its fix "needs X first", check whether a change you already made this run is
+X, and judge the group again against the files as they are now. Example: a
+k3s bump that would leave the bundled runc at or above the swapped one is
+blocked, but once you have raised the swapped runc above it, it is not.
+
+When a full fix needs a file you may not edit, look for a narrower fix inside
+your paths that still clears the advisory (keep a workaround but bump what it
+pins), and say in the body what a person still has to do.
+
 Before you bump a pin, check `gh pr list --label staleness-scraper --state open`
 and `gh pr view` on the family's PR. If the staleness scraper already proposes
 the same bump, do not duplicate it: say so in the notes. Its PR does not touch
@@ -81,24 +92,34 @@ The PR's builds are the proof: every family's Grype step runs with
 `fail-on-findings`, so a rule deleted without its fix landing fails that
 family's build. You cannot run them; do not claim they pass.
 
-## PR body
+## PR text
 
-Title: `fix: clear <what> Grype ignores (<family>[, <family>])`.
+One PR, `grype-ignore-audit/weekly`, carries every week's changes. You may be
+working on its open branch: then `/tmp/grype-fix-pr.json` already holds what
+earlier runs wrote about the changes the branch has. Keep that and add yours.
 
-Body, in markdown:
+Fill `/tmp/grype-fix-pr.json` only when you changed a file:
 
-- One paragraph per change: what was bumped, from which version to which, the
-  advisories it clears, and the evidence (release tag and date, the `go.mod`
-  line, the wheel's bundled version).
-- A list of the ignore rules deleted.
-- "Not changed": the groups you checked and left, one line each with the
-  reason (no release yet; release younger than 2 days; covered by staleness PR
-  #N; fix needs a newer series).
-- What the reviewer must check that CI cannot, e.g. a runtime change on a
-  cluster node.
+- `summary`: what was bumped, for the PR title, `<family> <thing> <version>`,
+  comma-separated, e.g. `k3s-node runc v1.6.0, autoresearch runpodctl v3.2.0`.
+  The workflow turns it into `fix: <summary>, clear N Grype ignore rules`.
+- `body`: markdown, one `### <family>: <thing> <old> -> <new>` section per
+  change: why (the advisories it clears) and the evidence (release tag and
+  date, the `go.mod` line, the wheel's bundled version, where the checksums
+  came from). End with `### For the reviewer`: what CI cannot check, e.g. a
+  runtime change on a cluster node. Do not list the deleted rules or say how
+  to start checks: the workflow adds both from the diff.
+
+The "Not changed" list goes to `/tmp/grype-fix-notes.md` (below), not the body;
+the workflow folds it into the PR.
+
+No attribution anywhere: no "Generated with Claude Code" line, no
+`Co-Authored-By` trailer, in the summary, body or notes.
 
 ## Notes and status
 
-`/tmp/grype-fix-notes.md`: the same "Not changed" list, even when you made no
-changes, so the run summary shows what was checked. `/tmp/grype-fix-status`:
+`/tmp/grype-fix-notes.md`: the "Not changed" list, one line per group you
+checked and left, with the reason (no release yet; release younger than 2
+days; covered by staleness PR #N; fix needs a newer series). Write it even
+when you made no changes, so the run summary shows what was checked. `/tmp/grype-fix-status`:
 `ok` when you reached the end, or `failed: <one-line reason>`.

@@ -11,6 +11,10 @@ binary left the image, or the advisory was withdrawn.
     grype_ignore_audit.py report --ignore FILE --baseline MAIN_FILE \\
         --results DIR --targets TARGETS.json \\
         [--pruned OUT] [--summary OUT.md] [--json OUT.json]
+    grype_ignore_audit.py prune-file --audit AUDIT.json FILE   # in place
+    grype_ignore_audit.py check-fix ...    # deletions no build would re-check
+    grype_ignore_audit.py pr-text ...      # title and body of the weekly PR
+    grype_ignore_audit.py agent-text BODY  # the agent's part of an earlier body
 
 `targets` picks each family's latest release: the CycloneDX SBOMs attached to
 the GitHub Release when it has them, otherwise the release's image tags on
@@ -305,12 +309,12 @@ def unproven_removals(
 ) -> list[str]:
     """Rules deleted between `before` and `after` that no build would re-check.
 
-    A fix PR proves a deletion only through the Grype step of the families it
-    rebuilds. A rule that also matched images of another family would be
+    A PR proves a fix's deletion only through the Grype step of the families
+    it rebuilds. A rule that also matched images of another family would be
     dropped there with nothing scanning it, so it must stay. A deleted rule
     the audit never listed is refused too, unless the audit found it unused:
-    the prune PR deletes those anyway, and an earlier week's fix commit on the
-    open branch may have deleted one that has since gone unused.
+    those go anyway, and an earlier week's commit on the open branch may have
+    deleted one that has since gone unused.
     """
     kept = {rule_key(e.rule) for g in parse_ignore(after) for e in g.entries}
     if not audit.get("complete"):
@@ -335,6 +339,92 @@ def unproven_removals(
 
 
 # --- targets ---------------------------------------------------------------
+
+
+SUMMARY_RE = re.compile(r"<!-- grype-ignore-audit:summary (.*?) -->")
+FIXES_RE = re.compile(r"<!-- grype-ignore-audit:fixes -->\n(.*?)\n<!-- grype-ignore-audit:fixes-end -->", re.S)
+
+
+def pr_text(
+    before: str, after: str, audit: dict, rebuilt: list[str], agent: dict,
+    previous_body: str, notes: str, run_url: str, branch: str,
+) -> dict:
+    """Title and body for the weekly PR, from its whole diff against develop.
+
+    The rule table and the title come from the diff, so they stay true as weekly
+    commits pile up. The agent's own text (`summary`, `body`) is kept from the
+    previous body when this run's agent changed nothing.
+    """
+    kept = {rule_key(e.rule) for g in parse_ignore(after) for e in g.entries}
+    gone = [e.rule for g in parse_ignore(before) for e in g.entries if rule_key(e.rule) not in kept]
+    unused = {it["key"] for it in audit.get("unused", [])}
+    used = {it["key"]: it for kind in ("gating", "quiet") for it in audit.get(kind, [])}
+
+    summary = (agent.get("summary") or "").strip()
+    fixes = (agent.get("body") or "").strip()
+    if not fixes and (m := FIXES_RE.search(previous_body)):
+        fixes = m.group(1).strip()
+        if m := SUMMARY_RE.search(previous_body):
+            summary = m.group(1).strip()
+
+    n = len(gone)
+    rules = f"{n} Grype ignore rule{'s' if n != 1 else ''}"
+    if rebuilt:
+        what = summary or ", ".join(rebuilt)
+        title = f"fix: {what}, clear {rules}" if n else f"fix: {what}"
+    else:
+        title = f"chore: drop {n} unused Grype ignore rule{'s' if n != 1 else ''}"
+
+    out = []
+    if rebuilt:
+        out.append(f"Takes upstream fixes for {', '.join(rebuilt)} and removes the Grype ignore "
+                   "rules they make unnecessary.")
+    else:
+        out.append("Removes Grype ignore rules that no longer match anything. No image changes.")
+    out.append("")
+    if fixes:
+        out += [f"<!-- grype-ignore-audit:summary {summary} -->", "## Fixes",
+                "<!-- grype-ignore-audit:fixes -->", fixes, "<!-- grype-ignore-audit:fixes-end -->", ""]
+    if gone:
+        out += ["## Ignore rules removed", "", "| Rule | Why it can go |", "|---|---|"]
+        for rule in gone:
+            k = rule_key(rule)
+            if k in unused:
+                why = "matched nothing in any scanned image"
+            elif k in used:
+                why = f"cleared by the fix above (matched {', '.join(used[k]['families'])})"
+            else:
+                why = "removed on this branch"
+            out.append(f"| `{rule_label(rule)}` | {why} |")
+        out.append("")
+    out += ["## Before merging", ""]
+    if rebuilt:
+        out += ["- [ ] Read the diff. The changes under `official-templates/` were written by an AI agent.",
+                f"- [ ] Start the checks: push to `{branch}`, or close and reopen this PR. It was opened with "
+                "`GITHUB_TOKEN`, which starts no workflows.",
+                f"- [ ] The builds of {', '.join(rebuilt)} pass. Their Grype step fails if a removed rule "
+                "is still needed.",
+                "- [ ] Anything listed under \"For the reviewer\" above is checked."]
+    else:
+        out += [f"- [ ] Start the checks: push to `{branch}`, or close and reopen this PR. It was opened with "
+                "`GITHUB_TOKEN`, which starts no workflows.",
+                "- [ ] Only `ignore.yaml` changes, so no image is rebuilt: the audit run below is the evidence."]
+    out.append("")
+    if notes.strip():
+        out += ["<details><summary>Checked this week and left unchanged</summary>", "", notes.strip(), "",
+                "</details>", ""]
+    out += ["---",
+            f"Opened by the weekly [Grype ignore audit]({run_url}). Each Monday adds new fixes as commits "
+            "here, and the PR closes itself once nothing is left to change."]
+    return {"title": title, "body": "\n".join(out) + "\n"}
+
+
+def agent_text(body: str) -> dict:
+    """The agent's {summary, body} as an earlier run left them in the PR body."""
+    fixes = FIXES_RE.search(body)
+    summary = SUMMARY_RE.search(body)
+    return {"summary": summary.group(1).strip() if summary and fixes else "",
+            "body": fixes.group(1).strip() if fixes else ""}
 
 
 def gh_json(*args: str):
@@ -531,7 +621,52 @@ def main() -> int:
     c.add_argument("--audit", type=Path, required=True, help="audit.json from `report`")
     c.add_argument("--rebuilt", required=True, help="JSON array of the families the patch rebuilds")
 
+    pf = sub.add_parser("prune-file", help="drop the audit's unused rules from an ignore file, in place")
+    pf.add_argument("--audit", type=Path, required=True)
+    pf.add_argument("file", type=Path)
+
+    pt = sub.add_parser("pr-text", help="title and body of the weekly PR, as JSON")
+    pt.add_argument("--before", type=Path, required=True, help="ignore.yaml on develop")
+    pt.add_argument("--after", type=Path, required=True, help="ignore.yaml on the PR branch")
+    pt.add_argument("--audit", type=Path, required=True)
+    pt.add_argument("--rebuilt", required=True, help="JSON array of the families the PR rebuilds")
+    pt.add_argument("--agent", type=Path, help="the agent's {summary, body}, if it ran")
+    pt.add_argument("--previous-body", type=Path, help="the open PR's current body")
+    pt.add_argument("--notes", type=Path, help="the agent's \"left unchanged\" notes")
+    pt.add_argument("--run-url", required=True)
+    pt.add_argument("--branch", required=True)
+
+    at = sub.add_parser("agent-text", help="the agent's {summary, body} from an existing PR body")
+    at.add_argument("body", type=Path)
+
     args = ap.parse_args()
+
+    if args.cmd == "agent-text":
+        json.dump(agent_text(args.body.read_text()), sys.stdout)
+        print()
+        return 0
+
+    if args.cmd == "prune-file":
+        audit = json.loads(args.audit.read_text())
+        if not audit.get("complete"):
+            print("audit incomplete: nothing pruned", file=sys.stderr)
+            return 0
+        drop = {it["key"] for it in audit.get("unused", [])}
+        text = args.file.read_text()
+        args.file.write_text(prune(text, drop))
+        return 0
+
+    if args.cmd == "pr-text":
+        def read(p: Path | None) -> str:
+            return p.read_text() if p and p.exists() else ""
+        agent = json.loads(read(args.agent) or "{}")
+        json.dump(pr_text(
+            args.before.read_text(), args.after.read_text(), json.loads(args.audit.read_text()),
+            json.loads(args.rebuilt), agent, read(args.previous_body), read(args.notes),
+            args.run_url, args.branch,
+        ), sys.stdout)
+        print()
+        return 0
 
     if args.cmd == "check-fix":
         bad = unproven_removals(
