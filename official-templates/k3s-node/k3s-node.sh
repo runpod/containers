@@ -220,10 +220,10 @@ if [ "${1:-}" = agent ] && [ -n "${NODE_ADDR:-}" ]; then
   echo "k3s-node: cluster network $node_ip on $node_iface" >&2
 fi
 
-# runc: k3s v1.37.2+k3s1 bundles runc 1.4.2, below the security minimum 1.4.4. A bundled tool
+# runc: k3s v1.37.2+k3s1 bundles runc 1.4.2, below the security minimum 1.6.0. A bundled tool
 # (ctr) makes k3s unpack its data dir; then our runc (Dockerfile, RUNC_VERSION) replaces its runc,
 # which k3s's containerd finds first. REMOVE this block, and the runc download in the Dockerfile,
-# once a k3s release bundles runc >= 1.4.4.
+# once a k3s release bundles runc >= 1.6.0.
 # Every step must succeed, ending with the pinned version in place: otherwise k3s would run its
 # pods on the bundled runc, so the entrypoint exits instead.
 runc_fail() {

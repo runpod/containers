@@ -366,57 +366,6 @@ ignore:
       type: go-module
       location: "/usr/{bin/nvidia-*,lib/*/libnvidia-container-go.so*}"
 
-  # golang.org/x/net v0.43.0 compiled into runc 1.4.4, which k3s-node swaps in
-  # for k3s's bundled runc. 1.4.4 is the latest 1.4.x and runc 1.5.3 is still on
-  # x/net 0.55.0, below these fixes (0.53.0-0.62.0), so no runc release clears
-  # them. Scoped to that runc. Remove with the runc swap once k3s bundles runc
-  # >= 1.4.4, or when a runc release ships x/net >= 0.62.0.
-  - vulnerability: GO-2026-4918
-    package:
-      name: golang.org/x/net
-      type: go-module
-      location: "/usr/local/lib/k3s-node/runc"
-  - vulnerability: GO-2026-5026
-    package:
-      name: golang.org/x/net
-      type: go-module
-      location: "/usr/local/lib/k3s-node/runc"
-  - vulnerability: GO-2026-5942
-    package:
-      name: golang.org/x/net
-      type: go-module
-      location: "/usr/local/lib/k3s-node/runc"
-  - vulnerability: GO-2026-6603
-    package:
-      name: golang.org/x/net
-      type: go-module
-      location: "/usr/local/lib/k3s-node/runc"
-  - vulnerability: GO-2026-6610
-    package:
-      name: golang.org/x/net
-      type: go-module
-      location: "/usr/local/lib/k3s-node/runc"
-  - vulnerability: GO-2026-6611
-    package:
-      name: golang.org/x/net
-      type: go-module
-      location: "/usr/local/lib/k3s-node/runc"
-  - vulnerability: GO-2026-6612
-    package:
-      name: golang.org/x/net
-      type: go-module
-      location: "/usr/local/lib/k3s-node/runc"
-  - vulnerability: GO-2026-6617
-    package:
-      name: golang.org/x/net
-      type: go-module
-      location: "/usr/local/lib/k3s-node/runc"
-  - vulnerability: GO-2026-6860
-    package:
-      name: golang.org/x/net
-      type: go-module
-      location: "/usr/local/lib/k3s-node/runc"
-
   # Upstream rocm/pytorch (PyTorch's CI image, rocm6.4.4 tags last rebuilt
   # 2025-09) ships a conda env in /opt/conda: Python 3.12.11 and conda's
   # OpenSSL 3.5.3, the interpreter torch and ROCm run on. Fixed builds exist in
