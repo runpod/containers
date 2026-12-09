@@ -122,18 +122,22 @@ for arg in "${extra_args[@]}"; do
     esac
 done
 
-# Nor may they sit in Ray's worker port range, whose ports the raylet hands to
-# worker processes (a worker that can't bind its gRPC port fails later, far
-# from the cause), or in the kernel's ephemeral range, where any outgoing
-# connection can take the port first. A worker pool range set through
+# Nor may a port you set sit in Ray's worker port range, whose ports the raylet
+# hands to worker processes (a worker that can't bind its gRPC port fails
+# later, far from the cause), or in the kernel's ephemeral range, where any
+# outgoing connection can take the port first. A worker pool range set through
 # RAY_START_EXTRA_ARGS replaces the default; a malformed one is left to Ray.
+# The image's own defaults only warn: a pod that changed nothing must still
+# boot, on a host that widens the ephemeral range or a worker range of 0.
+declare -A image_default=([RAY_GCS_PORT]=6379 [RAY_DASHBOARD_PORT]=8265 [RAY_METRICS_PORT]=20217)
 read -r eph_lo eph_hi 2> /dev/null < /proc/sys/net/ipv4/ip_local_port_range || { eph_lo=32768; eph_hi=60999; }
 for name in RAY_GCS_PORT RAY_DASHBOARD_PORT RAY_METRICS_PORT; do
     port=${!name}
+    if [[ "$port" == "${image_default[$name]}" ]]; then fail='log warn:'; else fail=die; fi
     if [[ "$worker_lo" =~ ^[0-9]+$ && "$worker_hi" =~ ^[0-9]+$ ]] && ((port >= 10#$worker_lo && port <= 10#$worker_hi)); then
-        die "$name $port is in Ray's worker port range ($worker_lo-$worker_hi)"
+        $fail "$name $port is in Ray's worker port range ($worker_lo-$worker_hi)"
     fi
-    ((port < eph_lo || port > eph_hi)) || die "$name $port is in the ephemeral port range ($eph_lo-$eph_hi)"
+    ((port < eph_lo || port > eph_hi)) || $fail "$name $port is in the ephemeral port range ($eph_lo-$eph_hi)"
 done
 
 # The front door on 8266 proxies to the dashboard (ray-dashboard.conf). The

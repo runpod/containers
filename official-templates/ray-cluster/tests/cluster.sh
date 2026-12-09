@@ -314,6 +314,7 @@ check_image() {
         "metrics port in a worker range moved away from it|metrics_port=15000|RAY_METRICS_PORT=15000|RAY_START_EXTRA_ARGS=--min-worker-port=20000 --max-worker-port=29999|RAY_DASHBOARD_PASSWORD=$TOKEN"
         "worker port minimum 0 is no pool, default ports stay|GCS at node-0:6379|RAY_START_EXTRA_ARGS=--min-worker-port=0|RAY_DASHBOARD_PASSWORD=$TOKEN"
         "a worker port list replaces the range|metrics_port=15000|RAY_METRICS_PORT=15000|RAY_START_EXTRA_ARGS=--worker-port-list=20000,20001|RAY_DASHBOARD_PASSWORD=$TOKEN"
+        "default metrics port in a widened worker range only warns|warn: RAY_METRICS_PORT 20217 is in Ray's worker port range (10002-65535)|RAY_START_EXTRA_ARGS=--max-worker-port=0|RAY_DASHBOARD_PASSWORD=$TOKEN"
         "metrics port leading zeros dropped|metrics_port=9000|RAY_METRICS_PORT=09000|RAY_DASHBOARD_PASSWORD=$TOKEN"
         "rank leading zeros dropped|role=worker node=node-1 |NODE_RANK=01|RAY_DASHBOARD_PASSWORD=$TOKEN"
         "auth mode is case-insensitive|token authentication on (token from RAY_DASHBOARD_PASSWORD)|RAY_AUTH_MODE=TOKEN|RAY_DASHBOARD_PASSWORD=$TOKEN"
