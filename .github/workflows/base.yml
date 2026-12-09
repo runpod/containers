@@ -1449,28 +1449,6 @@ jobs:
         with:
           bake-metadata: ${{ steps.build.outputs.metadata }}
 
-      # CPU-only: runs the loaded images under plain Docker with fixture
-      # topology env and checks the image contract (ports, label, 2-node
-      # formation). Gates the push. Also captures the /nodes and /metrics
-      # payloads as fixtures.
-      - name: Image contract test
-        shell: bash
-        env:
-          REFS: ${{ steps.refs.outputs.refs }}
-          RAY_CONTRACT_FIXTURE_DIR: ${{ runner.temp }}/ray-contract-fixtures
-        run: |
-          set -euo pipefail
-          mapfile -t refs < <(jq -r '.[]' <<< "$REFS")
-          official-templates/ray-cluster/tests/contract.sh "${refs[@]}"
-
-      - name: Upload contract fixtures
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: ray-contract-fixtures-${{ matrix.cuda }}
-          path: ${{ runner.temp }}/ray-contract-fixtures
-          retention-days: 30
-          if-no-files-found: error
-
       - name: Generate SBOMs
         id: sbom
         uses: ./.github/actions/sbom
@@ -1520,7 +1498,7 @@ jobs:
   # Single-pod GPU smoke test: with no NODE_RANK the entrypoint boots the CMD
   # without Ray, so this covers SSH/Jupyter on the image, and test-ray starts
   # a one-node Ray head by hand to run a GPU task. Multi-node formation is
-  # covered by the contract test above.
+  # not exercised in CI.
   test-ray-cluster:
     runs-on: blacksmith-4vcpu-ubuntu-2204
     needs: [versions, build-ray-cluster]

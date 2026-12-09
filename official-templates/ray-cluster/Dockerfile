@@ -3,7 +3,7 @@
 # user-space stack and the monitoring stack (DCGM + node_exporter on every node;
 # Prometheus + Grafana on the head), with Ray's metrics wired into it.
 #
-# Contract v1: Runpod provides only the topology env, and reads the dashboard
+# Runpod interface v1: Runpod provides only the topology env, and reads the dashboard
 # and Ray metrics ports from RAY_DASHBOARD_PORT (8265) and RAY_METRICS_PORT
 # (20217). The image owns launch: the ENTRYPOINT starts Ray on those ports,
 # then execs the CMD. Customers extend it with `FROM runpod/ray-cluster:<tag>`,
@@ -97,6 +97,8 @@ EXPOSE 8266 8265 20217 52365 6379
 
 # No HEALTHCHECK: nothing acts on Docker's health status.
 
+# The label key and value are read by the Runpod host, which refuses a Ray
+# cluster pod on an image without a version it supports.
 LABEL com.runpod.template.variant="ray-cluster" \
       com.runpod.ray-cluster.contract="v1"
 

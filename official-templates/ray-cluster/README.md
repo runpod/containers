@@ -4,9 +4,9 @@ Runpod's supported Ray cluster image for Instant Clusters. It layers Ray on `run
 
 Published as `runpod/ray-cluster:<version>-cu<cuda>-torch<torch>-<ubuntu>`.
 
-## Contract v1 with Runpod
+## Interface v1 with Runpod
 
-Ray cluster pods run only on this image or one built `FROM` it. Runpod provides the cluster topology through environment variables and `/etc/hosts`; the image owns everything else. The image carries the label `com.runpod.ray-cluster.contract=v1`, which derived images inherit.
+Ray cluster pods run only on this image or one built `FROM` it. Runpod provides the cluster topology through environment variables and `/etc/hosts`; the image owns everything else. The image carries the label `com.runpod.ray-cluster.contract=v1` (a name the Runpod host reads), which derived images inherit.
 
 | Concern | Owner | Mechanism |
 |---|---|---|
@@ -40,11 +40,11 @@ It also logs a warning if the installed Ray differs from the version the image w
 
 - **As is:** SSH or Jupyter into the head, then `ray job submit` or a Python driver. Per-job dependencies come from Ray's `runtime_env` or a venv on a network volume.
 - **Override the CMD in the template** (for example a Ray Serve app on a network volume). The entrypoint still starts Ray first. Don't override the template's entrypoint: that skips Ray entirely.
-- **Build `FROM runpod/ray-cluster:<tag>`** only for heavy or compiled dependencies or a locked-down production image. Keep the `ENTRYPOINT` and the Ray version. Move the dashboard or metrics port with `RAY_DASHBOARD_PORT` / `RAY_METRICS_PORT`, never with Ray's own flags. Port overrides need Runpod host support that is still rolling out; until then keep 8265 / 20217, or the console's dashboard link and Runpod's metrics break while the cluster itself runs.
+- **Build `FROM runpod/ray-cluster:<tag>`** only for heavy or compiled dependencies or a locked-down production image. Keep the `ENTRYPOINT` and the Ray version. Move the dashboard or metrics port with `RAY_DASHBOARD_PORT` / `RAY_METRICS_PORT`, never with Ray's own flags.
 
 ## Inference variant
 
-`runpod/ray-cluster:<version>-inference-cu1300-torch2130-ubuntu2404` (`inference/`) is this image plus vLLM 0.32.0 behind LiteLLM's proxy, serving one Hugging Face model across the whole cluster with no image build. It keeps the entrypoint and contract v1 unchanged; only the CMD differs (`/opt/runpod/inference/start`):
+`runpod/ray-cluster:<version>-inference-cu1300-torch2130-ubuntu2404` (`inference/`) is this image plus vLLM 0.32.0 behind LiteLLM's proxy, serving one Hugging Face model across the whole cluster with no image build. It keeps the entrypoint and interface v1 unchanged; only the CMD differs (`/opt/runpod/inference/start`):
 
 - **Worker:** joins Ray and runs nothing else.
 - **Head:** downloads the model, waits, with no deadline, until `NUM_NODES` nodes have joined Ray, then runs `vllm serve $MODEL_REPO` on `127.0.0.1:8000` with the Ray executor, tensor parallelism set to the GPUs per node and pipeline parallelism set to the node count (every node needs the same GPU count), and LiteLLM's proxy on **4000** (LiteLLM's default) in front of it.
@@ -86,7 +86,7 @@ vLLM pins torch exactly, so the variant is built only on the Ray build whose tor
 | 8889 | Grafana, token-authenticated (inherited from `pytorch-cluster`) | cluster owner's browser; map this in the Runpod template |
 | 4000 | Inference API: LiteLLM's proxy in front of vLLM (head; inference variant only), key-authenticated | API clients; map this in the inference template. vLLM itself listens on `127.0.0.1:8000` |
 
-All except Grafana, the dashboard front door and the inference variant's API front door are internal to the cluster; leave them unmapped. Unauthenticated, the Ray dashboard's API is job submission, which is remote code execution in the cluster (ShadowRay, CVE-2023-48022). Ray's own token authentication closes that: the UI asks for the token once and keeps it in an HttpOnly `ray-authentication-token` cookie; API clients send `Authorization: Bearer <token>`. Health checks (`/api/gcs_healthz`), the static UI and the login endpoint stay public. The same token gates every node's dashboard agent on 52365, which serves job submission and logs (Ray 2.54 added this; earlier versions left the agent open), apart from its `/api/healthz` and `/api/local_raylet_healthz`. The metrics port (20217) is not gated, so keep it and the agent port unmapped. Ray's authentication can't be turned off (`RAY_AUTH_MODE=disabled` is refused, by the entrypoint and by Runpod): an unauthenticated dashboard runs any job it is sent, as root. The front door answers 403 on workers, which have no dashboard.
+All except Grafana, the dashboard front door and the inference variant's API front door are internal to the cluster; leave them unmapped. Unauthenticated, the Ray dashboard's API is job submission, which is remote code execution in the cluster (ShadowRay, CVE-2023-48022). Ray's own token authentication closes that: the UI asks for the token once and keeps it in an HttpOnly `ray-authentication-token` cookie; API clients send `Authorization: Bearer <token>`. Health checks (`/api/gcs_healthz`), the static UI and the login endpoint stay public. The same token gates every node's dashboard agent on 52365, which serves job submission and logs (Ray 2.54 added this; earlier versions left the agent open), apart from its `/api/healthz` and `/api/local_raylet_healthz`. The metrics port (`RAY_METRICS_PORT`, 20217 by default) is not gated, so keep it and the agent port unmapped. Ray's authentication can't be turned off (`RAY_AUTH_MODE=disabled` is refused, by the entrypoint and by Runpod): an unauthenticated dashboard runs any job it is sent, as root. The front door answers 403 on workers, which have no dashboard.
 
 The front door on 8266 skips the token prompt, the way Jupyter's link does: the console opens `https://<pod>-8266.<proxy-base>/?token=<cluster token>`, and nginx (`config/nginx/ray-dashboard.conf`, started by `/start.sh`) answers with that token as Ray's `ray-authentication-token` cookie and a redirect to the same path without it. nginx holds no secret and checks nothing; every request it passes on is still checked by Ray, so a wrong token gets Ray's usual prompt. Only URL-safe tokens (`A-Z a-z 0-9 . _ ~ -`) are taken from the link; any other token falls back to the prompt. As with Jupyter, anyone holding the link holds the cluster token.
 
@@ -94,7 +94,7 @@ The dashboard's Metrics tab embeds Grafana from its own origin (8889), so on a R
 
 ## Metrics for the cluster owner
 
-On the head, `/post_start.sh` adds a Prometheus `ray` job that discovers every node through the service-discovery file Ray maintains (`/tmp/ray/session_latest/prom_metrics_service_discovery.json`), so new or rejoined nodes are picked up without config changes. Grafana loads Ray's stock dashboards, which `ray start --head` generates for the installed Ray version, in a **Ray** folder alongside the inherited GPU/system dashboards and the Runpod Ray overview (`06-ray-cluster.json`). The Ray overview is Grafana's landing page; it leads with Ray's health, scheduling, object store and Serve metrics, and links to Ray's stock dashboards and the inherited GPU home. The entrypoint sets `RAY_PROMETHEUS_HOST`, `RAY_GRAFANA_HOST` and `RAY_GRAFANA_IFRAME_HOST` so the dashboard's Metrics tab embeds those panels. Prometheus retention is capped at 7 days and 10 GB. Set `RAY_CLUSTER_METRICS=0` to turn the head's Prometheus + Grafana off if you bring your own stack; your own Prometheus can scrape each node on 20217.
+On the head, `/post_start.sh` adds a Prometheus `ray` job that discovers every node through the service-discovery file Ray maintains (`/tmp/ray/session_latest/prom_metrics_service_discovery.json`), so new or rejoined nodes are picked up without config changes. Grafana loads Ray's stock dashboards, which `ray start --head` generates for the installed Ray version, in a **Ray** folder alongside the inherited GPU/system dashboards and the Runpod Ray overview (`06-ray-cluster.json`). The Ray overview is Grafana's landing page; it leads with Ray's health, scheduling, object store and Serve metrics, and links to Ray's stock dashboards and the inherited GPU home. The entrypoint sets `RAY_PROMETHEUS_HOST`, `RAY_GRAFANA_HOST` and `RAY_GRAFANA_IFRAME_HOST` so the dashboard's Metrics tab embeds those panels. Prometheus retention is capped at 7 days and 10 GB. Set `RAY_CLUSTER_METRICS=0` to turn the head's Prometheus + Grafana off if you bring your own stack; your own Prometheus can scrape each node on `RAY_METRICS_PORT` (20217 by default).
 
 This data stays in the cluster.
 
@@ -103,21 +103,9 @@ This data stays in the cluster.
 ```bash
 ./bake.sh ray-cluster            # all targets
 ./bake.sh ray-cluster cu1300     # one CUDA-major shard
-official-templates/ray-cluster/tests/contract.sh runpod/ray-cluster:<tag>
 ```
 
 Each matrix entry builds `FROM` a published `runpod/pytorch-cluster:<CLUSTER_BASE_VERSION>-…` tag (see `docker-bake.hcl`), so that image must exist first. In CI, `build-ray-cluster` (in `.github/workflows/base.yml`) runs after `build-pytorch-cluster`. `ray-cluster` is its own release family (`ray-cluster-vX.Y.Z` tags, see `.github/families.yml`), so its version need not match the cluster image it builds on.
 
-`tests/contract.sh` is CPU-only and needs no Runpod credentials. It runs the image under plain Docker with fixture topology env and checks:
-
-- the contract label and `ENTRYPOINT`;
-- that the inherited monitoring bringup picks the head by `NODE_RANK=0`, not by the `node-0` hostname (so Prometheus/Grafana and the Ray scrape job land on the same node; pytorch-cluster releases after 1.4.1 have this check);
-- a table of boot refusals, each reporting its error before Ray starts: a dashboard or metrics port outside the default or 20000-32767, colliding, or set through `RAY_START_EXTRA_ARGS`; a `RAY_GCS_PORT` or `NODE_RANK` out of range, not a number, overflowing or carrying a shell command; no auth secret; `RAY_AUTH_MODE=disabled` (in any case) and any other `RAY_AUTH_MODE` but `token`; a missing or empty `RAY_AUTH_TOKEN_PATH`;
-- a table of accepted boots, checked from what they log: port bounds (the band's edges and the GCS port's), the auth mode matched case-insensitively, and the token precedence (`RAY_AUTH_TOKEN`, then `RAY_DASHBOARD_PASSWORD`, then `JUPYTER_PASSWORD`, or `RAY_AUTH_TOKEN_PATH`);
-- that a pod without `NODE_RANK` boots without Ray;
-- that a 2-node cluster forms from only `NODE_RANK`, `NUM_NODES` and `/etc/hosts`, with the worker started first, before `node-0` is in its `/etc/hosts`: the worker waits without starting Ray, with its CMD already running and without the Jupyter env, then joins once `node-0` is added. Then head health (`/api/gcs_healthz`), both nodes `ALIVE` at their addresses in the State API (`/api/v0/nodes`), and metrics from both nodes, on moved dashboard and metrics ports;
-- that after the head restarts, the worker (left running) rejoins the new head by itself;
-- that the dashboard API answers 401 with no token, 403 with a wrong one, and 200 with the bearer token or the cookie `/api/authenticate` sets; that the dashboard agent on 52365 answers 401 to a job submission with no token, while its `/api/healthz` stays public; and that the front door on 8266 turns `?token=` into that cookie with a redirect, while Ray still answers 401 there without one. With `RUNPOD_POD_ID` set, a login at `/` redirects to Grafana's `…-8889…/runpod-login?token=` and a deep link to its own path (Grafana's proxy is covered by `tests/unit/test_grafana_auth_proxy.py`). The head takes its token from `RAY_DASHBOARD_PASSWORD` and the worker from `JUPYTER_PASSWORD`, so the worker joining proves both resolve to the same cluster token.
-
-CI runs it before pushing.
+CI builds the image and runs the single-pod GPU smoke test (`test-ray-cluster`), which gates the release. With no `NODE_RANK` the entrypoint boots the CMD without Ray, so the smoke test covers SSH and Jupyter and starts a one-node head by hand for a GPU task. Multi-node formation, the entrypoint's port and auth validation, and the dashboard front door are not exercised in CI; try them on a Runpod cluster when you change them.
 

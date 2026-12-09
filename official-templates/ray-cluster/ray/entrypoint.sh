@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ray cluster image entrypoint (contract v1). The only Ray launch logic on a
+# Ray cluster image entrypoint (interface v1). The only Ray launch logic on a
 # Runpod Ray cluster: Runpod provides the topology env, and this script turns
 # that env into a running Ray node before handing off to the container's CMD.
 #
