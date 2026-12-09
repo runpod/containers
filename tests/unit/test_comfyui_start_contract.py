@@ -65,7 +65,9 @@ class Sandbox(unittest.TestCase):
 class ComfyUIAuthMode(Sandbox):
     def mode(self, env: dict) -> tuple[str, str]:
         result = self.run_bash(
-            function("password_absence_reason") + "\n" + function("resolve_comfyui_auth")
+            constants("PASSWORD_RECOMMENDED_MIN_LENGTH")
+            + function("password_absence_reason") + "\n" + function("warn_if_password_short")
+            + "\n" + function("resolve_comfyui_auth")
             + '\nresolve_comfyui_auth\necho "MODE=$COMFYUI_AUTH_MODE"'
             + '\necho "REASON=$COMFYUI_OFF_REASON"', env)
         mode = re.search(r"^MODE=(\w*)$", result.stdout, re.M).group(1)
@@ -82,6 +84,16 @@ class ComfyUIAuthMode(Sandbox):
                 mode, out = self.mode({"COMFYUI_PASSWORD": password})
                 self.assertEqual(mode, "off")
                 self.assertIn("REASON=is blank (whitespace only)", out)
+
+    def test_short_password_warns_without_blocking_or_logging_it(self) -> None:
+        mode, out = self.mode({"COMFYUI_PASSWORD": "tiny-secret"})
+        self.assertEqual(mode, "proxy")
+        self.assertIn("COMFYUI_PASSWORD accepted. We recommend a password of at least 12 characters", out)
+        self.assertNotIn("tiny-secret", out)
+
+    def test_recommended_length_does_not_warn(self) -> None:
+        _, out = self.mode({"COMFYUI_PASSWORD": SECRET})
+        self.assertNotIn("We recommend a password", out)
 
     def test_password_puts_the_proxy_in_front(self) -> None:
         mode, out = self.mode({"COMFYUI_PASSWORD": SECRET})
@@ -472,8 +484,9 @@ class FileBrowser(Sandbox):
         funcs = (function("filebrowser_not_started") + "\n" + function("start_filebrowser")
                  ).replace("/filebrowser.log", str(base / "filebrowser.log")
                  ).replace("/tmp/filebrowser-migrate.yaml", str(base / "migrate.yaml"))
-        script = (function("password_absence_reason") + "\n"
-                  + constants("FILEBROWSER_DB", "CLASSIC_FILEBROWSER_DB").replace("/workspace/runpod-slim", str(slim))
+        script = (function("password_absence_reason") + "\n" + function("warn_if_password_short")
+                  + "\n" + constants("FILEBROWSER_DB", "CLASSIC_FILEBROWSER_DB",
+                                     "PASSWORD_RECOMMENDED_MIN_LENGTH").replace("/workspace/runpod-slim", str(slim))
                   + funcs + "\nstart_filebrowser\nwait")
         result = self.run_bash(script, {
             "RECORD": str(record), "FILEBROWSER_CONFIG": str(baked),
@@ -514,6 +527,16 @@ class FileBrowser(Sandbox):
             with self.subTest(password=password):
                 run, out = self.start({"FILEBROWSER_PASSWORD": password})
                 self.assert_not_started(run, out, "is blank (whitespace only)")
+
+    def test_short_password_warns_without_blocking_or_logging_it(self) -> None:
+        run, out = self.start({"FILEBROWSER_PASSWORD": "tiny-secret"})
+        self.assertEqual(run.get("ADMIN_PASSWORD"), "match")
+        self.assertIn("FILEBROWSER_PASSWORD accepted. We recommend a password of at least 12 characters", out)
+        self.assertNotIn("tiny-secret", out)
+
+    def test_recommended_length_does_not_warn(self) -> None:
+        _, out = self.start({"FILEBROWSER_PASSWORD": SECRET})
+        self.assertNotIn("We recommend a password", out)
 
     def test_no_default_password_anywhere(self) -> None:
         for text in (function("start_filebrowser"), CONFIG.read_text()):
