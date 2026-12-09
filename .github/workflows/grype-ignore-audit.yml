@@ -97,8 +97,8 @@ jobs:
             exit 1
           fi
           echo "targets=${targets}" >> "$GITHUB_OUTPUT"
-          echo "$targets" | jq -r '"| family | release | source | develop build |", "|---|---|---|---|",
-            (.[] | "| \(.family) | \(.release // "never") | \(if (.sboms|length) > 0 then "\(.sboms|length) SBOM(s)" else "\(.images|length) image(s)" end) | \(.dev_run // .error // "same as release") |")' \
+          echo "$targets" | jq -r '"| family | release |", "|---|---|",
+            (.[] | "| \(.family) | \(.release // "never") |")' \
             >> "$GITHUB_STEP_SUMMARY"
 
   scan:
@@ -306,7 +306,6 @@ jobs:
             --pruned "${RUNNER_TEMP}/report/ignore.yaml" \
             --summary "${RUNNER_TEMP}/report/summary.md" \
             --json "${RUNNER_TEMP}/report/audit.json"
-          cat "${RUNNER_TEMP}/report/summary.md" >> "$GITHUB_STEP_SUMMARY"
           echo "complete=$(jq -r .complete "${RUNNER_TEMP}/report/audit.json")" >> "$GITHUB_OUTPUT"
 
       - name: Upload the report
@@ -328,16 +327,16 @@ jobs:
         run: |
           set -euo pipefail
           {
-            echo "Rules in \`${IGNORE_FILE}\` that matched nothing in the latest release of any"
-            echo "family. Grype lists every rule it applied to each finding, and none of"
-            echo "these appeared in any scan, so the build no longer needs them."
+            echo "Rules in \`${IGNORE_FILE}\` that matched nothing in any family. Grype"
+            echo "lists every rule it applied to each finding, and none of these appeared"
+            echo "in any scan, so the build no longer needs them."
             echo
             jq -r '.unused[] | "- `\(.label)`"' "$REPORT/audit.json"
             echo
-            echo "Scanned: each family's latest GitHub Release (its CycloneDX SBOMs, or the"
-            echo "release's image tags on Docker Hub when it has none), with the ignore file"
-            echo "on develop. Only rules that are also on main are removed: a rule that is"
-            echo "only on develop was written for images that have not been released yet."
+            echo "Scanned, with the ignore file on develop: each family's latest develop"
+            echo "build when develop changed it since its release, otherwise the release"
+            echo "itself. Only rules that are also on main are removed: a rule that is only"
+            echo "on develop was written for images that have not been released yet."
             echo
             echo "No image changes here, so no family rebuilds. The branch is rebuilt from"
             echo "develop on every weekly run, so a rule that starts matching again drops"
@@ -448,7 +447,7 @@ jobs:
             not there, stop and report that.
 
             /tmp/grype-audit.json lists the ignore rules that still match
-            something in a released image, with the advisory ids and images.
+            something in a scanned image, with the advisory ids and images.
 
             You do not create the branch, the commit or the PR. Edit files in the
             working tree only under: ${{ env.ALLOWED_PATHS }}. A patch reaching
