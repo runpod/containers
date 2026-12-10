@@ -211,14 +211,16 @@ start_filebrowser() {
     # the classic permissions and leaves every user view-only (no download,
     # upload or delete). Its only user was admin, whose password comes from
     # FILEBROWSER_PASSWORD anyway. A Quantum database next to the classic one
-    # is that view-only import from an earlier image, so it goes too.
-    if [ -e "$CLASSIC_FILEBROWSER_DB" ]; then
+    # is that view-only import from an earlier image, so it goes too. Earlier
+    # images imported only a non-empty classic file, so an empty one cannot
+    # sit next to a view-only import and is left alone.
+    if [ -s "$CLASSIC_FILEBROWSER_DB" ]; then
         local old moved=1
         mkdir -p "$OLD_FILEBROWSER_DIR" || moved=0
         # The glob also takes SQLite's -wal/-shm files and Quantum's .bak. The
         # classic database goes last: it is what marks the move as unfinished,
         # so a start that fails partway retries on the next one.
-        for old in "$FILEBROWSER_DB"* "$CLASSIC_FILEBROWSER_JSON" "$CLASSIC_FILEBROWSER_DB"; do
+        for old in "$FILEBROWSER_DB"* "$CLASSIC_FILEBROWSER_DB"; do
             if [ "$moved" = 1 ] && [ -e "$old" ] && ! mv -f "$old" "$OLD_FILEBROWSER_DIR"/; then
                 moved=0
             fi
@@ -226,6 +228,11 @@ start_filebrowser() {
         if [ "$moved" = 0 ]; then
             echo "ERROR: could not move the old FileBrowser database to $OLD_FILEBROWSER_DIR; FileBrowser was not started."
             return 0
+        fi
+        # Classic's settings file; Quantum never reads it, so failing to move
+        # it must not keep FileBrowser off.
+        if [ -e "$CLASSIC_FILEBROWSER_JSON" ] && ! mv -f "$CLASSIC_FILEBROWSER_JSON" "$OLD_FILEBROWSER_DIR"/; then
+            echo "WARNING: could not move $CLASSIC_FILEBROWSER_JSON; it is unused and you can delete it."
         fi
         echo "Moved the old FileBrowser database to $OLD_FILEBROWSER_DIR; admin is"
         echo "set up again with full access. You can delete that folder."

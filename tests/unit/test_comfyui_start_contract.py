@@ -583,6 +583,34 @@ class FileBrowser(Sandbox):
         self.assertIn("START_SH_CONTINUES", out)
         self.assertTrue((slim / "filebrowser.db").exists())
 
+    def test_empty_classic_database_is_left_alone(self) -> None:
+        """Earlier images imported only a non-empty filebrowser.db, so an empty
+        one next to a working Quantum database is not a sign of the
+        view-only import and must not sweep it away."""
+        run, out = self.start({"FILEBROWSER_PASSWORD": SECRET}, quantum_db=True, classic_db="")
+        self.assertEqual(run["CONFIG"], str(run["baked"]))
+        self.assertEqual(self.names(run["slim"]),
+                         [".filebrowser.json", "filebrowser.db",
+                          "filebrowser.sqlite", "filebrowser.sqlite-wal"])
+        self.assertNotIn("Moved the old FileBrowser database", out)
+
+    def test_settings_file_that_cannot_be_moved_does_not_block(self) -> None:
+        """.filebrowser.json is classic's settings file, which Quantum never
+        reads. Failing to move it must not keep FileBrowser off on every
+        start."""
+        slim = self.work / "json-blocked"
+        (slim / "filebrowser-old/.filebrowser.json").mkdir(parents=True)
+        (slim / "filebrowser-old/.filebrowser.json/keep").write_text("x")
+        run, out = self.start({"FILEBROWSER_PASSWORD": SECRET}, quantum_db=True,
+                              classic_db="bolt", slim=slim)
+        self.assertEqual(run.get("ADMIN_PASSWORD"), "match")
+        self.assertIn("WARNING: could not move", out)
+        self.assertIn("Moved the old FileBrowser database", out)
+        self.assertEqual(self.names(slim), [".filebrowser.json", "filebrowser-old"])
+        self.assertEqual(self.names(slim / "filebrowser-old"),
+                         [".filebrowser.json", "filebrowser.db",
+                          "filebrowser.sqlite", "filebrowser.sqlite-wal"])
+
     def test_move_that_stops_partway_is_retried(self) -> None:
         """filebrowser.db marks the move as unfinished, so it is moved last: if
         the Quantum database cannot be moved, the next start tries again
