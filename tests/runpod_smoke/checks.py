@@ -367,7 +367,7 @@ _GPU_TAG_RE = re.compile(
 # system interpreter we ssh into.
 _TORCH_TAG_RE = re.compile(
     # 'pytorch' anywhere in name or tag covers runpod/pytorch,
-    # runpod/nvidia-pytorch, and base images with -pytorch251-style tags.
+    # runpod/pytorch-cluster, and base images with -pytorch251-style tags.
     r"\bpytorch"
     # Tag fragments like 'torch260', 'torch271' — short form some images use.
     r"|(?:^|[^a-z0-9])torch\d",
@@ -537,7 +537,7 @@ def cuda_check_command(image: str, torch_packages: bool = False) -> str:
           SageAttention import, and a sageattn-vs-SDPA comparison on GPUs
           the wheel has kernels for
         - has 'pytorch' / 'torch\\d' in ref          -> run torch.cuda check
-          (covers runpod/pytorch, runpod/nvidia-pytorch — NVIDIA stack),
+          (covers runpod/pytorch, runpod/pytorch-cluster — NVIDIA stack),
           plus torchvision, torchaudio and torchcodec when
           `torch_packages` is set
         - has 'cuda' / 'cu\\d' only                  -> run nvidia-smi check
@@ -872,8 +872,8 @@ def python_tls_check_command(
 def uv_check_command() -> str:
     """Verify uv is the single pinned copy and can actually resolve.
 
-    The duplicate test is the point: the NGC bases ship a pip-installed uv
-    in /usr/local/bin that shadows the pinned /bin/uv and keeps showing up
+    The duplicate test is the point: a parent image can ship a pip-installed
+    uv in /usr/local/bin that shadows the pinned /bin/uv and keeps showing up
     in scans. The Dockerfiles remove it, and this fails the build if a base
     image brings it back.
 
@@ -1145,7 +1145,7 @@ def ray_check_command(metrics_port: int = 20217) -> str:
     The image's own multi-node launch needs a cluster (NODE_RANK and the
     host's /etc/hosts), so this exercises the same Ray install by hand: Ray
     must see the pod's GPU, schedule a `num_gpus=1` task that runs a torch
-    CUDA op, and serve `ray_` metrics on the contract metrics port. Ray is
+    CUDA op, and serve `ray_` metrics on the default Ray metrics port. Ray is
     stopped on the way out either way, so later checks see a clean pod."""
     return (
         "set -e; "
@@ -1558,7 +1558,9 @@ def foreign_origins(pod_id: str) -> list[str]:
     ]
 
 
-def run_jupyter_origin_check(pod_id: str) -> tuple[bool, str]:
+def run_jupyter_origin_check(
+    pod_id: str, retries: int = 3, retry_sleep: int = 5,
+) -> tuple[bool, str]:
     """Check Jupyter's origin allow list the way a browser meets it.
 
     A token-authenticated request skips Jupyter's origin check, so the
@@ -1568,8 +1570,9 @@ def run_jupyter_origin_check(pod_id: str) -> tuple[bool, str]:
     kernel/terminal websockets (403) by the same rule. So: log in with the
     token, then send `/api/status` with the cookie and an Origin. The pod's
     own proxy origin must get 200 (else kernels never connect), and each of
-    `foreign_origins` must get Jupyter's 404 refusal (STO-1385). Returns
-    (ok, log).
+    `foreign_origins` must get Jupyter's 404 refusal (STO-1385). A request
+    the proxy never answers is retried: that is a proxy stall, not an origin
+    verdict. Any HTTP status is final. Returns (ok, log).
     """
     base = config.proxy_url(pod_id, 8888)
     opener = urllib.request.build_opener(
@@ -1582,11 +1585,17 @@ def run_jupyter_origin_check(pod_id: str) -> tuple[bool, str]:
         if token:
             url += f"?token={config.JUPYTER_TEST_PASSWORD}"
         headers = {**ua, **({"Origin": origin} if origin else {})}
-        try:
-            with opener.open(urllib.request.Request(url, headers=headers), timeout=10) as resp:
-                return resp.status
-        except urllib.error.HTTPError as e:
-            return e.code
+        for attempt in range(1, retries + 1):
+            try:
+                with opener.open(urllib.request.Request(url, headers=headers), timeout=10) as resp:
+                    return resp.status
+            except urllib.error.HTTPError as e:
+                return e.code
+            except OSError as exc:
+                if attempt == retries:
+                    raise
+                lines.append(f"attempt #{attempt}: {type(exc).__name__}: {exc}, retrying")
+                time.sleep(retry_sleep)
 
     lines = [f"origin checks against {base}/api/status (cookie auth)"]
     try:

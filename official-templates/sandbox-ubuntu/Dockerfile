@@ -18,13 +18,19 @@ ENV PIP_DISABLE_PIP_VERSION_CHECK=1
 ENV PIP_BREAK_SYSTEM_PACKAGES=1
 
 # Install. apt-get upgrade also pulls the patched ca-certificates
-# (CON-1869: drops emSign root, CVE-2026-111943).
+# (CON-1869: drops emSign root, CVE-2026-111943) and glibc (CVE-2026-136270).
+# The build cache keeps this layer, so a cached upgrade can predate a security
+# release; the floor check fails the build instead, and raising a floor re-runs
+# the layer.
 RUN apt-get update --yes && \
     apt-get upgrade --yes && \
     apt-get install --yes --no-install-recommends \
     build-essential ca-certificates curl git jq less openssh-client \
     python-is-python3 python3 python3-dev python3-pip python3-venv ripgrep \
     sudo tini tmux unzip wget xz-utils zip zstd && \
+    min=2.43-2ubuntu2.8 && \
+    cur="$(dpkg-query -W -f='${Version}' libc6)" && \
+    if ! dpkg --compare-versions "$cur" ge "$min"; then echo "libc6 $cur < $min"; exit 1; fi && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
@@ -49,35 +55,19 @@ RUN curl -fsSL --proto '=https' --tlsv1.2 -o "/tmp/${TAR_DEB}" \
 # vendored node-* tree (babel, handlebars, pacote) old enough to fail the
 # HIGH/CRITICAL gate. 24 is the current LTS and the first line whose bundled
 # npm carries a patched pacote.
-#
-# npm is then replaced with a pinned release: the npm bundled with Node 24
-# (11.19.x) vendors brace-expansion, ip-address, undici, tar and
-# postcss-selector-parser with HIGH advisories, and no Node build fixes that.
-# Keep this pin when NODE_VERSION is bumped, unless that Node already bundles
-# this npm or newer. Stay on npm 11: 12 blocks git/remote deps and dependency
-# lifecycle scripts by default, which breaks what agents do in a sandbox.
-ARG NODE_VERSION=24.22.3
-ARG NODE_SHA256=4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb
-ARG NPM_VERSION=11.21.2
-ARG NPM_SHA256=8ad8563b81e71b90ef405b140bccf3ba9b5e7884ab210bd49ee4e2f4bc6f61f5
+ARG NODE_VERSION=24.23.0
+ARG NODE_SHA256=2fc22187ff0f84142061112bb34fa8e1f5161172f0735b8aa98ba45917fa2369
 RUN curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/node.tar.xz \
         "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" && \
     echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c - && \
     tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 \
         --exclude=CHANGELOG.md --exclude=LICENSE --exclude=README.md && \
     rm /tmp/node.tar.xz && \
-    curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/npm.tgz \
-        "https://registry.npmjs.org/npm/-/npm-${NPM_VERSION}.tgz" && \
-    echo "${NPM_SHA256}  /tmp/npm.tgz" | sha256sum -c - && \
-    npm install --global --no-fund --no-audit /tmp/npm.tgz && \
-    npm cache clean --force && \
-    rm /tmp/npm.tgz && \
-    node --version && \
-    test "$(npm --version)" = "${NPM_VERSION}"
+    node --version && npm --version
 
 # Pinned by digest, not just by tag — a warm pool is keyed on the image, so an
 # upstream rebuild or a re-pushed tag would silently split the pool.
-COPY --from=ghcr.io/astral-sh/uv:0.13.4@sha256:9f130421e930bfbdc563c00740466603f8723158e90297d07957c2294640262b /uv /uvx /usr/local/bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af /uv /uvx /usr/local/bin/
 
 # Ubuntu images since 24.04 ship a stock `ubuntu` account on uid 1000; drop it
 # so the sandbox user owns the conventional uid.

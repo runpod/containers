@@ -43,9 +43,9 @@ on:
         type: string
         default: "14"
     secrets:
-      DOCKERHUB_USERNAME:
+      DOCKERHUB_CLEANUP_USERNAME:
         required: true
-      DOCKERHUB_TOKEN:
+      DOCKERHUB_CLEANUP_TOKEN:
         required: true
 
 permissions:
@@ -65,11 +65,11 @@ jobs:
       - name: Prune ephemeral Docker Hub tags
         shell: bash
         env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          # Must be a Docker Hub access token with DELETE permission on the
-          # runpod/* repos. A read/write push token is NOT enough — the DELETE
-          # calls below will 401/403 and fail the job.
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          # Organization access token: username is the org name (runpod), scopes
+          # Tag Read + Tag Admin on all runpod repositories. The OIDC push
+          # connections cannot delete tags.
+          DOCKERHUB_CLEANUP_USERNAME: ${{ secrets.DOCKERHUB_CLEANUP_USERNAME }}
+          DOCKERHUB_CLEANUP_TOKEN: ${{ secrets.DOCKERHUB_CLEANUP_TOKEN }}
           EVENT: ${{ github.event_name }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           INPUT_RETENTION: ${{ inputs.retention_days }}
@@ -104,41 +104,66 @@ jobs:
           CUTOFF=$(date -u -d "${RETENTION_DAYS} days ago" +%s)
           echo "Dry run: ${DRY_RUN} | retention: ${RETENTION_DAYS} days | cutoff: $(date -u -d @"${CUTOFF}")"
 
-          # Try to exchange username + token for a short-lived management JWT.
-          # Deletion REQUIRES it (and a token type allowed to delete tags, which
-          # PAT/OAT are not — see RELEASE docs). Listing public repos works
-          # WITHOUT it, so a dry-run can still preview what would be deleted even
-          # if login fails. Keep this soft (no -f / || true) so a 401 does not
-          # abort the whole script under `set -e -o pipefail`.
-          LOGIN_RESP=$(curl -sS -H "Content-Type: application/json" \
-            -d "{\"username\": \"${DOCKERHUB_USERNAME}\", \"password\": \"${DOCKERHUB_TOKEN}\"}" \
-            https://hub.docker.com/v2/users/login/ 2>/dev/null || true)
-          TOKEN=$(printf '%s' "${LOGIN_RESP}" | jq -r '.token // empty' 2>/dev/null || true)
-          if [ -z "${TOKEN}" ]; then
+          # Exchange the OAT for a short-lived Hub API bearer token. Deletion
+          # requires it; a dry-run can still preview public repos without it,
+          # but anonymous listing stops after 10 pages (1000 tags). Soft
+          # (|| true) so a failed login does not abort under `set -e`.
+          login() {
+            local resp new_token reason
+            resp=$(jq -n --arg id "${DOCKERHUB_CLEANUP_USERNAME}" --arg secret "${DOCKERHUB_CLEANUP_TOKEN}" \
+                '{identifier: $id, secret: $secret}' \
+              | curl -sS -H "Content-Type: application/json" -d @- \
+                https://hub.docker.com/v2/auth/token 2>/dev/null || true)
+            new_token=$(printf '%s' "${resp}" | jq -r '.access_token // empty' 2>/dev/null || true)
+            if [ -n "${new_token}" ]; then
+              TOKEN="${new_token}"
+              TOKEN_AT=$(date +%s)
+              return 0
+            fi
+            reason=$(printf '%s' "${resp}" | jq -r '.message // .detail // empty' 2>/dev/null || true)
+            if [ -n "${TOKEN}" ]; then
+              # Failed refresh: the current token is still valid for a while, and
+              # the next request retries, so one Hub blip doesn't end the sweep.
+              echo "::warning::Docker Hub token refresh failed (${reason:-no response}); keeping the current token"
+              return 0
+            fi
+            echo "Docker Hub login failed: ${reason:-no response}"
             if [ "${DRY_RUN}" = "true" ]; then
               echo "::warning::Docker Hub login failed; continuing unauthenticated (dry-run previews public repos only)"
             else
               echo "::error::Docker Hub login failed and this is not a dry-run — cannot delete."
               exit 1
             fi
-          fi
+          }
+          TOKEN=""
+          login
 
-          # GET with the JWT when we have one, anonymously otherwise (public
-          # repos). Prints the response body; returns 0 on 2xx, 44 on 404 so a
-          # caller can skip a repo that doesn't exist yet, and 1 on any other
-          # HTTP/transport error.
+          # The bearer token is documented to expire 10 min after login (401s
+          # were seen at ~16 min), sooner than a large sweep takes. Renew at
+          # 5 min. Must run in the main shell, not inside $(...), so TOKEN sticks.
+          refresh_token() {
+            if [ -n "${TOKEN}" ] && [ $(( $(date +%s) - TOKEN_AT )) -ge 300 ]; then
+              login
+            fi
+          }
+
+          # GET with the bearer token when we have one, anonymously otherwise
+          # (public repos). Prints the response body; returns 0 on 2xx, 44 on
+          # 404 so a caller can skip a repo that doesn't exist yet, 43 on
+          # 401/403 (no access), and 1 on any other HTTP/transport error.
           api_get() { # <url>
             local body_file code
             body_file="$(mktemp)"
             if [ -n "${TOKEN}" ]; then
-              code=$(curl -sS -o "${body_file}" -w '%{http_code}' -H "Authorization: JWT ${TOKEN}" "$1" || echo 000)
+              code=$(curl -sS -o "${body_file}" -w '%{http_code}' -H "Authorization: Bearer ${TOKEN}" "$1" || echo 000)
             else
               code=$(curl -sS -o "${body_file}" -w '%{http_code}' "$1" || echo 000)
             fi
             cat "${body_file}"; rm -f "${body_file}"
             case "${code}" in
               2*) return 0 ;;
-              404) return 44 ;;
+              404) echo "GET $1 returned HTTP 404" >&2; return 44 ;;
+              401|403) echo "GET $1 returned HTTP ${code}" >&2; return 43 ;;
               *) echo "::error::GET $1 returned HTTP ${code}" >&2; return 1 ;;
             esac
           }
@@ -148,24 +173,41 @@ jobs:
               echo "[dry-run] would delete ${NAMESPACE}/$1:$2"
             else
               echo "deleting ${NAMESPACE}/$1:$2"
-              curl -fsS -X DELETE -H "Authorization: JWT ${TOKEN}" \
-                "https://hub.docker.com/v2/repositories/${NAMESPACE}/$1/tags/$2/"
+              refresh_token
+              curl -fsS -X DELETE -H "Authorization: Bearer ${TOKEN}" \
+                "https://hub.docker.com/v2/namespaces/${NAMESPACE}/repositories/$1/tags/$2"
             fi
           }
 
           scanned=0 img_del=0 sig_del=0 kept=0
+          no_access=()
           for repo in "${REPOS[@]}"; do
             echo "::group::${NAMESPACE}/${repo}"
 
             # Snapshot every tag once (name, manifest digest, last_updated) so
             # we can make two passes over the same data.
             tags="$(mktemp)"
-            url="https://hub.docker.com/v2/repositories/${NAMESPACE}/${repo}/tags/?page_size=100"
+            skip=false
+            listed=false
+            url="https://hub.docker.com/v2/namespaces/${NAMESPACE}/repositories/${repo}/tags?page_size=100"
             while [ -n "${url}" ] && [ "${url}" != "null" ]; do
               rc=0
+              refresh_token
               resp=$(api_get "${url}") || rc=$?
-              if [ "${rc}" -eq 44 ]; then
+              if [ "${rc}" -eq 44 ] && [ "${listed}" = "true" ]; then
+                # A stale tag count after deletes can leave `next` one page past
+                # the end, which answers 404: the listing is complete.
+                break
+              elif [ "${rc}" -eq 44 ]; then
                 echo "::warning::Skipping ${NAMESPACE}/${repo}: repository not found (404) — likely not published yet"
+                skip=true
+                break
+              elif [ "${rc}" -eq 43 ]; then
+                # Skip the whole repo: with a partial tag list, pass 2 would
+                # take signatures of unlisted live images for orphans.
+                echo "::warning::Skipping ${NAMESPACE}/${repo}: no access (401/403): $(printf '%s' "${resp}" | jq -r '.message // .detail // empty' 2>/dev/null || true) — check the cleanup token's repository scopes"
+                no_access+=("${repo}")
+                skip=true
                 break
               elif [ "${rc}" -ne 0 ]; then
                 exit 1
@@ -176,7 +218,13 @@ jobs:
               # would collapse an empty field and shift the ones after it.
               echo "${resp}" | jq -r '.results[] | [.name, (.digest // "-"), (.last_updated // "-"), ([.images[]?.digest // empty] | join(","))] | @tsv' >> "${tags}"
               url=$(echo "${resp}" | jq -r '.next // empty')
+              listed=true
             done
+            if [ "${skip}" = "true" ]; then
+              rm -f "${tags}"
+              echo "::endgroup::"
+              continue
+            fi
 
             # Pass 1: delete aged-out ephemeral image tags (-rc./-dev). Record
             # the digest of every tag we KEEP so pass 2 can tell which cosign
@@ -243,3 +291,6 @@ jobs:
           done
 
           echo "Scanned: ${scanned} | image tags: ${img_del} | signatures: ${sig_del} | kept: ${kept} | dry_run=${DRY_RUN}"
+          if [ "${#no_access[@]}" -gt 0 ]; then
+            echo "::warning::Not swept, no access: ${no_access[*]}"
+          fi

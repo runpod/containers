@@ -4,18 +4,18 @@ Runpod's supported Ray cluster image for Instant Clusters. It layers Ray on `run
 
 Published as `runpod/ray-cluster:<version>-cu<cuda>-torch<torch>-<ubuntu>`.
 
-## Contract v1 with Runpod
+## Interface v1 with Runpod
 
-Ray cluster pods run only on this image or one built `FROM` it. Runpod provides the cluster topology through environment variables and `/etc/hosts`; the image owns everything else. The image carries the label `com.runpod.ray-cluster.contract=v1`, which derived images inherit.
+Ray cluster pods run only on this image or one built `FROM` it. Runpod provides the cluster topology through environment variables and `/etc/hosts`; the image owns everything else. The image carries the label `com.runpod.ray-cluster.contract=v1` (a name the Runpod host reads), which derived images inherit.
 
 | Concern | Owner | Mechanism |
 |---|---|---|
 | Ray, Python, CUDA, torch versions | Image | Pinned at build time; head and workers share one image |
 | Launch (`ray start --head` / `--address`) | Image | `ENTRYPOINT` `/opt/runpod/ray/entrypoint`, then `exec` into tini and the CMD |
-| Static defaults (`RAY_GCS_PORT=6379`, `RAY_USAGE_STATS_ENABLED=0`, `NCCL_SOCKET_FAMILY=AF_INET`, `NCCL_DEBUG=WARN`, `NCCL_NET_GDR_LEVEL=PHB`) | Image | Dockerfile `ENV` |
+| Static defaults (`RAY_GCS_PORT=6379`, `RAY_USAGE_STATS_ENABLED=0`) | Image | Dockerfile `ENV`. No `NCCL_*` defaults: Runpod's `/etc/nccl.conf` pins the fabric, and NCCL's own defaults cover the rest |
 | Topology the image depends on: `NODE_RANK`, `NUM_NODES`, cluster membership in `/etc/hosts` (`node-0` … `node-N`) | Runpod | Environment variables; `/etc/hosts` is kept current while the pod runs, with members added as they start |
 | Topology passed through, not used by the image (`PRIMARY_ADDR`, `MASTER_ADDR`, `NODE_ADDR`, `NODE_ROLE`, `WORLD_SIZE`, …) and NIC/RDMA (`NCCL_SOCKET_IFNAME`, `GLOO_SOCKET_IFNAME`, `NCCL_IB_*`) | Runpod | Environment variables. The addresses are fixed at create, and unset when the head isn't running then, which is why the image uses `node-0` instead |
-| Observability ports: dashboard 8265, metrics 20217 | Image | Fixed by contract `v1`; the entrypoint refuses overrides |
+| Observability ports: `RAY_DASHBOARD_PORT` (8265), `RAY_METRICS_PORT` (20217) | Image | Dockerfile `ENV`, overridable; Runpod hosts from v4.10.0 read them from the container's env (an older host keeps reading 8265 / 20217, so keep the defaults there), and the entrypoint accepts the default or a port in 20000-32767 |
 | Ray token authentication (dashboard API, GCS) | Image | The entrypoint sets `RAY_AUTH_MODE=token` with the cluster's shared secret |
 | Fabric NIC selection | Runpod | `NCCL_SOCKET_IFNAME` |
 | Customer metrics (Grafana, dashboard Metrics tab) | Image | Prometheus + Grafana on the head |
@@ -24,11 +24,11 @@ Ray cluster pods run only on this image or one built `FROM` it. Runpod provides 
 
 `/opt/runpod/ray/entrypoint` is the only Ray launch logic. In order:
 
-1. **Enforces the contract ports.** If `RAY_METRICS_PORT` or `RAY_DASHBOARD_PORT` is set to anything other than 20217 / 8265, or `RAY_START_EXTRA_ARGS` contains `--metrics-export-port` or `--dashboard-port`, it prints an error naming the variable and exits non-zero before starting Ray.
+1. **Validates the ports.** `RAY_DASHBOARD_PORT` and `RAY_METRICS_PORT` must each be the default (8265 / 20217) or a port in 20000-32767: above Ray's worker ports (10002-19999) and below the kernel's ephemeral range (32768+), and clear of every port the image binds. They must differ from each other and from `RAY_GCS_PORT`, and are re-exported without leading zeros. `RAY_START_EXTRA_ARGS` must not contain `--metrics-export-port` or `--dashboard-port`: set the variables instead. A refusal prints an error naming the variable and exits non-zero before starting Ray.
    **Turns on Ray's token authentication** (`RAY_AUTH_MODE=token`). The token is `RAY_AUTH_TOKEN` (or `RAY_AUTH_TOKEN_PATH`) if you set one, else `RAY_DASHBOARD_PASSWORD`, else `JUPYTER_PASSWORD`, exported as `RAY_AUTH_TOKEN` so the CMD, Jupyter and SSH sessions inherit it. Every node must resolve the same token, or workers can't join. With no secret at all it exits non-zero rather than run an open dashboard. There is no opt-out: `RAY_AUTH_MODE=disabled` (in any case) is refused with a reason, and Runpod refuses to create a pod that sets it. Any other `RAY_AUTH_MODE` but `token` is refused too (matched case-insensitively), as is a `RAY_AUTH_TOKEN_PATH` that isn't a non-empty file.
 2. Takes its role from `NODE_RANK` (rank 0 is the head) and its own address from its `node-<NODE_RANK>` entry in `/etc/hosts`, for `--node-ip-address`. If that entry is missing it exits with an error rather than guess.
 3. On a worker, waits in the background (step 5), with no deadline, for the head GCS at `node-0`, re-reading `/etc/hosts` on every attempt and logging once a minute. While the head is stopped `node-0` is absent; it is added back once the head runs again, and the worker then joins without being recreated.
-4. Runs `ray start` with `--node-ip-address`, `--metrics-export-port=20217`, plus `--dashboard-host=0.0.0.0 --dashboard-port=8265` on the head, then `$RAY_START_EXTRA_ARGS` for tuning such as `--resources` or `--object-store-memory`. `RAY_START_EXTRA_ARGS` is split on whitespace with no shell quoting, so a value containing spaces can't be passed this way (`--resources='{"a": 1}'` arrives as two broken words); write it without spaces, e.g. `--resources={"a":1}`. On the head it then waits for the ports to be listening, because a port Ray can't bind kills its agent after `ray start` has returned, and a failure exits non-zero instead of letting Ray move to another port. On a worker a failed join is logged and retried.
+4. Runs `ray start` with `--node-ip-address`, `--metrics-export-port=$RAY_METRICS_PORT`, plus `--dashboard-host=0.0.0.0 --dashboard-port=$RAY_DASHBOARD_PORT` on the head, then `$RAY_START_EXTRA_ARGS` for tuning such as `--resources` or `--object-store-memory`. The Jobs CLI doesn't follow a moved dashboard port; see "As is" below. `RAY_START_EXTRA_ARGS` is split on whitespace with no shell quoting, so a value containing spaces can't be passed this way (`--resources='{"a": 1}'` arrives as two broken words); write it without spaces, e.g. `--resources={"a":1}`. On the head it then waits for the ports to be listening, because a port Ray can't bind kills its agent after `ray start` has returned, and a failure exits non-zero instead of letting Ray move to another port. On a worker a failed join is logged and retried.
 5. On a worker, steps 3 and 4 run in a background loop, so the CMD (and with it SSH) starts at once even if the head never comes up. The loop then keeps the worker in the cluster: it checks every 10s that the raylet is running and, once it isn't (the head restarted, or the raylet died), runs `ray stop --force`, waits for the head the same way as step 3, and joins again. A restarted head is a new cluster, so this restores the node but not the jobs, actors or Serve apps that were running; resubmit those. It also means `ray stop` on a worker is undone within seconds: stop the pod to take a worker out.
 6. `exec "$@"` into the CMD (`/start.sh` by default: SSH, Jupyter, and the monitoring bringup in `/post_start.sh`). On a worker, `JUPYTER_PASSWORD` and `JUPYTER_DISABLE_AUTH` are cleared first, so Jupyter runs on the head only; map 8888 on the head. Any node can still `ray.init()` into the cluster. Clearing `JUPYTER_PASSWORD` does not remove the secret from a worker: when it was the token source, the same value stays in the CMD's environment (and SSH sessions) as `RAY_AUTH_TOKEN`, which Ray needs there.
 
@@ -38,13 +38,13 @@ It also logs a warning if the installed Ray differs from the version the image w
 
 ## Using the image
 
-- **As is:** SSH or Jupyter into the head, then `ray job submit` or a Python driver. Per-job dependencies come from Ray's `runtime_env` or a venv on a network volume.
+- **As is:** SSH or Jupyter into the head, then `ray job submit` or a Python driver. With a moved `RAY_DASHBOARD_PORT`, `ray job submit` and `JobSubmissionClient()` still default to `http://localhost:8265`: pass `--address http://127.0.0.1:$RAY_DASHBOARD_PORT` (or that address to `JobSubmissionClient`). Per-job dependencies come from Ray's `runtime_env` or a venv on a network volume.
 - **Override the CMD in the template** (for example a Ray Serve app on a network volume). The entrypoint still starts Ray first. Don't override the template's entrypoint: that skips Ray entirely.
-- **Build `FROM runpod/ray-cluster:<tag>`** only for heavy or compiled dependencies or a locked-down production image. Keep the `ENTRYPOINT`, the Ray version, and ports 8265 and 20217.
+- **Build `FROM runpod/ray-cluster:<tag>`** only for heavy or compiled dependencies or a locked-down production image. Keep the `ENTRYPOINT` and the Ray version. Move the dashboard or metrics port with `RAY_DASHBOARD_PORT` / `RAY_METRICS_PORT`, never with Ray's own flags.
 
 ## Inference variant
 
-`runpod/ray-cluster:<version>-inference-cu1300-torch2130-ubuntu2404` (`inference/`) is this image plus vLLM 0.32.0 behind LiteLLM's proxy, serving one Hugging Face model across the whole cluster with no image build. It keeps the entrypoint and contract v1 unchanged; only the CMD differs (`/opt/runpod/inference/start`):
+`runpod/ray-cluster:<version>-inference-cu1300-torch2130-ubuntu2404` (`inference/`) is this image plus vLLM 0.32.0 behind LiteLLM's proxy, serving one Hugging Face model across the whole cluster with no image build. It keeps the entrypoint and interface v1 unchanged; only the CMD differs (`/opt/runpod/inference/start`):
 
 - **Worker:** joins Ray and runs nothing else.
 - **Head:** downloads the model, waits, with no deadline, until `NUM_NODES` nodes have joined Ray, then runs `vllm serve $MODEL_REPO` on `127.0.0.1:8000` with the Ray executor, tensor parallelism set to the GPUs per node and pipeline parallelism set to the node count (every node needs the same GPU count), and LiteLLM's proxy on **4000** (LiteLLM's default) in front of it.
@@ -80,13 +80,13 @@ vLLM pins torch exactly, so the variant is built only on the Ray build whose tor
 |---|---|---|
 | 6379 | Ray GCS | workers → head, to register |
 | 8266 | Ray dashboard front door (nginx, head) | cluster owner's browser, from the console's `?token=` link, and API clients (`Authorization: Bearer` passes through); map this in the Runpod template |
-| 8265 | Ray dashboard (head, bound `0.0.0.0`), token-authenticated | 8266 proxies to it. Leave unmapped |
-| 20217 | Ray metrics (every node) | the head's Prometheus |
+| 8265 (`RAY_DASHBOARD_PORT`) | Ray dashboard (head, bound `0.0.0.0`), token-authenticated | 8266 proxies to it. Leave unmapped |
+| 20217 (`RAY_METRICS_PORT`) | Ray metrics (every node) | the head's Prometheus |
 | 52365 | Ray dashboard agent (every node), token-authenticated | the head's dashboard, for jobs and logs |
 | 8889 | Grafana, token-authenticated (inherited from `pytorch-cluster`) | cluster owner's browser; map this in the Runpod template |
 | 4000 | Inference API: LiteLLM's proxy in front of vLLM (head; inference variant only), key-authenticated | API clients; map this in the inference template. vLLM itself listens on `127.0.0.1:8000` |
 
-All except Grafana, the dashboard front door and the inference variant's API front door are internal to the cluster; leave them unmapped. Unauthenticated, the Ray dashboard's API is job submission, which is remote code execution in the cluster (ShadowRay, CVE-2023-48022). Ray's own token authentication closes that: the UI asks for the token once and keeps it in an HttpOnly `ray-authentication-token` cookie; API clients send `Authorization: Bearer <token>`. Health checks (`/api/gcs_healthz`), the static UI and the login endpoint stay public. The same token gates every node's dashboard agent on 52365, which serves job submission and logs (Ray 2.54 added this; earlier versions left the agent open), apart from its `/api/healthz` and `/api/local_raylet_healthz`. The metrics port (20217) is not gated, so keep it and the agent port unmapped. Ray's authentication can't be turned off (`RAY_AUTH_MODE=disabled` is refused, by the entrypoint and by Runpod): an unauthenticated dashboard runs any job it is sent, as root. The front door answers 403 on workers, which have no dashboard.
+All except Grafana, the dashboard front door and the inference variant's API front door are internal to the cluster; leave them unmapped. Unauthenticated, the Ray dashboard's API is job submission, which is remote code execution in the cluster (ShadowRay, CVE-2023-48022). Ray's own token authentication closes that: the UI asks for the token once and keeps it in an HttpOnly `ray-authentication-token` cookie; API clients send `Authorization: Bearer <token>`. Health checks (`/api/gcs_healthz`), the static UI and the login endpoint stay public. The same token gates every node's dashboard agent on 52365, which serves job submission and logs (Ray 2.54 added this; earlier versions left the agent open), apart from its `/api/healthz` and `/api/local_raylet_healthz`. The metrics port (`RAY_METRICS_PORT`, 20217 by default) is not gated, so keep it and the agent port unmapped. Ray's authentication can't be turned off (`RAY_AUTH_MODE=disabled` is refused, by the entrypoint and by Runpod): an unauthenticated dashboard runs any job it is sent, as root. The front door answers 403 on workers, which have no dashboard.
 
 The front door on 8266 skips the token prompt, the way Jupyter's link does: the console opens `https://<pod>-8266.<proxy-base>/?token=<cluster token>`, and nginx (`config/nginx/ray-dashboard.conf`, started by `/start.sh`) answers with that token as Ray's `ray-authentication-token` cookie and a redirect to the same path without it. nginx holds no secret and checks nothing; every request it passes on is still checked by Ray, so a wrong token gets Ray's usual prompt. Only URL-safe tokens (`A-Z a-z 0-9 . _ ~ -`) are taken from the link; any other token falls back to the prompt. As with Jupyter, anyone holding the link holds the cluster token.
 
@@ -94,7 +94,7 @@ The dashboard's Metrics tab embeds Grafana from its own origin (8889), so on a R
 
 ## Metrics for the cluster owner
 
-On the head, `/post_start.sh` adds a Prometheus `ray` job that discovers every node through the service-discovery file Ray maintains (`/tmp/ray/session_latest/prom_metrics_service_discovery.json`), so new or rejoined nodes are picked up without config changes. Grafana loads Ray's stock dashboards, which `ray start --head` generates for the installed Ray version, in a **Ray** folder alongside the inherited GPU/system dashboards and the Runpod Ray overview (`06-ray-cluster.json`). The Ray overview is Grafana's landing page; it leads with Ray's health, scheduling, object store and Serve metrics, and links to Ray's stock dashboards and the inherited GPU home. The entrypoint sets `RAY_PROMETHEUS_HOST`, `RAY_GRAFANA_HOST` and `RAY_GRAFANA_IFRAME_HOST` so the dashboard's Metrics tab embeds those panels. Prometheus retention is capped at 7 days and 10 GB. Set `RAY_CLUSTER_METRICS=0` to turn the head's Prometheus + Grafana off if you bring your own stack; your own Prometheus can scrape each node on 20217.
+On the head, `/post_start.sh` adds a Prometheus `ray` job that discovers every node through the service-discovery file Ray maintains (`/tmp/ray/session_latest/prom_metrics_service_discovery.json`), so new or rejoined nodes are picked up without config changes. Grafana loads Ray's stock dashboards, which `ray start --head` generates for the installed Ray version, in a **Ray** folder alongside the inherited GPU/system dashboards and the Runpod Ray overview (`06-ray-cluster.json`). The Ray overview is Grafana's landing page; it leads with Ray's health, scheduling, object store and Serve metrics, and links to Ray's stock dashboards and the inherited GPU home. The entrypoint sets `RAY_PROMETHEUS_HOST`, `RAY_GRAFANA_HOST` and `RAY_GRAFANA_IFRAME_HOST` so the dashboard's Metrics tab embeds those panels. Prometheus retention is capped at 7 days and 10 GB. Set `RAY_CLUSTER_METRICS=0` to turn the head's Prometheus + Grafana off if you bring your own stack; your own Prometheus can scrape each node on `RAY_METRICS_PORT` (20217 by default).
 
 This data stays in the cluster.
 
@@ -103,21 +103,9 @@ This data stays in the cluster.
 ```bash
 ./bake.sh ray-cluster            # all targets
 ./bake.sh ray-cluster cu1300     # one CUDA-major shard
-official-templates/ray-cluster/tests/contract.sh runpod/ray-cluster:<tag>
 ```
 
 Each matrix entry builds `FROM` a published `runpod/pytorch-cluster:<CLUSTER_BASE_VERSION>-…` tag (see `docker-bake.hcl`), so that image must exist first. In CI, `build-ray-cluster` (in `.github/workflows/base.yml`) runs after `build-pytorch-cluster`. `ray-cluster` is its own release family (`ray-cluster-vX.Y.Z` tags, see `.github/families.yml`), so its version need not match the cluster image it builds on.
 
-`tests/contract.sh` is CPU-only and needs no Runpod credentials. It runs the image under plain Docker with fixture topology env and checks:
-
-- the contract label and `ENTRYPOINT`;
-- that the inherited monitoring bringup picks the head by `NODE_RANK=0`, not by the `node-0` hostname (so Prometheus/Grafana and the Ray scrape job land on the same node; pytorch-cluster releases after 1.4.1 have this check);
-- a table of boot refusals, each reporting its error before Ray starts: port overrides; a `RAY_GCS_PORT` or `NODE_RANK` out of range, not a number, overflowing or carrying a shell command; no auth secret; `RAY_AUTH_MODE=disabled` (in any case) and any other `RAY_AUTH_MODE` but `token`; a missing or empty `RAY_AUTH_TOKEN_PATH`;
-- a table of accepted boots, checked from what they log: port bounds, leading zeros dropped, the auth mode matched case-insensitively, and the token precedence (`RAY_AUTH_TOKEN`, then `RAY_DASHBOARD_PASSWORD`, then `JUPYTER_PASSWORD`, or `RAY_AUTH_TOKEN_PATH`);
-- that a pod without `NODE_RANK` boots without Ray;
-- that a 2-node cluster forms from only `NODE_RANK`, `NUM_NODES` and `/etc/hosts`, with the worker started first, before `node-0` is in its `/etc/hosts`: the worker waits without starting Ray, with its CMD already running and without the Jupyter env, then joins once `node-0` is added. Then head health (`/api/gcs_healthz`), both nodes `ALIVE` at their addresses in the State API (`/api/v0/nodes`), and metrics on 20217 from both nodes;
-- that after the head restarts, the worker (left running) rejoins the new head by itself;
-- that the dashboard API answers 401 with no token, 403 with a wrong one, and 200 with the bearer token or the cookie `/api/authenticate` sets; that the dashboard agent on 52365 answers 401 to a job submission with no token, while its `/api/healthz` stays public; and that the front door on 8266 turns `?token=` into that cookie with a redirect, while Ray still answers 401 there without one. With `RUNPOD_POD_ID` set, a login at `/` redirects to Grafana's `…-8889…/runpod-login?token=` and a deep link to its own path (Grafana's proxy is covered by `tests/unit/test_grafana_auth_proxy.py`). The head takes its token from `RAY_DASHBOARD_PASSWORD` and the worker from `JUPYTER_PASSWORD`, so the worker joining proves both resolve to the same cluster token.
-
-CI runs it before pushing.
+CI builds the image and runs the single-pod GPU smoke test (`test-ray-cluster`), which gates the release. With no `NODE_RANK` the entrypoint boots the CMD without Ray, so the smoke test covers SSH and Jupyter and starts a one-node head by hand for a GPU task. Multi-node formation, the entrypoint's port and auth validation, and the dashboard front door are not exercised in CI; try them on a Runpod cluster when you change them.
 

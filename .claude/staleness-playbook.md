@@ -9,8 +9,8 @@ Covered families: **pytorch**, **comfyui**, **autoresearch**, **burn**, **base**
 **pytorch-cluster**, **ray-cluster** (detection only), **filebrowser**,
 **k3s-node**, **vllm**, and the four sandboxes (**sandbox-ubuntu**,
 **sandbox-browser**, **sandbox-harbor**, **sandbox-openclaw**). That is the list of families in
-`.github/families.yml`; ignore the other two, **rocm** and **nvidia-pytorch**,
-which track upstream vendor images by hand, and leave **base**'s CUDA list
+`.github/families.yml`; ignore **rocm**, which tracks upstream
+vendor images by hand, and leave **base**'s CUDA list
 human-owned as well (see its section). Components pinned *inside* a family, such
 as Ray and vLLM inside ray-cluster, belong to that family's section rather than
 to this list.
@@ -200,9 +200,17 @@ ComfyUI release pins in its own `manager_requirements.txt` (the build asserts th
 two agree). Read it from the release, do not guess, and do not reuse the
 neighbouring entry's value.
 
+`manager-patches/comfyui-manager.patch` applies to Manager 4.2.2 only, and does
+not apply to 4.5. Add a release only if its `manager_version` is one that
+`COMFYUI_VERSIONS` already uses. For a newer one, change no files for it and
+write in the notes that the release needs the Manager patch ported first.
+
 Shared pins (one each, across all ComfyUI versions), 12-char short SHAs:
 - `KJNODES_SHA`: latest default-branch commit of `kijai/ComfyUI-KJNodes`.
-- `CIVICOMFY_SHA`: latest default-branch commit of `MoonGoblinDev/Civicomfy`.
+- `CIVICOMFY_SHA`: **held at `555e984bbcb0`, do not bump.** Upstream rewrote
+  Civicomfy on 2026-12-04 and `patches/civicomfy.patch` does not apply to the
+  rewrite. Report newer commits in the notes; a person ports the patch and
+  lifts this hold.
 - `RUNPODDIRECT_SHA`: the commit the latest release tag (`v.X.Y.Z`) of `Madiator2011Work/ComfyUI-RunpodDirect` points at, not the latest default-branch commit. Keep the `# ComfyUI-RunpodDirect v.X.Y.Z` comment above the variable in sync.
 - `FILEBROWSER_VERSION` / `FILEBROWSER_SHA256`: latest stable release of
   FileBrowser Quantum, the same binary as the `filebrowser` family. Take
@@ -212,10 +220,12 @@ Shared pins (one each, across all ComfyUI versions), 12-char short SHAs:
 
 If only some pins moved, bump just those.
 
-The comfyui `README.md` does not spell out the ComfyUI, node, or filebrowser
-version, so a pin bump usually needs no README change. The only version-bearing
-part is the "Choosing a tag" table (torch x CUDA), which you are not changing.
-Leave the README unless that table becomes wrong.
+The comfyui `README.md` has a "ComfyUI version" table under "Choosing a tag"
+with one row per entry in `COMFYUI_VERSIONS`, newest first, and the sentence
+after it names the version to pick for a new pod. When you add a release, add
+its row and move that sentence to the newest version. The README does not name
+node or filebrowser versions, so those bumps need no README change. Leave the
+CUDA table alone: it follows `CUDA_TORCH_COMBINATIONS`, which you do not change.
 
 ## autoresearch
 
@@ -399,7 +409,7 @@ CPU image and must stay a 24.04 CUDA build that runpod/base publishes
 
 ## k3s-node
 
-Three pins in `official-templates/k3s-node/docker-bake.hcl`. The image is built
+Two pins in `official-templates/k3s-node/docker-bake.hcl`. The image is built
 for **amd64 and arm64**, so the binary pins need a checksum per architecture, and
 those checksums sit in the target's `args` block rather than in `variable`s.
 
@@ -411,24 +421,13 @@ those checksums sit in the target's `args` block rather than in `variable`s.
   **Patch bumps only** (`v1.37.1+k3s1` -> `v1.37.2+k3s1`). A new Kubernetes minor
   changes which control planes this agent can join, so flag it in the job summary
   and leave the pin alone.
-- `RUNC_VERSION` plus `RUNC_SHA256_AMD64` / `RUNC_SHA256_ARM64`, assets
-  `runc.amd64` and `runc.arm64` from `opencontainers/runc`. This pin is a
-  **temporary swap**: k3s bundles a runc below our security minimum, and
-  `k3s-node.sh` replaces it at runtime. When you bump `K3S_VERSION`, check the
-  "Runc" row of the k3s release notes: once a k3s release bundles runc >= the
-  version pinned here, the whole swap should be deleted (the `RUNC_*` variables and
-  checksums, the download and the `runc.version` line in the Dockerfile, the swap
-  in `k3s-node.sh`, and the `runc-*` checks in `k3s-node.yml`). **Do not do that
-  deletion yourself.** The Verify step of that bump fails with "remove the runc
-  swap", as expected: say in the PR body that the swap has become removable and
-  that a person must remove it in this PR before it can merge.
+  Pods run on the runc k3s bundles. Check the "Runc" row of the k3s release
+  notes: if it is below 1.4.4, the Verify step of the bump fails, so say so in
+  the PR body and leave the decision to a person.
 - `NVIDIA_CTK_VERSION` is an **apt package version** (`1.20.1-1`), not a release
   tag, and pins four packages at once (`nvidia-container-toolkit`, `-base`,
   `libnvidia-container-tools`, `libnvidia-container1`). Only bump to a version all
   four carry in NVIDIA's `libnvidia-container/stable/deb` repo.
-
-The README states "**runc 1.4.4**, in place of the 1.4.2 that this k3s release
-bundles". Update both numbers whenever the runc pin or the k3s release moves.
 
 ## sandbox-ubuntu
 
@@ -504,9 +503,9 @@ overlaps a bump, the PR body. After your family's own section, walk the
 entries that belong to your family, the way that section walks pins:
 
 - An entry is yours when its comment names your family or its image, or its
-  `location:` is a path only your image has. The rocm and nvidia-pytorch
-  entries (and any that name no family) belong to the **base** run: both of
-  those families build base's Dockerfile, and nothing else checks them.
+  `location:` is a path only your image has. The rocm entries (and any that
+  name no family) belong to the **base** run: rocm builds base's Dockerfile,
+  and nothing else checks them.
 - Each entry, or group of entries under one comment, ends with a review
   trigger ("Review when ...", "Review on ...", "Review with ..."). Check it
   against its upstream with the tools above: `gh release list` / `gh release

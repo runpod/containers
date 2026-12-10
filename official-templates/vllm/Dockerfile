@@ -13,7 +13,9 @@ RUN . /etc/os-release && \
     apt-get "${apt_fix[@]}" update && \
     apt-get "${apt_fix[@]}" install --yes --only-upgrade --no-install-recommends \
       openssl libssl3t64 apt apt-utils libapt-pkg6.0t64 \
-      dirmngr gnupg gnupg-utils gnupg2 gpg gpg-agent gpgconf gpgsm gpgv keyboxd && \
+      dirmngr gnupg gnupg-utils gnupg2 gpg gpg-agent gpgconf gpgsm gpgv keyboxd \
+      libc6 libc-bin libc6-dev libc-dev-bin \
+      dbus dbus-bin dbus-daemon dbus-session-bus-common dbus-system-bus-common libdbus-1-3 && \
     DEBIAN_FRONTEND=noninteractive apt-get "${apt_fix[@]}" install --yes --no-install-recommends \
       openssh-server openssh-client tini && \
     rm -rf /tmp/fixes.list /var/lib/apt/lists/* && \
@@ -21,7 +23,8 @@ RUN . /etc/os-release && \
     grep -q '^PasswordAuthentication no$' /etc/ssh/sshd_config && \
     mkdir -p /run/sshd && \
     ssh-keygen -A -q && /usr/sbin/sshd -t && rm -f /etc/ssh/ssh_host_* && \
-    for fix in libssl3t64:3.0.13-0ubuntu3.16 libapt-pkg6.0t64:2.8.4ubuntu0.1 gpgv:2.4.4-2ubuntu17.4; do \
+    for fix in libssl3t64:3.0.13-0ubuntu3.16 libapt-pkg6.0t64:2.8.4ubuntu0.1 gpgv:2.4.4-2ubuntu17.4 \
+               libc6:2.39-0ubuntu8.13 libdbus-1-3:1.14.10-4ubuntu4.2; do \
       cur="$(dpkg-query -W -f='${Version}' "${fix%%:*}")"; \
       if ! dpkg --compare-versions "$cur" ge "${fix#*:}"; then echo "${fix%%:*} $cur < ${fix#*:}"; exit 1; fi; \
     done

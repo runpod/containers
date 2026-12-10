@@ -13,7 +13,7 @@ server:
   database:
     # Filename must not be "database.db" (reserved for the v1 legacy file), and
     # must not be filebrowser.db, which holds the classic FileBrowser database
-    # on existing volumes. start.sh line-matches this path to add migrateFrom.
+    # on existing volumes. It is not imported; see start_filebrowser in start.sh.
     path: "/workspace/runpod-slim/filebrowser.sqlite"
 auth:
   adminUsername: admin

@@ -25,7 +25,7 @@ from runpod_smoke.manifest import parse_manifest  # noqa: E402
 GRAPH = {
     "base": {"image_repo": "runpod/base"},
     "pytorch": {"image_repo": "runpod/pytorch"},
-    "nvidia-pytorch": {"image_repo": "runpod/nvidia-pytorch"},
+    "upstream-torch": {"image_repo": "runpod/upstream-torch"},
     "rocm": {"image_repo": "runpod/rocm"},
     "comfyui": {"image_repo": "runpod/comfyui"},
 }
@@ -39,7 +39,7 @@ CFG = {
     "families": {
         "base": {},
         "pytorch": {"checks": ["test_torch_packages"]},
-        "nvidia-pytorch": {"min_cuda": "13.0"},
+        "upstream-torch": {"min_cuda": "13.0"},
         "rocm": {},
     },
 }
@@ -47,7 +47,7 @@ CFG = {
 PT = "docker.io/runpod/pytorch:1.4.0-cu1300-torch290-ubuntu2404"
 BASE_GPU = "runpod/base:1.2.0-cuda1281-ubuntu2404"
 BASE_CPU = "runpod/base:1.2.0-ubuntu2404"
-NGC = "runpod/nvidia-pytorch:1.1.0-25.11"
+UNMARKED = "runpod/upstream-torch:1.1.0-25.11"
 ROCM = "runpod/rocm:1.0.0-rocm644-ubuntu2404"
 COMFY = "runpod/comfyui:1.0.0-comfyui0.3-cuda13.0"
 
@@ -59,25 +59,25 @@ class Plan(unittest.TestCase):
         self.assertEqual(S.repo_of("runpod/x@sha256:abc"), "runpod/x")
 
     def test_released_families_from_tags(self):
-        tags = ["pytorch-v1.4.0", "nvidia-pytorch-v1.1.0", "v0.9.0", "notafamily-v1.0.0"]
+        tags = ["pytorch-v1.4.0", "upstream-torch-v1.1.0", "v0.9.0", "notafamily-v1.0.0"]
         self.assertEqual(
             S.released_families(tags, GRAPH),
-            {"pytorch": "pytorch-v1.4.0", "nvidia-pytorch": "nvidia-pytorch-v1.1.0"},
+            {"pytorch": "pytorch-v1.4.0", "upstream-torch": "upstream-torch-v1.1.0"},
         )
 
     def test_selection(self):
-        released = {f: f"{f}-v1.0.0" for f in ("base", "pytorch", "nvidia-pytorch", "rocm")}
-        out = S.plan(CFG, GRAPH, released, [PT, BASE_GPU, BASE_CPU, NGC, ROCM, COMFY])
+        released = {f: f"{f}-v1.0.0" for f in ("base", "pytorch", "upstream-torch", "rocm")}
+        out = S.plan(CFG, GRAPH, released, [PT, BASE_GPU, BASE_CPU, UNMARKED, ROCM, COMFY])
         picked = {i["image"]: i["cuda_floor"] for i in out["images"]}
-        self.assertEqual(picked, {PT: "13.0", BASE_GPU: "12.8", NGC: "13.0"})
+        self.assertEqual(picked, {PT: "13.0", BASE_GPU: "12.8", UNMARKED: "13.0"})
         reasons = {s["image"]: s["reason"] for s in out["skipped"]}
         self.assertIn("no CUDA floor", reasons[BASE_CPU])
         self.assertIn("no CUDA floor", reasons[ROCM])
         self.assertIn("not released", reasons[COMFY])
 
     def test_manifest_round_trips_through_the_harness_parser(self):
-        released = {"pytorch": "pytorch-v1.4.0", "nvidia-pytorch": "nvidia-pytorch-v1.1.0"}
-        images = S.plan(CFG, GRAPH, released, [PT, NGC])["images"]
+        released = {"pytorch": "pytorch-v1.4.0", "upstream-torch": "upstream-torch-v1.1.0"}
+        images = S.plan(CFG, GRAPH, released, [PT, UNMARKED])["images"]
         with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as fh:
             fh.write(S.render_manifest(CFG, images))
         manifest = parse_manifest(Path(fh.name))
@@ -86,7 +86,7 @@ class Plan(unittest.TestCase):
         self.assertIs(manifest["sweep_pytorch"]["check_all_gpu"], True)
         self.assertEqual(manifest["sweep_pytorch"]["cuda_versions"], "allowed")
         self.assertIs(manifest["sweep_pytorch"]["test_torch_packages"], True)
-        self.assertEqual(manifest["sweep_nvidia_pytorch"]["min_cuda_version"], "13.0")
+        self.assertEqual(manifest["sweep_upstream_torch"]["min_cuda_version"], "13.0")
 
     def test_torch_version_parsing(self):
         self.assertEqual(S.torch_version("runpod/pytorch:2.0.0-cu1300-torch2121-ubuntu2404"), (2, 12, 1))

@@ -276,7 +276,7 @@ Image repositories: one per template family, listed in `.github/families.yml`
 | `.github/actions/compute-version/action.yml`     | For one family: its next version, suffix, `previous-version`, and the `should-build` / `should-release` flags, from its own tag series + the commit type. |
 | `.github/workflows/base.yml`                     | **Reusable** (`workflow_call`). Covers base, pytorch, pytorch-cluster, ray-cluster, autoresearch, burn, filebrowser; builds the ones in the plan. |
 | `.github/workflows/sandbox.yml`                  | **Reusable**. Covers sandbox-ubuntu, sandbox-openclaw, sandbox-harbor, sandbox-browser. |
-| `.github/workflows/nvidia.yml`, `rocm.yml`, `comfyui.yml`, `k3s-node.yml` | **Reusable**. One family each. |
+| `.github/workflows/rocm.yml`, `comfyui.yml`, `k3s-node.yml` | **Reusable**. One family each. |
 | `.github/actions/prepull-base-images/action.yml` | Pulls each target's `BASE_IMAGE` with crane into an OCI layout and hands bake an override file, because BuildKit's own pull of multi-GB bases intermittently fails mid-layer. Resolves the same bake files as the build step, so the parent variables live on the **job**, not on either step. |
 | `.github/workflows/branch-policy.yml`            | Fails a PR into `main` from anything but `develop`, `hotfix/*` or `revert-*`. No `paths:` filter, so it is the check to require. |
 | `.github/actions/check-pr-source/action.yml`     | The rule itself: allowed source branches, the fork check, the proof that a `hotfix/*` branch really was cut off `main`, and Conventional subjects on `hotfix/*` / `revert-*` commits (`commit-subjects.sh`, tested by `check-pr-source.yml`). Called by `branch-policy.yml` and by the orchestrator's `pr-source-gate` job. |
@@ -522,10 +522,17 @@ either.
 
 ## Repository requirements
 
-- **Secrets:** `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`,
+- **Secrets:** `DOCKERHUB_USERNAME`,
   `DOCKERHUB_OIDC_CONNECTIONID`, `DOCKERHUB_DEV_OIDC_CONNECTIONID`,
+  `DOCKERHUB_CLEANUP_USERNAME`, `DOCKERHUB_CLEANUP_TOKEN`,
   `TESTING_RUNPOD_API_KEY`, `TESTING_RUNPOD_SSH_PRIVATE_KEY`.
-  `DOCKERHUB_TOKEN` needs delete rights on the `-dev` repos too (cleanup).
+  The cleanup workflows delete tags, which the OIDC connections cannot do.
+  `DOCKERHUB_CLEANUP_TOKEN` is an organization access token (username: the org
+  name, `runpod`) with **Tag Read** and **Tag Admin** on **All runpod
+  repositories**, so new families are covered without a change. OATs only work
+  on the `/v2/namespaces/{ns}/repositories/...` Hub API paths; the legacy
+  `/v2/repositories/...` paths answer `403 token issued from organization
+  access token is not allowed`.
   The staleness scraper needs no *GitHub* credential of its own: it runs on the
   workflow's own `GITHUB_TOKEN`, split across two jobs so the half that reads untrusted
   upstream text holds a read-only one. `research` runs the agent with
@@ -567,7 +574,7 @@ either.
   falling back. Listing a private repo to find that tag goes through the
   registry with a token from the **dev OIDC connection**, which already has
   access since it pushes there; the `versions` jobs therefore need
-  `id-token: write`. The Hub API and `DOCKERHUB_TOKEN` are not involved.
+  `id-token: write`. The Hub API and the cleanup token are not involved.
 - **Permissions:** the orchestrator grants `id-token: write` (for Cosign
   signing in the reusable builds) and its `release` job uses `contents: write`
   to create tags and Releases. Ensure GitHub Actions is allowed to create

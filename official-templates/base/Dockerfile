@@ -201,6 +201,36 @@ RUN . /etc/os-release && \
     fi && \
     dpkg-query -W -f='${Package} ${Version}\n' nginx nginx-common
 
+# glibc (CVE-2026-136270) and dbus (CVE-2026-143951), HIGH: the cached upgrade
+# layer and the CUDA snapshot both lag the security pocket. Upgrade every
+# installed binary of the two source packages (they pin each other's exact
+# version) from the live archive, then fail on anything below the floor.
+# hadolint ignore=SC2046
+RUN . /etc/os-release && \
+    case "${VERSION_ID}" in \
+      24.04) floors="glibc=2.39-0ubuntu8.13 dbus=1.14.10-4ubuntu4.2" ;; \
+      26.04) floors="glibc=2.43-2ubuntu2.8 dbus=1.16.2-2ubuntu4.1" ;; \
+      *) echo "no glibc/dbus floor for ${VERSION_ID}" && exit 1 ;; \
+    esac && \
+    installed() { dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package} ${source:Package} ${Version}\n' | \
+      awk '$1 == "ii" && ($3 == "glibc" || $3 == "dbus") {print $2, $3, $4}'; } && \
+    printf 'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg snapshot=no] %s %s main universe\n' \
+      http://archive.ubuntu.com/ubuntu "${VERSION_CODENAME}" \
+      http://archive.ubuntu.com/ubuntu "${VERSION_CODENAME}-updates" \
+      http://security.ubuntu.com/ubuntu "${VERSION_CODENAME}-security" > /tmp/fixes.list && \
+    apt_fix=(-o Dir::Etc::SourceList=/tmp/fixes.list -o Dir::Etc::SourceParts=-) && \
+    apt-get "${apt_fix[@]}" update && \
+    apt-get "${apt_fix[@]}" install --yes --only-upgrade --no-install-recommends \
+      $(installed | awk '{print $1}') && \
+    rm -rf /tmp/fixes.list /var/lib/apt/lists/* && \
+    while read -r pkg src cur; do \
+      for f in ${floors}; do \
+        if [ "${f%%=*}" = "$src" ] && ! dpkg --compare-versions "$cur" ge "${f#*=}"; then \
+          echo "$pkg $cur < ${f#*=}"; exit 1; \
+        fi; \
+      done; \
+    done < <(installed)
+
 # Install SchedMD Slurm from the .deb packages built in the slurm-builder stage
 # (replaces Ubuntu's stock slurm-wlm). We install via apt (not raw dpkg) so the
 # runtime dependencies (libmunge2, libmariadb, ...) resolve automatically, as
@@ -277,8 +307,8 @@ RUN [[ -n "$RP_SKIP_PYTHON" ]] && exit 0; \
     done;
 
 # Install pip via verified get-pip.py
-ARG GET_PIP_COMMIT=0d4515b4d114f9cd820446a4bd4bd0986393d454
-ARG GET_PIP_SHA256=66904bccb878e363db6236ea900e6935e507dcb887e9f178f6212edfe7f46a76
+ARG GET_PIP_COMMIT=03f582d4710047617da50bd36a871b596e651363 # 26.3
+ARG GET_PIP_SHA256=f7654c5589318e1d0789575b2586ce76937eb9943602adda8b15b3be3aa0dac3
 RUN [[ -n "$RP_SKIP_PYTHON" ]] && exit 0; \
     curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/get-pip.py \
         "https://raw.githubusercontent.com/pypa/get-pip/${GET_PIP_COMMIT}/public/get-pip.py" && \

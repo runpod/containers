@@ -329,7 +329,7 @@ def _apply_cuda_axis(group: str, raw: object) -> None:
         config.GROUP_CUDA_ALL[group] = True
         config.GROUP_CUDA_ALLOWED[group] = True
         # The axis drops min_cuda_version below; keep it as the floor for
-        # images whose tag carries none (NGC nvidia-pytorch).
+        # images whose tag carries none.
         floor = config.GROUP_MIN_CUDA.get(group)
         if floor:
             config.GROUP_CUDA_FLOOR[group] = floor
@@ -416,7 +416,7 @@ def _apply_cluster_flags(grp: str, contents: dict) -> None:
 def _apply_manifest_overrides(manifest: dict[str, dict]) -> None:
     """Populate the per-group dicts on `config` that `pod.create_pod` and
     `runner.test_pair` consult at run-time: `GROUP_MIN_CUDA` (fallback
-    CUDA version for tag-less images like NGC `nvidia-pytorch:25.11`)
+    CUDA version for images with an opaque tag like `25.11`)
     `GROUP_TEST_JUPYTER` (opt-in for the Jupyter probes),
     `GROUP_TEST_TORCH_PACKAGES` (opt-in for the torchvision/torchaudio part
     of the CUDA check), and

@@ -230,8 +230,12 @@ LOG_API_TAIL_VERBOSE = int(os.environ.get("LOG_API_TAIL_VERBOSE", "5000"))
 # slurmstepd hits the same layout when it launches a step. Jobs still run,
 # just without cgroup limits. slurmctld also compares slurm.conf hashes with
 # nodes whose copy the platform rendered on its own. That is the platform
-# config, not the image, so only those exact lines are dropped. Empty
-# disables the filter.
+# config, not the image, so only those exact lines are dropped.
+# ComfyUI-Manager pages through the api.comfy.org node registry in the
+# background for minutes after boot, and logs an [ERROR] when a page comes back
+# empty or as an HTML error page from that service. Only that non-JSON reply is
+# dropped; a TLS, CA or connection failure reads differently and still fails.
+# Empty disables the filter.
 LOG_ERROR_IGNORE = os.environ.get(
     "LOG_ERROR_IGNORE",
     r"^\s*slurmctld: error: (?:Could not open \w+ state file"
@@ -242,7 +246,10 @@ LOG_ERROR_IGNORE = os.environ.get(
     r"|cgroup namespace '\w+' not mounted\. aborting\s*$"
     r"|Node \S+ appears to have a different slurm\.conf than the slurmctld"
     r"|Unable to register: Unable to contact slurm controller "
-    r"\(connect failure\)\s*$)",
+    r"\(connect failure\)\s*$)"
+    r"|\[ComfyUI-Manager\] An error occurred while fetching "
+    r"'https://api\.comfy\.org/nodes\?[^']*': "
+    r"Expecting value: line 1 column 1 \(char 0\)\s*$",
 )
 
 # System logs contain host-side failures that never reach container stdout:
@@ -571,8 +578,7 @@ GPU_CATALOG: list[dict] = []
 # Per-group fallback CUDA version, populated in main() from the
 # `min_cuda_version:` manifest field. Looked up by `pod.create_pod` ONLY
 # when `instances.detect_cuda_version(image)` returns None (i.e. image
-# tag has no embedded CUDA — NGC `nvidia-pytorch:25.11` and similar
-# opaque tags).
+# tag has no embedded CUDA — opaque upstream tags such as `25.11`).
 #
 # Despite the "min" naming (which matches the API's underlying
 # `--min-cuda-version` flag), this field is a FALLBACK, not an override:

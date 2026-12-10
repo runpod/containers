@@ -14,10 +14,11 @@ runpod/comfyui:<release>-comfyui<comfyui version>-cuda<cuda version>
 
 | tag contains | ComfyUI |
 |---|---|
+| `-comfyuiv0.46.0` | 0.46.0 |
 | `-comfyuiv0.45.0` | 0.45.0 |
 | `-comfyuiv0.44.0` | 0.44.0 |
 
-Both have the same custom nodes and PyTorch. Pick `v0.45.0` for a new pod; `v0.44.0` is for workflows and custom nodes that have
+All have the same custom nodes and PyTorch. Pick `v0.46.0` for a new pod; the older tags are for workflows and custom nodes that have
 not caught up yet.
 
 Don't update ComfyUI inside a running pod; redeploy on the tag you want. Your
@@ -136,10 +137,19 @@ the registry works; from a git URL or pip package name does not.
 replaces the old `adminadmin12` default). The one-time "A new database was
 created on startup" notice is expected on a new volume or after upgrading.
 
-Upgrading from classic FileBrowser imports its users from `filebrowser.db` into
-`filebrowser.sqlite` (both in `/workspace/runpod-slim`). Share links are not
-carried over. Once it works, you can delete `filebrowser.db` and
-`.filebrowser.json`. Models, inputs and outputs are not touched.
+Upgrading from classic FileBrowser starts with a new FileBrowser database: the
+old `filebrowser.db` and `.filebrowser.json` are moved to
+`/workspace/runpod-slim/filebrowser-old`, which you can delete. Images
+3.0.0–4.0.0 imported the old database instead, which left admin unable to
+download, upload or delete; the first start on this image moves that import
+there too, with any FileBrowser users, settings and share links made since. To
+keep them (e.g. you already fixed admin's permissions), delete `filebrowser.db`
+before upgrading. Classic users other than `admin` and share links are not
+carried over; recreate them in FileBrowser. Models, inputs and outputs are not
+touched.
+
+If you already deleted `filebrowser.db` and still cannot download, delete
+`/workspace/runpod-slim/filebrowser.sqlite*` and restart the pod.
 
 ### JupyterLab (`8888`)
 
