@@ -196,7 +196,14 @@ password_unavailable() {
     local name=$1 setting="RUNPOD_MIN_LENGTH_$1"
     local value=${!name-}
     local LC_ALL=C.UTF-8
-    PASSWORD_MIN_LENGTH=${!setting-$PASSWORD_DEFAULT_MIN_LENGTH}
+    PASSWORD_MIN_LENGTH=${!setting-}
+    if [[ "$PASSWORD_MIN_LENGTH" =~ ^[[:space:]]*([0-9]*)[[:space:]]*$ ]]; then
+        PASSWORD_MIN_LENGTH=${BASH_REMATCH[1]}
+        # Zero clears the template rule. Use the image default for a cleared or absent rule.
+        if [[ -z "$PASSWORD_MIN_LENGTH" || "$PASSWORD_MIN_LENGTH" == 0 ]]; then
+            PASSWORD_MIN_LENGTH=$PASSWORD_DEFAULT_MIN_LENGTH
+        fi
+    fi
     if ! [[ "$PASSWORD_MIN_LENGTH" =~ ^[1-9][0-9]{0,9}$ ]] || (( PASSWORD_MIN_LENGTH > 2147483647 )); then
         PASSWORD_MIN_LENGTH=0
         PASSWORD_OFF_REASON="has an invalid minimum length setting ($setting)"
@@ -252,7 +259,10 @@ start_filebrowser() {
 
     if [ "$PASSWORD_MIN_LENGTH" != "$PASSWORD_DEFAULT_MIN_LENGTH" ]; then
         local runtime_config
-        runtime_config=$(mktemp -d) || return 1
+        if ! runtime_config=$(mktemp -d); then
+            echo "ERROR: could not create a temporary FileBrowser config directory; FileBrowser was not started."
+            return 0
+        fi
         runtime_config="$runtime_config/filebrowser.yaml"
         if ! awk -v minimum="$PASSWORD_MIN_LENGTH" '
             /^      minLength: [0-9]+$/ { $0 = "      minLength: " minimum; found++ }

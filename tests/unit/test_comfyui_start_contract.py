@@ -85,6 +85,19 @@ class ComfyUIAuthMode(Sandbox):
             self.assertEqual(self.mode({**env, "COMFYUI_PASSWORD": "x" * (minimum - 1)})[0], "off")
         self.assertEqual(self.mode({"COMFYUI_PASSWORD": "abc"})[0], "off")
 
+    def test_minimum_from_template_environment(self) -> None:
+        for setting, minimum in (("", 4), ("0", 4), (" \t", 4), (" 8\n", 8)):
+            with self.subTest(setting=setting):
+                env = {"RUNPOD_MIN_LENGTH_COMFYUI_PASSWORD": setting}
+                self.assertEqual(self.mode({**env, "COMFYUI_PASSWORD": "x" * minimum})[0], "proxy")
+                mode, out = self.mode({**env, "COMFYUI_PASSWORD": "x" * (minimum - 1)})
+                self.assertEqual(mode, "off")
+                self.assertIn(f"must contain at least {minimum} characters", out)
+        mode, out = self.mode({"COMFYUI_PASSWORD": "longenoughpassword",
+                               "RUNPOD_MIN_LENGTH_COMFYUI_PASSWORD": "1 2"})
+        self.assertEqual(mode, "off")
+        self.assertIn("invalid minimum length", out)
+
     def test_blank_password_reports_blank(self) -> None:
         for password in (" ", " \t"):
             with self.subTest(password=password):
@@ -496,10 +509,11 @@ class FileBrowser(Sandbox):
         script = (function("password_unavailable") + "\n" + function("warn_if_password_short")
                   + "\n" + constants("FILEBROWSER_DB", "CLASSIC_FILEBROWSER_DB",
                                      "PASSWORD_DEFAULT_MIN_LENGTH", "PASSWORD_RECOMMENDED_MIN_LENGTH").replace("/workspace/runpod-slim", str(slim))
-                  + funcs + "\nstart_filebrowser\nwait")
+                  + funcs + "\nset -e\nstart_filebrowser\nwait")
         result = self.run_bash(script, {
             "RECORD": str(record), "FILEBROWSER_CONFIG": str(baked),
             "EXPECT_PASSWORD": env.get("FILEBROWSER_PASSWORD", "-"), **env})
+        self.assertEqual(result.returncode, 0, result.stderr)
         run = {}
         if record.exists():
             for line in record.read_text().splitlines():
@@ -531,6 +545,15 @@ class FileBrowser(Sandbox):
                 run, _ = self.start({"FILEBROWSER_PASSWORD": password})
                 self.assertEqual(run.get("ADMIN_PASSWORD"), "match")
                 self.assertRegex(run["config_text"], r"(?m)^      minLength: 4$")
+
+    def test_filebrowser_temp_directory_failure_returns_success(self) -> None:
+        mktemp = self.bin / "mktemp"
+        mktemp.write_text("#!/bin/sh\nexit 1\n")
+        mktemp.chmod(0o755)
+        run, out = self.start({"FILEBROWSER_PASSWORD": "abcdefgh",
+                               "RUNPOD_MIN_LENGTH_FILEBROWSER_PASSWORD": "8"})
+        self.assertNotIn("CONFIG", run)
+        self.assertIn("could not create a temporary FileBrowser config directory", out)
 
     def test_filebrowser_passes_its_configured_minimum_to_the_page(self) -> None:
         run, out = self.start({"FILEBROWSER_PASSWORD": "abc"})
