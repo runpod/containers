@@ -449,28 +449,35 @@ class FileBrowser(Sandbox):
     volume paths moved into the sandbox."""
 
     def start(self, env: dict, quantum_db: bool = False, classic_db: str | None = None,
-              config: str | None = None) -> tuple[dict, str]:
+              slim: Path | None = None) -> tuple[dict, str]:
+        """Runs start_filebrowser once. Pass the slim of an earlier run to
+        start again on the same volume."""
         fake_bin = self.bin / "filebrowser"
         fake_bin.write_text(FAKE_FILEBROWSER)
         fake_bin.chmod(0o755)
         base = self.work / f"run{len(list(self.work.glob('run*')))}"
-        slim = base / "runpod-slim"
-        slim.mkdir(parents=True)
+        base.mkdir()
+        if slim is None:
+            slim = base / "runpod-slim"
+            slim.mkdir()
         record = base / "record"
-        db, classic = slim / "filebrowser.sqlite", slim / "filebrowser.db"
         if quantum_db:
-            db.write_text("sqlite")
+            (slim / "filebrowser.sqlite").write_text("sqlite")
+            (slim / "filebrowser.sqlite-wal").write_text("wal")
         if classic_db is not None:
-            classic.write_text(classic_db)
+            (slim / "filebrowser.db").write_text(classic_db)
+            (slim / ".filebrowser.json").write_text("{}")
         baked = base / "config.yaml"
-        baked.write_text((config if config is not None else CONFIG.read_text())
-                         .replace("/workspace/runpod-slim", str(slim)))
+        baked.write_text(CONFIG.read_text().replace("/workspace/runpod-slim", str(slim)))
         funcs = (function("filebrowser_not_started") + "\n" + function("start_filebrowser")
-                 ).replace("/filebrowser.log", str(base / "filebrowser.log")
-                 ).replace("/tmp/filebrowser-migrate.yaml", str(base / "migrate.yaml"))
-        script = (constants("FILEBROWSER_DB", "CLASSIC_FILEBROWSER_DB",
-                            "FILEBROWSER_PASSWORD_MIN_LENGTH").replace("/workspace/runpod-slim", str(slim))
-                  + funcs + "\nstart_filebrowser\nwait")
+                 ).replace("/filebrowser.log", str(base / "filebrowser.log"))
+        # set -e, as in start.sh: a failure inside the function must not end
+        # the script before ComfyUI starts.
+        script = ("set -e\n"
+                  + constants("FILEBROWSER_DB", "CLASSIC_FILEBROWSER_DB", "CLASSIC_FILEBROWSER_JSON",
+                              "OLD_FILEBROWSER_DIR", "FILEBROWSER_PASSWORD_MIN_LENGTH"
+                              ).replace("/workspace/runpod-slim", str(slim))
+                  + funcs + "\nstart_filebrowser\nwait\necho START_SH_CONTINUES")
         result = self.run_bash(script, {
             "RECORD": str(record), "FILEBROWSER_CONFIG": str(baked),
             "EXPECT_PASSWORD": env.get("FILEBROWSER_PASSWORD", "-"), **env})
@@ -480,8 +487,12 @@ class FileBrowser(Sandbox):
                 key, _, value = line.partition("=")
                 run[key] = value
             run["config_text"] = Path(f"{record}.config").read_text()
-        run["baked"], run["classic"] = baked, classic
+        run["baked"], run["slim"] = baked, slim
         return run, result.stdout + result.stderr
+
+    @staticmethod
+    def names(path: Path) -> list[str]:
+        return sorted(p.name for p in path.iterdir())
 
     def assert_not_started(self, run: dict, out: str, reason: str) -> None:
         self.assertNotIn("CONFIG", run, "FileBrowser must not run")
@@ -518,39 +529,112 @@ class FileBrowser(Sandbox):
         self.assertNotIn("migrateFrom:", run["config_text"])
         self.assertNotIn(SECRET, out)
 
-    def test_existing_quantum_database_is_not_migrated_again(self) -> None:
-        """migrateFrom must not stay in the config: FileBrowser refuses to
-        start once the classic file it names is deleted."""
-        run, _ = self.start({"FILEBROWSER_PASSWORD": SECRET}, quantum_db=True, classic_db="bolt")
+    def test_existing_quantum_database_is_kept(self) -> None:
+        run, out = self.start({"FILEBROWSER_PASSWORD": SECRET}, quantum_db=True)
         self.assertEqual(run["CONFIG"], str(run["baked"]))
-        self.assertNotIn("migrateFrom:", run["config_text"])
+        self.assertEqual(self.names(run["slim"]), ["filebrowser.sqlite", "filebrowser.sqlite-wal"])
+        self.assertNotIn("filebrowser-old", out)
 
-    def test_classic_database_is_migrated_and_kept(self) -> None:
+    def test_classic_database_is_moved_aside_not_imported(self) -> None:
+        """Quantum's migrateFrom import leaves every user view-only (no
+        download, upload or delete), so the classic database is never given
+        to it."""
         run, out = self.start({"FILEBROWSER_PASSWORD": SECRET}, classic_db="bolt")
-        self.assertNotEqual(run["CONFIG"], str(run["baked"]))
+        self.assertEqual(run["CONFIG"], str(run["baked"]))
         self.assertEqual(run.get("ADMIN_PASSWORD"), "match")
-        baked = run["baked"].read_text().splitlines()
-        migrate = run["config_text"].splitlines()
-        added = [line for line in migrate if line not in baked]
-        self.assertEqual(added, [f'    migrateFrom: "{run["classic"]}"'])
-        self.assertEqual(migrate.index(added[0]) - 1,
-                         migrate.index(f'    path: "{run["classic"].parent / "filebrowser.sqlite"}"'))
-        self.assertEqual(run["classic"].read_text(), "bolt")
-        self.assertIn("you can delete it", out)
+        self.assertNotIn("migrateFrom:", run["config_text"])
+        self.assertEqual(self.names(run["slim"]), ["filebrowser-old"])
+        old = run["slim"] / "filebrowser-old"
+        self.assertEqual(self.names(old), [".filebrowser.json", "filebrowser.db"])
+        self.assertEqual((old / "filebrowser.db").read_text(), "bolt")
+        self.assertIn("You can delete that folder", out)
         self.assertNotIn(SECRET, out)
 
-    def test_empty_classic_database_is_not_migrated(self) -> None:
-        run, _ = self.start({"FILEBROWSER_PASSWORD": SECRET}, classic_db="")
+    def test_earlier_view_only_import_is_moved_aside(self) -> None:
+        """A Quantum database next to the classic one is the view-only import
+        made by 3.0.0-4.0.0. It goes, with its -wal file, so admin is created
+        again with full access."""
+        run, _ = self.start({"FILEBROWSER_PASSWORD": SECRET}, quantum_db=True, classic_db="bolt")
         self.assertEqual(run["CONFIG"], str(run["baked"]))
+        self.assertEqual(self.names(run["slim"]), ["filebrowser-old"])
+        self.assertEqual(self.names(run["slim"] / "filebrowser-old"),
+                         [".filebrowser.json", "filebrowser.db",
+                          "filebrowser.sqlite", "filebrowser.sqlite-wal"])
 
-    def test_unmatched_config_does_not_start(self) -> None:
-        """If the database path in config.yaml and start.sh drift apart, the
-        migration cannot be wired in; say so instead of starting on an empty
-        database."""
-        config = CONFIG.read_text().replace("filebrowser.sqlite", "other.sqlite")
-        run, out = self.start({"FILEBROWSER_PASSWORD": SECRET}, classic_db="bolt", config=config)
+    def test_new_database_survives_the_next_start(self) -> None:
+        run, _ = self.start({"FILEBROWSER_PASSWORD": SECRET}, quantum_db=True, classic_db="bolt")
+        slim = run["slim"]
+        (slim / "filebrowser.sqlite").write_text("new")
+        run, out = self.start({"FILEBROWSER_PASSWORD": SECRET}, slim=slim)
+        self.assertEqual((slim / "filebrowser.sqlite").read_text(), "new")
+        self.assertEqual(run.get("ADMIN_PASSWORD"), "match")
+        self.assertNotIn("Moved the old FileBrowser database", out)
+
+    def test_old_database_that_cannot_be_moved_does_not_start(self) -> None:
+        """Starting anyway would open the view-only import again. start.sh
+        runs with set -e, so the failure must not end it either."""
+        slim = self.work / "blocked"
+        slim.mkdir()
+        (slim / "filebrowser-old").write_text("a file, not a folder")
+        run, out = self.start({"FILEBROWSER_PASSWORD": SECRET}, quantum_db=True,
+                              classic_db="bolt", slim=slim)
         self.assertNotIn("CONFIG", run)
         self.assertIn("FileBrowser was not started", out)
+        self.assertIn("START_SH_CONTINUES", out)
+        self.assertTrue((slim / "filebrowser.db").exists())
+
+    def test_empty_classic_database_is_left_alone(self) -> None:
+        """Earlier images imported only a non-empty filebrowser.db, so an empty
+        one next to a working Quantum database is not a sign of the
+        view-only import and must not sweep it away."""
+        run, out = self.start({"FILEBROWSER_PASSWORD": SECRET}, quantum_db=True, classic_db="")
+        self.assertEqual(run["CONFIG"], str(run["baked"]))
+        self.assertEqual(self.names(run["slim"]),
+                         [".filebrowser.json", "filebrowser.db",
+                          "filebrowser.sqlite", "filebrowser.sqlite-wal"])
+        self.assertNotIn("Moved the old FileBrowser database", out)
+
+    def test_settings_file_that_cannot_be_moved_does_not_block(self) -> None:
+        """.filebrowser.json is classic's settings file, which Quantum never
+        reads. Failing to move it must not keep FileBrowser off on every
+        start."""
+        slim = self.work / "json-blocked"
+        (slim / "filebrowser-old/.filebrowser.json").mkdir(parents=True)
+        (slim / "filebrowser-old/.filebrowser.json/keep").write_text("x")
+        run, out = self.start({"FILEBROWSER_PASSWORD": SECRET}, quantum_db=True,
+                              classic_db="bolt", slim=slim)
+        self.assertEqual(run.get("ADMIN_PASSWORD"), "match")
+        self.assertIn("WARNING: could not move", out)
+        self.assertIn("Moved the old FileBrowser database", out)
+        self.assertEqual(self.names(slim), [".filebrowser.json", "filebrowser-old"])
+        self.assertEqual(self.names(slim / "filebrowser-old"),
+                         [".filebrowser.json", "filebrowser.db",
+                          "filebrowser.sqlite", "filebrowser.sqlite-wal"])
+
+    def test_move_that_stops_partway_is_retried(self) -> None:
+        """filebrowser.db marks the move as unfinished, so it is moved last: if
+        the Quantum database cannot be moved, the next start tries again
+        instead of opening the view-only import."""
+        slim = self.work / "partway"
+        (slim / "filebrowser-old/filebrowser.sqlite").mkdir(parents=True)
+        (slim / "filebrowser-old/filebrowser.sqlite/keep").write_text("x")
+        run, out = self.start({"FILEBROWSER_PASSWORD": SECRET}, quantum_db=True,
+                              classic_db="bolt", slim=slim)
+        self.assertNotIn("CONFIG", run)
+        self.assertIn("FileBrowser was not started", out)
+        self.assertIn("START_SH_CONTINUES", out)
+        self.assertTrue((slim / "filebrowser.db").exists())
+        self.assertTrue((slim / "filebrowser.sqlite").exists())
+
+        (slim / "filebrowser-old/filebrowser.sqlite/keep").unlink()
+        (slim / "filebrowser-old/filebrowser.sqlite").rmdir()
+        run, out = self.start({"FILEBROWSER_PASSWORD": SECRET}, slim=slim)
+        self.assertEqual(run.get("ADMIN_PASSWORD"), "match")
+        self.assertIn("Moved the old FileBrowser database", out)
+        self.assertEqual(self.names(slim), ["filebrowser-old"])
+        self.assertEqual(self.names(slim / "filebrowser-old"),
+                         [".filebrowser.json", "filebrowser.db",
+                          "filebrowser.sqlite", "filebrowser.sqlite-wal"])
 
     def test_there_is_no_opt_out(self) -> None:
         """FILEBROWSER_DISABLE_AUTH, which an earlier rc honoured, changes
