@@ -304,10 +304,9 @@ def summary_md(classes: dict[str, list[dict]], status: dict[str, str], pruning: 
 # --- fix check -------------------------------------------------------------
 
 
-def unproven_removals(
-    before: str, after: str, audit: dict, rebuilt: set[str]
-) -> list[str]:
-    """Rules deleted between `before` and `after` that no build would re-check.
+def unproven(before: str, after: str, audit: dict, rebuilt: set[str]) -> dict[str, str]:
+    """Rules deleted between `before` and `after` that no build would re-check,
+    by key, with the reason.
 
     A PR proves a fix's deletion only through the Grype step of the families
     it rebuilds. A rule that also matched images of another family would be
@@ -317,25 +316,42 @@ def unproven_removals(
     deleted one that has since gone unused.
     """
     kept = {rule_key(e.rule) for g in parse_ignore(after) for e in g.entries}
+    gone = [e.rule for g in parse_ignore(before) for e in g.entries if rule_key(e.rule) not in kept]
     if not audit.get("complete"):
-        gone = [rule_label(e.rule) for g in parse_ignore(before) for e in g.entries
-                if rule_key(e.rule) not in kept]
-        return [f"{label}: the audit was incomplete, so which families need it is unknown"
-                for label in gone]
+        return {rule_key(r): f"{rule_label(r)}: the audit was incomplete, so which families need it is unknown"
+                for r in gone}
     seen = {it["key"]: it for kind in ("gating", "quiet", "unused") for it in audit.get(kind, [])}
-    bad = []
-    for g in parse_ignore(before):
-        for e in g.entries:
-            k = rule_key(e.rule)
-            if k in kept:
-                continue
-            item = seen.get(k)
-            if item is None:
-                bad.append(f"{rule_label(e.rule)}: not in the audit's in-use rules")
-            elif not set(item["families"]) <= rebuilt:
-                others = ", ".join(sorted(set(item["families"]) - rebuilt))
-                bad.append(f"{rule_label(e.rule)}: also matches {others}, which this change does not rebuild")
+    bad = {}
+    for rule in gone:
+        k = rule_key(rule)
+        item = seen.get(k)
+        if item is None:
+            bad[k] = f"{rule_label(rule)}: not in the audit's in-use rules"
+        elif not set(item["families"]) <= rebuilt:
+            others = ", ".join(sorted(set(item["families"]) - rebuilt))
+            bad[k] = f"{rule_label(rule)}: also matches {others}, which this change does not rebuild"
     return bad
+
+
+def unproven_removals(before: str, after: str, audit: dict, rebuilt: set[str]) -> list[str]:
+    return list(unproven(before, after, audit, rebuilt).values())
+
+
+def restore_unproven(before: str, after: str, audit: dict, rebuilt: set[str]) -> tuple[str, list[str]]:
+    """`after`, with every deletion `unproven` refuses put back.
+
+    An earlier week's deletion on the open branch can stop being provable (the
+    rule matches again somewhere the branch does not rebuild). Restoring an
+    ignore rule never breaks a build, so it goes back instead of stalling the
+    PR. The file is then rebuilt from `before` with only the provable
+    deletions, which drops any comment the agent reworded in those groups.
+    """
+    bad = unproven(before, after, audit, rebuilt)
+    if not bad:
+        return after, []
+    kept = {rule_key(e.rule) for g in parse_ignore(after) for e in g.entries}
+    deleted = {rule_key(e.rule) for g in parse_ignore(before) for e in g.entries} - kept
+    return prune(before, deleted - set(bad)), list(bad.values())
 
 
 # --- targets ---------------------------------------------------------------
@@ -622,6 +638,12 @@ def main() -> int:
     r.add_argument("--summary", type=Path, help="markdown summary")
     r.add_argument("--json", type=Path, help="full classification as JSON")
 
+    rs = sub.add_parser("restore", help="put back deletions no rebuilt family's Grype step would re-check")
+    rs.add_argument("--before", type=Path, required=True, help="ignore.yaml on develop")
+    rs.add_argument("--audit", type=Path, required=True)
+    rs.add_argument("--rebuilt", required=True, help="JSON array of the families the PR rebuilds")
+    rs.add_argument("file", type=Path, help="ignore.yaml on the PR branch, rewritten in place")
+
     c = sub.add_parser("check-fix", help="refuse deletions no rebuilt family's Grype step would re-check")
     c.add_argument("--before", type=Path, required=True, help="ignore.yaml before the patch")
     c.add_argument("--after", type=Path, required=True, help="ignore.yaml after the patch")
@@ -673,6 +695,16 @@ def main() -> int:
             args.run_url, args.branch,
         ), sys.stdout)
         print()
+        return 0
+
+    if args.cmd == "restore":
+        text, restored = restore_unproven(
+            args.before.read_text(), args.file.read_text(),
+            json.loads(args.audit.read_text()), set(json.loads(args.rebuilt)),
+        )
+        args.file.write_text(text)
+        for line in restored:
+            print(f"::warning::restored {line}", file=sys.stderr)
         return 0
 
     if args.cmd == "check-fix":

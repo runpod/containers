@@ -7,8 +7,12 @@
 #      starts with one of ALLOWED_PATHS;
 #   2. the audit's unused rules removed from ignore.yaml, by rule, so the agent's
 #      edits to the same file stay;
-#   3. the whole diff against BASE re-checked: paths again, and check-fix, which
-#      refuses a deleted rule that no rebuilt family's Grype step would re-check.
+#   3. deletions no rebuilt family's Grype step would re-check put back (an
+#      earlier week's deletion can stop being provable when its rule matches
+#      again; restoring an ignore rule never breaks a build, so the PR keeps
+#      publishing instead of stalling);
+#   4. the whole diff against BASE re-checked: paths again, and check-fix as a
+#      final assertion.
 # Title and body come from `grype_ignore_audit.py pr-text`, from that whole
 # diff, and reach `gh` through a file. A branch with nothing left to change is
 # closed.
@@ -107,6 +111,8 @@ before="$(mktemp)"
 git show "origin/${BASE}:${IGNORE_FILE}" > "$before"
 rebuilt="$(git diff --cached --name-only --no-renames "origin/${BASE}" |
   python3 .github/scripts/plan_families.py --changed-files - 2>/dev/null)"
+python3 "$audit_py" restore --before "$before" --audit "$AUDIT_JSON" --rebuilt "$rebuilt" "$IGNORE_FILE"
+git add -- "$IGNORE_FILE"
 if ! python3 "$audit_py" check-fix --before "$before" \
     --after "$IGNORE_FILE" --audit "$AUDIT_JSON" --rebuilt "$rebuilt"; then
   echo "::error::${BRANCH}: deletes ignore rules no rebuilt family re-checks; not published"

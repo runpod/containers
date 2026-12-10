@@ -21,6 +21,7 @@ from grype_ignore_audit import (  # noqa: E402
     pr_text,
     prune,
     release_tags,
+    restore_unproven,
     rule_key,
     sbom_artifacts,
     tally,
@@ -175,6 +176,17 @@ check("an incomplete audit refuses every deletion",
       len(unproven_removals(SAMPLE, prune(SAMPLE, {CVE1}), {**audit, "complete": False}, {"base"})), 1)
 check("an incomplete audit still allows deleting nothing",
       unproven_removals(SAMPLE, SAMPLE, {**audit, "complete": False}, {"base"}), [])
+
+# restore_unproven: a deletion that can no longer be proven goes back, so the
+# PR keeps publishing; provable deletions stay.
+after = prune(SAMPLE, {CVE1, GO1})  # GO1 also matches autoresearch, not rebuilt
+text_back, restored = restore_unproven(SAMPLE, after, audit, {"base", "k3s-node"})
+check("unprovable deletion restored", [rule_key(r) for r in yaml.safe_load(text_back)["ignore"]],
+      [GO1, GO2, OPENSSL])
+check("restore says what it put back", len(restored), 1)
+check("restored file passes check-fix", unproven_removals(SAMPLE, text_back, audit, {"base", "k3s-node"}), [])
+check("nothing to restore is identity", restore_unproven(SAMPLE, after, audit, {"base", "k3s-node", "autoresearch"}),
+      (after, []))
 
 # family_built / sbom_artifacts: develop runs count only when every shard of
 # the family built, and build-pytorch is not build-pytorch-cluster.
