@@ -18,13 +18,19 @@ ENV PIP_DISABLE_PIP_VERSION_CHECK=1
 ENV PIP_BREAK_SYSTEM_PACKAGES=1
 
 # Install. apt-get upgrade also pulls the patched ca-certificates
-# (CON-1869: drops emSign root, CVE-2026-111943).
+# (CON-1869: drops emSign root, CVE-2026-111943) and glibc (CVE-2026-136270).
+# The build cache keeps this layer, so a cached upgrade can predate a security
+# release; the floor check fails the build instead, and raising a floor re-runs
+# the layer.
 RUN apt-get update --yes && \
     apt-get upgrade --yes && \
     apt-get install --yes --no-install-recommends \
     build-essential ca-certificates curl git jq less openssh-client \
     python-is-python3 python3 python3-dev python3-pip python3-venv ripgrep \
     sudo tini tmux unzip wget xz-utils zip zstd && \
+    min=2.43-2ubuntu2.8 && \
+    cur="$(dpkg-query -W -f='${Version}' libc6)" && \
+    if ! dpkg --compare-versions "$cur" ge "$min"; then echo "libc6 $cur < $min"; exit 1; fi && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
