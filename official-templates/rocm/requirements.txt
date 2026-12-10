@@ -9,10 +9,10 @@ jupyterlab==4.6.4
 lxml==6.1.0
 msgpack==1.2.4
 notebook==7.6.3
-onnx==1.21.0
+onnx==1.22.0
 pillow==13.0.0
 protobuf==6.33.5
-tornado==6.5.10
+tornado==6.6.1
 urllib3==2.8.0
 wheel==0.46.2
 filelock>=3.20.3
