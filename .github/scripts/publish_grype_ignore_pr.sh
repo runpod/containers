@@ -16,7 +16,7 @@
 #      final assertion.
 # Title and body come from `grype_ignore_audit.py pr-text`, from that whole
 # diff, and reach `gh` through a file. A branch with nothing left to change is
-# closed.
+# closed; one that conflicts with BASE is closed and started over from BASE.
 #
 # The PR can carry model-written changes, so it is a draft opened with
 # GITHUB_TOKEN: its checks start once a person pushes to it, or closes and
@@ -79,13 +79,19 @@ fi
 if [ -n "$number" ]; then
   git fetch --quiet origin "$BRANCH"
   git checkout --force --quiet -B "$BRANCH" FETCH_HEAD
-  # Keep it mergeable without force-pushing over anyone's commits.
+  # Keep it mergeable without force-pushing over anyone's commits. A conflict
+  # (usually the staleness scraper bumping the same pin) would otherwise stop
+  # every later week, prune half included. Everything on the branch can be
+  # redone from BASE, so close it and start over.
   if ! git merge --quiet --no-edit "origin/${BASE}"; then
     git merge --abort || true
-    echo "::error::${BRANCH}: #${number} conflicts with ${BASE}; resolve it by hand"
-    exit 1
+    echo "::warning::${BRANCH}: #${number} conflicts with ${BASE}; closing it and starting over from ${BASE}"
+    gh pr comment "$number" --body "This branch conflicts with \`${BASE}\`, most likely because a change there touched the same lines. Closing it; the run below starts a new PR from \`${BASE}\` and redoes what still applies: ${RUN_URL}" >/dev/null
+    gh pr close "$number" --delete-branch >/dev/null
+    number=""
   fi
-else
+fi
+if [ -z "$number" ]; then
   # A closed PR leaves its branch behind with unrelated history; drop it.
   if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
     git push --quiet origin --delete "$BRANCH"

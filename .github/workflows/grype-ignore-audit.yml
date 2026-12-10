@@ -387,11 +387,15 @@ jobs:
           # The base publish applies the patch to: the branch with develop
           # merged in. Without it, develop changing the same lines makes the
           # patch fail to apply there.
+          # On a conflict, publish closes the PR and starts over from develop:
+          # work from develop too, so the patch fits there.
           if ! git -c user.name=grype-ignore-audit -c user.email=noreply@github.com \
               merge --quiet --no-edit "$config_from"; then
             git merge --abort || true
-            echo "::error::#${open_pr} conflicts with develop; resolve it by hand"
-            exit 1
+            echo "::warning::#${open_pr} conflicts with develop; working from develop, publish replaces the PR"
+            git checkout --force --quiet "$config_from"
+            printf '{"summary": "", "body": ""}\n' > /tmp/grype-fix-pr.json
+            exit 0
           fi
           git checkout --quiet "$config_from" -- .claude/
 
