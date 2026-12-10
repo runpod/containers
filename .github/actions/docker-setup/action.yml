@@ -87,6 +87,13 @@ runs:
         REF: ${{ github.ref }}
       run: |
         set -euo pipefail
+        # Composite actions don't enforce `required`. Without a key the
+        # Blacksmith builder silently falls back to a local one on the root
+        # disk, which runs out of space on large images.
+        if [ -z "$FAMILY_KEY" ]; then
+          echo "::error::docker-setup: cache-key input is required"
+          exit 1
+        fi
         # PR jobs share sticky disks with main by default and can poison the
         # snapshot release builds hydrate from. Isolate untrusted writes:
         # https://docs.blacksmith.sh/blacksmith-caching/dependencies-sticky-disks
