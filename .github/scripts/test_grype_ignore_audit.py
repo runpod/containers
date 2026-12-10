@@ -13,9 +13,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import yaml  # noqa: E402
 
 from grype_ignore_audit import (  # noqa: E402
+    added_rules,
     agent_text,
     classify,
     family_built,
+    gating_families,
     load_results,
     parse_ignore,
     pr_text,
@@ -185,8 +187,34 @@ check("unprovable deletion restored", [rule_key(r) for r in yaml.safe_load(text_
       [GO1, GO2, OPENSSL])
 check("restore says what it put back", len(restored), 1)
 check("restored file passes check-fix", unproven_removals(SAMPLE, text_back, audit, {"base", "k3s-node"}), [])
+other = prune(SAMPLE, {GO1}).replace("# one rule", "# reworded elsewhere")
+text_back, _ = restore_unproven(SAMPLE, other, audit, {"k3s-node"})
+check("restore keeps the agent's text in other groups", "# reworded elsewhere" in text_back, True)
+check("restore puts the rule back in its group", [rule_key(r) for r in yaml.safe_load(text_back)["ignore"]],
+      [CVE1, GO1, GO2, OPENSSL])
 check("nothing to restore is identity", restore_unproven(SAMPLE, after, audit, {"base", "k3s-node", "autoresearch"}),
       (after, []))
+
+check("restore keeps a rule a person added on the branch",
+      GO1 in [rule_key(r) for r in yaml.safe_load(restore_unproven(
+          SAMPLE, prune(SAMPLE, {CVE1}) + "\n  # added by hand\n  - vulnerability: GO-1\n    package:\n"
+          "      name: golang.org/x/net\n      type: go-module\n", audit, set())[0])["ignore"]], True)
+
+# added_rules: a patch may not add or widen a rule, or its own deletion would look proven.
+check("no additions", added_rules(SAMPLE, prune(SAMPLE, {CVE1})), [])
+widened = SAMPLE.replace("      location: /usr/local/bin/runpodctl\n", "")
+check("dropping a location widens the rule", len(added_rules(SAMPLE, widened)), 1)
+check("a new rule is an addition",
+      len(added_rules(SAMPLE, SAMPLE + "  - vulnerability: CVE-9\n    package:\n      name: tar\n      type: deb\n")), 1)
+
+# gating_families: only build jobs whose Grype step fails the build prove a deletion.
+g = gating_families()
+check("report-only families do not prove", {"pytorch-cluster", "ray-cluster"} & g, set())
+check("gating families found", {"base", "pytorch", "k3s-node", "comfyui"} <= g, True)
+
+t = pr_text(SAMPLE, prune(SAMPLE, {CVE1}), audit, ["pytorch", "pytorch-cluster"],
+            {"summary": "pytorch x 1", "body": "b"}, "", "", "https://run", "b", {"pytorch"})
+check("checklist names report-only families", "pytorch-cluster only report" in t["body"], True)
 
 # family_built / sbom_artifacts: develop runs count only when every shard of
 # the family built, and build-pytorch is not build-pytorch-cluster.

@@ -10,9 +10,11 @@ name: Grype Ignore Audit
 #   fix    An agent reads each remaining rule's "Review when ..." note, checks
 #          upstream, and where a fix can now be taken, applies it to the
 #          template and deletes the rule. The PR's own builds prove it: their
-#          Grype step fails if the fix did not land. A deleted rule that also
-#          matches a family the PR does not rebuild is refused before publish,
-#          since no build would re-check it.
+#          Grype step fails if the fix did not land. Only families whose
+#          Grype step has fail-on-findings count. A deleted rule that also
+#          matches a family the PR does not rebuild (or only one that reports)
+#          is put back before publish, since no build would re-check it. A
+#          patch that adds or widens a rule is refused.
 #
 # Nothing is published unless every family scanned: a missing one would make
 # its rules look unused. Rules for the agent are in
@@ -39,6 +41,8 @@ on:
       - ".github/scripts/grype_ignore_audit.py"
       - ".github/scripts/test_grype_ignore_audit.py"
       - ".github/scripts/publish_grype_ignore_pr.sh"
+      - ".github/scripts/plan_families.py"
+      - ".github/families.yml"
 
 permissions: {}
 

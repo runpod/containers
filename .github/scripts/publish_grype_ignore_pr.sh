@@ -4,7 +4,8 @@
 #
 # The PR is built on its open branch (or fresh from BASE), in this order:
 #   1. the agent's PATCH, if it made one: refused unless every path it touches
-#      starts with one of ALLOWED_PATHS;
+#      starts with one of ALLOWED_PATHS, and if it adds or widens an ignore
+#      rule (that would make its own fix look proven);
 #   2. the audit's unused rules removed from ignore.yaml, by rule, so the agent's
 #      edits to the same file stay;
 #   3. deletions no rebuilt family's Grype step would re-check put back (an
@@ -98,6 +99,15 @@ if [ "$has_patch" = true ] && ! git apply --3way --index "$PATCH"; then
   echo "::warning::${BRANCH}: the agent's patch does not apply; publishing without it"
   git reset --quiet --hard HEAD
   AGENT_JSON=""
+elif [ "$has_patch" = true ]; then
+  # Checked against the branch before the patch, so rules a person added on
+  # the branch are theirs to keep.
+  pre_patch="$(mktemp)"
+  git show "HEAD:${IGNORE_FILE}" > "$pre_patch"
+  if ! python3 "$audit_py" check-added --before "$pre_patch" --after "$IGNORE_FILE"; then
+    echo "::error::${BRANCH}: the agent's patch adds or widens ignore rules, refused"
+    exit 1
+  fi
 fi
 python3 "$audit_py" prune-file --audit "$AUDIT_JSON" "$IGNORE_FILE"
 git add -- "$IGNORE_FILE"
@@ -113,7 +123,7 @@ fi
 before="$(mktemp)"
 git show "origin/${BASE}:${IGNORE_FILE}" > "$before"
 rebuilt="$(git diff --cached --name-only --no-renames "origin/${BASE}" |
-  python3 .github/scripts/plan_families.py --changed-files - 2>/dev/null)"
+  python3 .github/scripts/plan_families.py --changed-files -)"
 python3 "$audit_py" restore --before "$before" --audit "$AUDIT_JSON" --rebuilt "$rebuilt" "$IGNORE_FILE"
 git add -- "$IGNORE_FILE"
 if ! python3 "$audit_py" check-fix --before "$before" \

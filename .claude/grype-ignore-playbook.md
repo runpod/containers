@@ -70,11 +70,11 @@ ships.
   version lists. Its rule that a shipped tag-driving version is never replaced
   applies here too.
 - Delete a rule only when every family in its `families` list is one your
-  change rebuilds: a family whose files you edit, or one that builds FROM it
-  (`depends_on` in `.github/families.yml`). Only those families' Grype steps
-  run on the PR, so a rule still needed elsewhere would vanish unchecked. The
-  publish job refuses such a patch outright. When a rule spans families you do
-  not touch, leave it and say so.
+  change rebuilds (a family whose files you edit, or one that builds FROM it:
+  `depends_on` in `.github/families.yml`) and whose build job's Grype step has
+  `fail-on-findings: "true"`. Only those prove the deletion, so a rule still
+  needed elsewhere would vanish unchecked. The publish job puts such a
+  deletion back. When a rule spans families like that, leave it and say so.
 - Delete exactly the rules the fix clears. If a group loses all of its entries,
   delete its comment and the blank line after it. If it keeps some, rewrite the
   comment so it is true for what is left.
@@ -88,9 +88,10 @@ ships.
 - Never edit anything outside `official-templates/` and
   `.github/actions/grype/ignore.yaml`.
 
-The PR's builds are the proof: every family's Grype step runs with
-`fail-on-findings`, so a rule deleted without its fix landing fails that
-family's build. You cannot run them; do not claim they pass.
+The PR's builds are the proof, where a family's Grype step runs with
+`fail-on-findings`: a rule deleted without its fix landing fails that family's
+build. Some families' Grype steps only report (pytorch-cluster and ray-cluster
+today) and prove nothing. You cannot run the builds; do not claim they pass.
 
 ## PR text
 

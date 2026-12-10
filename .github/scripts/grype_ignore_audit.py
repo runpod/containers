@@ -304,13 +304,33 @@ def summary_md(classes: dict[str, list[dict]], status: dict[str, str], pruning: 
 # --- fix check -------------------------------------------------------------
 
 
+def gating_families(workflows: Path = Path(__file__).resolve().parents[1] / "workflows") -> set[str]:
+    """Families whose build job's Grype step fails the build (`fail-on-findings`).
+
+    Only those prove a deletion: a report-only step passes whatever it finds.
+    Read from the `build-<family>` jobs, so a workflow change is picked up.
+    """
+    gating = set()
+    for f in sorted(workflows.glob("*.yml")):
+        for job_id, job in ((yaml.safe_load(f.read_text()) or {}).get("jobs") or {}).items():
+            if not str(job_id).startswith("build-"):
+                continue
+            for step in job.get("steps") or []:
+                if str(step.get("uses", "")).endswith("actions/grype") and \
+                        str((step.get("with") or {}).get("fail-on-findings", "")).lower() == "true":
+                    gating.add(job_id.removeprefix("build-"))
+    return gating
+
+
 def unproven(before: str, after: str, audit: dict, rebuilt: set[str]) -> dict[str, str]:
     """Rules deleted between `before` and `after` that no build would re-check,
     by key, with the reason.
 
     A PR proves a fix's deletion only through the Grype step of the families
-    it rebuilds. A rule that also matched images of another family would be
-    dropped there with nothing scanning it, so it must stay. A deleted rule
+    it rebuilds, and only where that step fails the build: pass `rebuilt`
+    already narrowed to `gating_families()`. A rule that also matched images
+    of another family would be dropped there with nothing scanning it, so it
+    must stay. A deleted rule
     the audit never listed is refused too, unless the audit found it unused:
     those go anyway, and an earlier week's commit on the open branch may have
     deleted one that has since gone unused.
@@ -337,21 +357,52 @@ def unproven_removals(before: str, after: str, audit: dict, rebuilt: set[str]) -
     return list(unproven(before, after, audit, rebuilt).values())
 
 
+def added_rules(before: str, after: str) -> list[str]:
+    """Rules in `after` that `before` does not have, as labels.
+
+    A widened rule is a new key too (location, version are part of it). Either
+    would let a build pass that should fail, so the deletion it comes with
+    would look proven when it is not.
+    """
+    had = {rule_key(e.rule) for g in parse_ignore(before) for e in g.entries}
+    return [rule_label(e.rule) for g in parse_ignore(after) for e in g.entries if rule_key(e.rule) not in had]
+
+
 def restore_unproven(before: str, after: str, audit: dict, rebuilt: set[str]) -> tuple[str, list[str]]:
     """`after`, with every deletion `unproven` refuses put back.
 
     An earlier week's deletion on the open branch can stop being provable (the
-    rule matches again somewhere the branch does not rebuild). Restoring an
+    rule matches again somewhere the branch does not gate). Restoring an
     ignore rule never breaks a build, so it goes back instead of stalling the
-    PR. The file is then rebuilt from `before` with only the provable
-    deletions, which drops any comment the agent reworded in those groups.
+    PR. Only the groups that get a rule back are rebuilt, from `before` minus
+    their provable deletions; every other group keeps its text from `after`,
+    so the agent's rewording elsewhere stays. Groups only `after` has (rules a
+    person added on the branch) are kept, at the end.
     """
     bad = unproven(before, after, audit, rebuilt)
     if not bad:
         return after, []
-    kept = {rule_key(e.rule) for g in parse_ignore(after) for e in g.entries}
-    deleted = {rule_key(e.rule) for g in parse_ignore(before) for e in g.entries} - kept
-    return prune(before, deleted - set(bad)), list(bad.values())
+    b_lines = before.splitlines(keepends=True)
+    a_lines = after.splitlines(keepends=True)
+    b_groups, a_groups = parse_ignore(before), parse_ignore(after)
+    a_group = {rule_key(e.rule): g for g in a_groups for e in g.entries}
+    b_keys = {rule_key(e.rule) for g in b_groups for e in g.entries}
+    blocks = []
+    for g in b_groups:
+        keys = [rule_key(e.rule) for e in g.entries]
+        if any(k in bad for k in keys):
+            gone = [e for e in g.entries if rule_key(e.rule) not in a_group and rule_key(e.rule) not in bad]
+            skip = {n for e in gone for n in range(e.start, e.end)}
+            blocks.append("".join(b_lines[n] for n in range(g.comment_start, g.entries[-1].end) if n not in skip))
+        elif (ag := next((a_group[k] for k in keys if k in a_group), None)) is not None:
+            blocks.append("".join(a_lines[ag.comment_start:ag.entries[-1].end]))
+    for ag in a_groups:
+        if not any(rule_key(e.rule) in b_keys for e in ag.entries):
+            blocks.append("".join(a_lines[ag.comment_start:ag.entries[-1].end]))
+    header = "".join(a_lines[:a_groups[0].comment_start]) if a_groups else after.rstrip("\n").replace("ignore: []", "ignore:") + "\n"
+    out = header + "\n".join(blocks)
+    parse_ignore(out)
+    return out, list(bad.values())
 
 
 # --- targets ---------------------------------------------------------------
@@ -363,7 +414,7 @@ FIXES_RE = re.compile(r"<!-- grype-ignore-audit:fixes -->\n(.*?)\n<!-- grype-ign
 
 def pr_text(
     before: str, after: str, audit: dict, rebuilt: list[str], agent: dict,
-    previous_body: str, notes: str, run_url: str, branch: str,
+    previous_body: str, notes: str, run_url: str, branch: str, gating: set[str] | None = None,
 ) -> dict:
     """Title and body for the weekly PR, from its whole diff against develop.
 
@@ -391,6 +442,8 @@ def pr_text(
     else:
         title = f"chore: drop {n} unused Grype ignore rule{'s' if n != 1 else ''}"
 
+    proving = [f for f in rebuilt if gating is None or f in gating]
+    report_only = [f for f in rebuilt if f not in proving]
     n_unused = sum(1 for r in gone if rule_key(r) in unused)
     n_fixed = n - n_unused
     out = []
@@ -425,8 +478,11 @@ def pr_text(
         out += ["- [ ] Read the diff. The changes under `official-templates/` were written by an AI agent.",
                 f"- [ ] Start the checks: push to `{branch}`, or close and reopen this PR. It was opened with "
                 "`GITHUB_TOKEN`, which starts no workflows.",
-                f"- [ ] The builds of {', '.join(rebuilt)} pass. Their Grype step fails if a removed rule "
-                "is still needed.",
+                f"- [ ] The builds of {', '.join(rebuilt)} pass. "
+                + ("Their Grype step fails if a removed rule is still needed."
+                   if not report_only else
+                   f"The Grype step of {', '.join(proving) or 'none of them'} fails if a removed rule is still "
+                   f"needed; {', '.join(report_only)} only report, so rules that match only there were kept."),
                 "- [ ] Anything listed under \"For the reviewer\" above is checked."]
     else:
         out += [f"- [ ] Start the checks: push to `{branch}`, or close and reopen this PR. It was opened with "
@@ -650,6 +706,10 @@ def main() -> int:
     c.add_argument("--audit", type=Path, required=True, help="audit.json from `report`")
     c.add_argument("--rebuilt", required=True, help="JSON array of the families the patch rebuilds")
 
+    ca = sub.add_parser("check-added", help="refuse ignore rules added or widened between two files")
+    ca.add_argument("--before", type=Path, required=True)
+    ca.add_argument("--after", type=Path, required=True)
+
     pf = sub.add_parser("prune-file", help="drop the audit's unused rules from an ignore file, in place")
     pf.add_argument("--audit", type=Path, required=True)
     pf.add_argument("file", type=Path)
@@ -692,7 +752,7 @@ def main() -> int:
         json.dump(pr_text(
             args.before.read_text(), args.after.read_text(), json.loads(args.audit.read_text()),
             json.loads(args.rebuilt), agent, read(args.previous_body), read(args.notes),
-            args.run_url, args.branch,
+            args.run_url, args.branch, gating_families(),
         ), sys.stdout)
         print()
         return 0
@@ -700,17 +760,23 @@ def main() -> int:
     if args.cmd == "restore":
         text, restored = restore_unproven(
             args.before.read_text(), args.file.read_text(),
-            json.loads(args.audit.read_text()), set(json.loads(args.rebuilt)),
+            json.loads(args.audit.read_text()), set(json.loads(args.rebuilt)) & gating_families(),
         )
         args.file.write_text(text)
         for line in restored:
             print(f"::warning::restored {line}", file=sys.stderr)
         return 0
 
+    if args.cmd == "check-added":
+        added = added_rules(args.before.read_text(), args.after.read_text())
+        for line in added:
+            print(f"::error::adds or widens {line}", file=sys.stderr)
+        return 1 if added else 0
+
     if args.cmd == "check-fix":
         bad = unproven_removals(
             args.before.read_text(), args.after.read_text(),
-            json.loads(args.audit.read_text()), set(json.loads(args.rebuilt)),
+            json.loads(args.audit.read_text()), set(json.loads(args.rebuilt)) & gating_families(),
         )
         for line in bad:
             print(f"::error::{line}", file=sys.stderr)
