@@ -28,11 +28,9 @@ RUN apt-get update --yes && \
     build-essential ca-certificates curl git jq less openssh-client \
     python-is-python3 python3 python3-dev python3-pip python3-venv ripgrep \
     sudo tini tmux unzip wget xz-utils zip zstd && \
-    for floor in libc6=2.43-2ubuntu2.8; do \
-        pkg="${floor%%=*}" && min="${floor#*=}" && \
-        cur="$(dpkg-query -W -f='${Version}' "$pkg")" && \
-        if ! dpkg --compare-versions "$cur" ge "$min"; then echo "$pkg $cur < $min"; exit 1; fi; \
-    done && \
+    min=2.43-2ubuntu2.8 && \
+    cur="$(dpkg-query -W -f='${Version}' libc6)" && \
+    if ! dpkg --compare-versions "$cur" ge "$min"; then echo "libc6 $cur < $min"; exit 1; fi && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
