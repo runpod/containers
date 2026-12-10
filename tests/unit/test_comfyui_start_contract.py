@@ -74,7 +74,7 @@ class ComfyUIAuthMode(Sandbox):
         return mode, result.stdout + result.stderr
 
     def test_nonblank_password_starts_comfyui(self) -> None:
-        for password in ("x" * 4, "x" * 11, " padded "):
+        for password in ("x" * 12, "x" * 13, " padded value "):
             with self.subTest(password=password):
                 self.assertEqual(self.mode({"COMFYUI_PASSWORD": password})[0], "proxy")
 
@@ -83,10 +83,10 @@ class ComfyUIAuthMode(Sandbox):
             env = {"RUNPOD_MIN_LENGTH_COMFYUI_PASSWORD": str(minimum)}
             self.assertEqual(self.mode({**env, "COMFYUI_PASSWORD": "x" * minimum})[0], "proxy")
             self.assertEqual(self.mode({**env, "COMFYUI_PASSWORD": "x" * (minimum - 1)})[0], "off")
-        self.assertEqual(self.mode({"COMFYUI_PASSWORD": "abc"})[0], "off")
+        self.assertEqual(self.mode({"COMFYUI_PASSWORD": "x" * 11})[0], "off")
 
     def test_minimum_from_template_environment(self) -> None:
-        for setting, minimum in (("", 4), ("0", 4), (" \t", 4), (" 8\n", 8)):
+        for setting, minimum in (("", 12), ("0", 12), (" \t", 12), (" 8\n", 8)):
             with self.subTest(setting=setting):
                 env = {"RUNPOD_MIN_LENGTH_COMFYUI_PASSWORD": setting}
                 self.assertEqual(self.mode({**env, "COMFYUI_PASSWORD": "x" * minimum})[0], "proxy")
@@ -106,7 +106,7 @@ class ComfyUIAuthMode(Sandbox):
                 self.assertIn("REASON=is blank (whitespace only)", out)
 
     def test_short_password_warns_without_blocking_or_logging_it(self) -> None:
-        mode, out = self.mode({"COMFYUI_PASSWORD": "tiny-secret"})
+        mode, out = self.mode({"COMFYUI_PASSWORD": "tiny-secret", "RUNPOD_MIN_LENGTH_COMFYUI_PASSWORD": "8"})
         self.assertEqual(mode, "proxy")
         self.assertIn("COMFYUI_PASSWORD accepted. We recommend a password of at least 12 characters", out)
         self.assertNotIn("tiny-secret", out)
@@ -540,11 +540,11 @@ class FileBrowser(Sandbox):
         self.assert_not_started(run, out, "is not set")
 
     def test_nonblank_password_starts_filebrowser(self) -> None:
-        for password in ("x" * 4, "x" * 11, " padded "):
+        for password in ("x" * 12, "x" * 13, " padded value "):
             with self.subTest(password=password):
                 run, _ = self.start({"FILEBROWSER_PASSWORD": password})
                 self.assertEqual(run.get("ADMIN_PASSWORD"), "match")
-                self.assertRegex(run["config_text"], r"(?m)^      minLength: 4$")
+                self.assertRegex(run["config_text"], r"(?m)^      minLength: 12$")
 
     def test_filebrowser_temp_directory_failure_returns_success(self) -> None:
         mktemp = self.bin / "mktemp"
@@ -556,9 +556,9 @@ class FileBrowser(Sandbox):
         self.assertIn("could not create a temporary FileBrowser config directory", out)
 
     def test_filebrowser_passes_its_configured_minimum_to_the_page(self) -> None:
-        run, out = self.start({"FILEBROWSER_PASSWORD": "abc"})
-        self.assert_not_started(run, out, "must contain at least 4 characters")
-        self.assertIn("NOTICE=FileBrowser MIN=4", out)
+        run, out = self.start({"FILEBROWSER_PASSWORD": "x" * 11})
+        self.assert_not_started(run, out, "must contain at least 12 characters")
+        self.assertIn("NOTICE=FileBrowser MIN=12", out)
         run, out = self.start({"FILEBROWSER_PASSWORD": "short", "RUNPOD_MIN_LENGTH_FILEBROWSER_PASSWORD": "9"})
         self.assert_not_started(run, out, "must contain at least 9 characters")
         self.assertIn("NOTICE=FileBrowser MIN=9", out)
@@ -573,7 +573,7 @@ class FileBrowser(Sandbox):
                 self.assert_not_started(run, out, "is blank (whitespace only)")
 
     def test_short_password_warns_without_blocking_or_logging_it(self) -> None:
-        run, out = self.start({"FILEBROWSER_PASSWORD": "tiny-secret"})
+        run, out = self.start({"FILEBROWSER_PASSWORD": "tiny-secret", "RUNPOD_MIN_LENGTH_FILEBROWSER_PASSWORD": "8"})
         self.assertEqual(run.get("ADMIN_PASSWORD"), "match")
         self.assertIn("FILEBROWSER_PASSWORD accepted. We recommend a password of at least 12 characters", out)
         self.assertNotIn("tiny-secret", out)
