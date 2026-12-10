@@ -24,7 +24,10 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 # The k3s release binary is self-contained: containerd, runc, flannel and iptables extract to
 # /var/lib/rancher/k3s/data on first start. Its name and checksum depend on the architecture.
+# The upgrade picks up security fixes newer than the pinned base (glibc CVE-2026-136270); the
+# floor check at the end fails a build whose cached upgrade predates them.
 RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
  && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
  && case "${TARGETARCH}" in \
       amd64) k3s_bin=k3s;       k3s_sha=${K3S_SHA256_AMD64} ;; \
@@ -45,6 +48,8 @@ RUN apt-get update \
     "libnvidia-container-tools=${NVIDIA_CTK_VERSION}" "libnvidia-container1=${NVIDIA_CTK_VERSION}" \
     wireguard-tools iproute2 openssl apt libapt-pkg6.0t64 tini \
  && apt-get purge -y curl gnupg && apt-get autoremove -y \
+ && cur="$(dpkg-query -W -f='${Version}' libc6)" \
+ && { dpkg --compare-versions "$cur" ge 2.39-0ubuntu8.13 || { echo "libc6 $cur < 2.39-0ubuntu8.13"; exit 1; }; } \
  && rm -rf /var/lib/apt/lists/*
 
 # Same volumes and environment as rancher/k3s. Volumes keep containerd's snapshots off the
