@@ -98,13 +98,18 @@ If you used `-cuda13.0` before it had its own venv, delete
 ## Access
 
 Every `/http` port is reachable by anyone with the pod's proxy URL, so each one
-needs a password. Without its password a service does not start, and the pod
-log says why. Passwords are never logged.
+needs a password. Without its password, ComfyUI or FileBrowser stays off. Its HTTP port shows a
+setup page with the password variable to set under **Edit Pod**. The pod log also explains why. Passwords are never logged.
+
+Pod passwords require eight characters by default, including at least one non-whitespace character.
+A template can set a different minimum for each password. Startup and the setup page use
+`RUNPOD_MIN_LENGTH_COMFYUI_PASSWORD` and `RUNPOD_MIN_LENGTH_FILEBROWSER_PASSWORD`, respectively.
+Use a unique password for each public URL.
 
 | port | service | password variable | without a password |
 |---|---|---|---|
-| `8188` | ComfyUI | `COMFYUI_PASSWORD` (12+ characters) | not started |
-| `8080` | FileBrowser, rooted at `/workspace` | `FILEBROWSER_PASSWORD` (12+ characters) | not started |
+| `8188` | ComfyUI | `COMFYUI_PASSWORD` | password setup instructions |
+| `8080` | FileBrowser, rooted at `/workspace` | `FILEBROWSER_PASSWORD` | password setup instructions |
 | `8888` | JupyterLab, rooted at `/workspace` | `JUPYTER_PASSWORD` | not started, unless `JUPYTER_DISABLE_AUTH=true` |
 
 - `22`: SSH, key only (set `PUBLIC_KEY`, or add an SSH key to your Runpod account). No root password is generated.
@@ -118,7 +123,9 @@ ComfyUI listens only inside the pod; port 8188 is a proxy that checks
   `COMFYUI_PASSWORD`, or open `https://<pod-id>-8188.proxy.runpod.net/?token=<COMFYUI_PASSWORD>`
   once to skip the prompt.
 - **API clients:** send `Authorization: Bearer <COMFYUI_PASSWORD>`, or Basic
-  auth with any username. Without it: `401`.
+  auth with any username. HTTP removes leading and trailing whitespace from
+  Bearer credentials, so use Basic auth for passwords with those characters.
+  Without a valid password: `401`.
 - After 10 wrong passwords in a row, the proxy answers `429` until attempts
   slow to one a second. Signed-in browsers keep working.
 - Pages on other sites cannot call this ComfyUI from a visitor's browser.

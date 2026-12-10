@@ -65,22 +65,42 @@ class Sandbox(unittest.TestCase):
 class ComfyUIAuthMode(Sandbox):
     def mode(self, env: dict) -> tuple[str, str]:
         result = self.run_bash(
-            constants("COMFYUI_PASSWORD_MIN_LENGTH")
-            + function("resolve_comfyui_auth")
+            constants("PASSWORD_DEFAULT_MIN_LENGTH", "PASSWORD_RECOMMENDED_MIN_LENGTH")
+            + function("password_unavailable") + "\n" + function("warn_if_password_short")
+            + "\n" + function("resolve_comfyui_auth")
             + '\nresolve_comfyui_auth\necho "MODE=$COMFYUI_AUTH_MODE"'
             + '\necho "REASON=$COMFYUI_OFF_REASON"', env)
         mode = re.search(r"^MODE=(\w*)$", result.stdout, re.M).group(1)
         return mode, result.stdout + result.stderr
 
-    def test_short_password_does_not_start_comfyui(self) -> None:
-        for password in ("a", "x" * 11):
-            with self.subTest(length=len(password)):
+    def test_nonblank_password_starts_comfyui(self) -> None:
+        for password in ("x" * 8, "x" * 11, " padded "):
+            with self.subTest(password=password):
+                self.assertEqual(self.mode({"COMFYUI_PASSWORD": password})[0], "proxy")
+
+    def test_configured_minimum_controls_startup(self) -> None:
+        for minimum in (1, 8, 16):
+            env = {"RUNPOD_MIN_LENGTH_COMFYUI_PASSWORD": str(minimum)}
+            self.assertEqual(self.mode({**env, "COMFYUI_PASSWORD": "x" * minimum})[0], "proxy")
+            self.assertEqual(self.mode({**env, "COMFYUI_PASSWORD": "x" * (minimum - 1)})[0], "off")
+        self.assertEqual(self.mode({"COMFYUI_PASSWORD": "abcdefg"})[0], "off")
+
+    def test_blank_password_reports_blank(self) -> None:
+        for password in (" ", " \t"):
+            with self.subTest(password=password):
                 mode, out = self.mode({"COMFYUI_PASSWORD": password})
                 self.assertEqual(mode, "off")
-                self.assertIn("REASON=is shorter than 12 characters", out)
-        self.assertEqual(self.mode({"COMFYUI_PASSWORD": "x" * 12})[0], "proxy")
-        _, out = self.mode({})
-        self.assertIn("REASON=is not set", out)
+                self.assertIn("REASON=is blank (whitespace only)", out)
+
+    def test_short_password_warns_without_blocking_or_logging_it(self) -> None:
+        mode, out = self.mode({"COMFYUI_PASSWORD": "tiny-secret"})
+        self.assertEqual(mode, "proxy")
+        self.assertIn("COMFYUI_PASSWORD accepted. We recommend a password of at least 12 characters", out)
+        self.assertNotIn("tiny-secret", out)
+
+    def test_recommended_length_does_not_warn(self) -> None:
+        _, out = self.mode({"COMFYUI_PASSWORD": SECRET})
+        self.assertNotIn("We recommend a password", out)
 
     def test_password_puts_the_proxy_in_front(self) -> None:
         mode, out = self.mode({"COMFYUI_PASSWORD": SECRET})
@@ -88,8 +108,11 @@ class ComfyUIAuthMode(Sandbox):
         self.assertNotIn(SECRET, out)
 
     def test_neither_variable_does_not_start_comfyui(self) -> None:
-        self.assertEqual(self.mode({})[0], "off")
-        self.assertEqual(self.mode({"COMFYUI_PASSWORD": ""})[0], "off")
+        for env in ({}, {"COMFYUI_PASSWORD": ""}):
+            with self.subTest(env=env):
+                mode, out = self.mode(env)
+                self.assertEqual(mode, "off")
+                self.assertIn("REASON=is not set", out)
 
     def test_there_is_no_opt_out(self) -> None:
         """COMFYUI_DISABLE_AUTH, which an earlier rc honoured, changes nothing."""
@@ -112,6 +135,8 @@ class MainProgram(unittest.TestCase):
             self.text, re.S | re.M)
         self.assertIsNotNone(gate, "the COMFYUI_AUTH_MODE=off gate is gone")
         self.assertIn("COMFYUI_PASSWORD $COMFYUI_OFF_REASON", gate.group(1))
+        self.assertIn("start_password_notice ComfyUI", gate.group(1))
+        self.assertLess(gate.group(1).index("start_password_notice"), gate.group(1).index("hold_pod"))
         self.assertIn("hold_pod", gate.group(1))
         self.assertIn("exit 0", gate.group(1))
         self.assertLess(gate.start(), self.text.index("\nupgrade_comfyui_if_needed\n"))
@@ -465,11 +490,12 @@ class FileBrowser(Sandbox):
         baked = base / "config.yaml"
         baked.write_text((config if config is not None else CONFIG.read_text())
                          .replace("/workspace/runpod-slim", str(slim)))
-        funcs = (function("filebrowser_not_started") + "\n" + function("start_filebrowser")
+        funcs = ('start_password_notice() { echo "NOTICE=$1 MIN=$2"; }\n' + function("filebrowser_not_started") + "\n" + function("start_filebrowser")
                  ).replace("/filebrowser.log", str(base / "filebrowser.log")
                  ).replace("/tmp/filebrowser-migrate.yaml", str(base / "migrate.yaml"))
-        script = (constants("FILEBROWSER_DB", "CLASSIC_FILEBROWSER_DB",
-                            "FILEBROWSER_PASSWORD_MIN_LENGTH").replace("/workspace/runpod-slim", str(slim))
+        script = (function("password_unavailable") + "\n" + function("warn_if_password_short")
+                  + "\n" + constants("FILEBROWSER_DB", "CLASSIC_FILEBROWSER_DB",
+                                     "PASSWORD_DEFAULT_MIN_LENGTH", "PASSWORD_RECOMMENDED_MIN_LENGTH").replace("/workspace/runpod-slim", str(slim))
                   + funcs + "\nstart_filebrowser\nwait")
         result = self.run_bash(script, {
             "RECORD": str(record), "FILEBROWSER_CONFIG": str(baked),
@@ -484,6 +510,7 @@ class FileBrowser(Sandbox):
         return run, result.stdout + result.stderr
 
     def assert_not_started(self, run: dict, out: str, reason: str) -> None:
+        self.assertIn("NOTICE=FileBrowser", out)
         self.assertNotIn("CONFIG", run, "FileBrowser must not run")
         self.assertIn(f"FILEBROWSER_PASSWORD {reason}, so FileBrowser was not started.", out)
         # Boxed like the ComfyUI banner, so it is not lost above ComfyUI's
@@ -498,13 +525,36 @@ class FileBrowser(Sandbox):
         run, out = self.start({"FILEBROWSER_PASSWORD": ""})
         self.assert_not_started(run, out, "is not set")
 
-    def test_short_password_does_not_start_filebrowser(self) -> None:
-        for password in ("a", "x" * 11, "adminadmin1"):
-            with self.subTest(length=len(password)):
-                run, out = self.start({"FILEBROWSER_PASSWORD": password})
-                self.assert_not_started(run, out, "is shorter than 12 characters")
-        run, _ = self.start({"FILEBROWSER_PASSWORD": "x" * 12})
+    def test_nonblank_password_starts_filebrowser(self) -> None:
+        for password in ("x" * 8, "x" * 11, " padded "):
+            with self.subTest(password=password):
+                run, _ = self.start({"FILEBROWSER_PASSWORD": password})
+                self.assertEqual(run.get("ADMIN_PASSWORD"), "match")
+                self.assertRegex(run["config_text"], r"(?m)^      minLength: 8$")
+
+    def test_filebrowser_passes_its_configured_minimum_to_the_page(self) -> None:
+        run, out = self.start({"FILEBROWSER_PASSWORD": "short", "RUNPOD_MIN_LENGTH_FILEBROWSER_PASSWORD": "9"})
+        self.assert_not_started(run, out, "must contain at least 9 characters")
+        self.assertIn("NOTICE=FileBrowser MIN=9", out)
+        run, _ = self.start({"FILEBROWSER_PASSWORD": "a", "RUNPOD_MIN_LENGTH_FILEBROWSER_PASSWORD": "1"})
         self.assertEqual(run.get("ADMIN_PASSWORD"), "match")
+        self.assertRegex(run["config_text"], r"(?m)^      minLength: 1$")
+
+    def test_blank_password_reports_blank(self) -> None:
+        for password in (" ", " \t"):
+            with self.subTest(password=password):
+                run, out = self.start({"FILEBROWSER_PASSWORD": password})
+                self.assert_not_started(run, out, "is blank (whitespace only)")
+
+    def test_short_password_warns_without_blocking_or_logging_it(self) -> None:
+        run, out = self.start({"FILEBROWSER_PASSWORD": "tiny-secret"})
+        self.assertEqual(run.get("ADMIN_PASSWORD"), "match")
+        self.assertIn("FILEBROWSER_PASSWORD accepted. We recommend a password of at least 12 characters", out)
+        self.assertNotIn("tiny-secret", out)
+
+    def test_recommended_length_does_not_warn(self) -> None:
+        _, out = self.start({"FILEBROWSER_PASSWORD": SECRET})
+        self.assertNotIn("We recommend a password", out)
 
     def test_no_default_password_anywhere(self) -> None:
         for text in (function("start_filebrowser"), CONFIG.read_text()):

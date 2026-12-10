@@ -31,9 +31,8 @@ SYSTEM_PYTHON="/usr/bin/python3.12"
 AUTH_PROXY_RESTART_DELAY=5
 AUTH_PROXY_MAX_FAST_FAILURES=5
 AUTH_PROXY_FAST_FAILURE_SECONDS=30
-# The :8188 and :8080 URLs are public and guessable.
-COMFYUI_PASSWORD_MIN_LENGTH=12
-FILEBROWSER_PASSWORD_MIN_LENGTH=12
+PASSWORD_DEFAULT_MIN_LENGTH=8
+PASSWORD_RECOMMENDED_MIN_LENGTH=12
 
 # ---------------------------------------------------------------------------- #
 #                          Function Definitions                                  #
@@ -187,23 +186,53 @@ start_jupyter() {
 filebrowser_not_started() {
     echo "============================================="
     echo "  FILEBROWSER_PASSWORD $1, so FileBrowser was not started."
-    echo "  Set FILEBROWSER_PASSWORD, at least $FILEBROWSER_PASSWORD_MIN_LENGTH characters, on the pod"
-    echo "  and restart it; sign in as admin with it."
+    echo "  Set FILEBROWSER_PASSWORD on the pod and restart it."
+    echo "  Sign in as admin with that password."
     echo "============================================="
 }
 
+# Read the template minimum passed by Runpod. Keep password text inside the shell.
+password_unavailable() {
+    local name=$1 setting="RUNPOD_MIN_LENGTH_$1"
+    local value=${!name-}
+    local LC_ALL=C.UTF-8
+    PASSWORD_MIN_LENGTH=${!setting-$PASSWORD_DEFAULT_MIN_LENGTH}
+    if ! [[ "$PASSWORD_MIN_LENGTH" =~ ^[1-9][0-9]{0,9}$ ]] || (( PASSWORD_MIN_LENGTH > 2147483647 )); then
+        PASSWORD_MIN_LENGTH=0
+        PASSWORD_OFF_REASON="has an invalid minimum length setting ($setting)"
+    elif [[ -z "$value" ]]; then
+        PASSWORD_OFF_REASON="is not set"
+    elif [[ "$value" != *[![:space:]]* ]]; then
+        PASSWORD_OFF_REASON="is blank (whitespace only)"
+    elif (( ${#value} < PASSWORD_MIN_LENGTH )); then
+        PASSWORD_OFF_REASON="must contain at least $PASSWORD_MIN_LENGTH characters"
+    else
+        return 1
+    fi
+}
+
+# Give length advice only after a password passes the configured minimum.
+warn_if_password_short() {
+    local name="$1" value="$2"
+    if [ "${#value}" -lt "$PASSWORD_RECOMMENDED_MIN_LENGTH" ]; then
+        echo "$name accepted. We recommend a password of at least $PASSWORD_RECOMMENDED_MIN_LENGTH characters."
+    fi
+}
+
+start_password_notice() {
+    "$SYSTEM_PYTHON" -I /opt/comfyui-auth-proxy/password_notice.py "$1" "$2" &
+    PASSWORD_NOTICE_PIDS+=("$!")
+}
+
 # FileBrowser always requires a login: FILEBROWSER_PASSWORD is the admin
-# password, and without one, or with one shorter than
-# FILEBROWSER_PASSWORD_MIN_LENGTH, FileBrowser is not started.
+# password. FileBrowser requires a nonblank value.
 start_filebrowser() {
-    if [ -z "${FILEBROWSER_PASSWORD:-}" ]; then
-        filebrowser_not_started "is not set"
+    if password_unavailable FILEBROWSER_PASSWORD; then
+        filebrowser_not_started "$PASSWORD_OFF_REASON"
+        start_password_notice FileBrowser "$PASSWORD_MIN_LENGTH"
         return 0
     fi
-    if [ "${#FILEBROWSER_PASSWORD}" -lt "$FILEBROWSER_PASSWORD_MIN_LENGTH" ]; then
-        filebrowser_not_started "is shorter than $FILEBROWSER_PASSWORD_MIN_LENGTH characters"
-        return 0
-    fi
+    warn_if_password_short FILEBROWSER_PASSWORD "$FILEBROWSER_PASSWORD"
 
     local config="$FILEBROWSER_CONFIG"
     if [ ! -s "$FILEBROWSER_DB" ] && [ -s "$CLASSIC_FILEBROWSER_DB" ]; then
@@ -221,6 +250,22 @@ start_filebrowser() {
         echo "/workspace/runpod-slim/.filebrowser.json if present, to reclaim the space."
     fi
 
+    if [ "$PASSWORD_MIN_LENGTH" != "$PASSWORD_DEFAULT_MIN_LENGTH" ]; then
+        local runtime_config
+        runtime_config=$(mktemp -d) || return 1
+        runtime_config="$runtime_config/filebrowser.yaml"
+        if ! awk -v minimum="$PASSWORD_MIN_LENGTH" '
+            /^      minLength: [0-9]+$/ { $0 = "      minLength: " minimum; found++ }
+            { print }
+            END { exit found != 1 }
+        ' "$config" > "$runtime_config"; then
+            rm -f "$runtime_config"
+            echo "ERROR: could not configure the FileBrowser password minimum; FileBrowser was not started."
+            return 0
+        fi
+        config="$runtime_config"
+    fi
+
     echo "Starting FileBrowser on port 8080..."
     FILEBROWSER_CONFIG="$config" FILEBROWSER_ADMIN_PASSWORD="$FILEBROWSER_PASSWORD" \
         nohup filebrowser &> /filebrowser.log &
@@ -230,20 +275,16 @@ start_filebrowser() {
 # no opt-out:
 #   COMFYUI_PASSWORD set   ComfyUI on loopback, the password proxy on 8188
 #   not set                ComfyUI is not started
-# A password shorter than COMFYUI_PASSWORD_MIN_LENGTH counts as not set: the
-# URL is public, so a short one could be guessed.
 # Sets COMFYUI_AUTH_MODE to proxy or off, and for off, COMFYUI_OFF_REASON to
 # finish the sentence "COMFYUI_PASSWORD ...". The password is never printed.
 resolve_comfyui_auth() {
     COMFYUI_OFF_REASON=""
-    if [ -z "${COMFYUI_PASSWORD:-}" ]; then
+    if password_unavailable COMFYUI_PASSWORD; then
         COMFYUI_AUTH_MODE=off
-        COMFYUI_OFF_REASON="is not set"
-    elif [ "${#COMFYUI_PASSWORD}" -lt "$COMFYUI_PASSWORD_MIN_LENGTH" ]; then
-        COMFYUI_AUTH_MODE=off
-        COMFYUI_OFF_REASON="is shorter than $COMFYUI_PASSWORD_MIN_LENGTH characters"
+        COMFYUI_OFF_REASON="$PASSWORD_OFF_REASON"
     else
         COMFYUI_AUTH_MODE=proxy
+        warn_if_password_short COMFYUI_PASSWORD "$COMFYUI_PASSWORD"
     fi
 }
 
@@ -1207,6 +1248,7 @@ setup_cuda_compat
 setup_ssh
 export_env_vars
 
+PASSWORD_NOTICE_PIDS=()
 start_filebrowser
 start_jupyter
 
@@ -1250,6 +1292,9 @@ on_shutdown() {
         pkill -TERM -f "$AUTH_PROXY" 2>/dev/null || true
     fi
     pkill -TERM -f "jupyter-lab" 2>/dev/null || true
+    for pid in "${PASSWORD_NOTICE_PIDS[@]}"; do
+        kill "$pid" 2>/dev/null || true
+    done
     pkill -TERM -x "filebrowser" 2>/dev/null || true
     exit 0
 }
@@ -1263,10 +1308,11 @@ if [ "$COMFYUI_AUTH_MODE" = off ]; then
     echo "  COMFYUI_PASSWORD $COMFYUI_OFF_REASON, so ComfyUI was not started."
     echo "  ComfyUI has no login of its own: without a password, anyone"
     echo "  with this pod's :8188 URL could use your GPU and run code here."
-    echo "  Set COMFYUI_PASSWORD, at least $COMFYUI_PASSWORD_MIN_LENGTH characters, on the"
-    echo "  pod and restart it; the browser then asks for it."
+    echo "  Set COMFYUI_PASSWORD on the pod and restart it."
+    echo "  The browser then asks for the password."
     echo "  SSH, JupyterLab and FileBrowser are not affected."
     echo "============================================="
+    start_password_notice ComfyUI "$PASSWORD_MIN_LENGTH"
     hold_pod
     exit 0
 fi
