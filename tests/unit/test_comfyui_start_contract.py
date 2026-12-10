@@ -583,6 +583,31 @@ class FileBrowser(Sandbox):
         self.assertIn("START_SH_CONTINUES", out)
         self.assertTrue((slim / "filebrowser.db").exists())
 
+    def test_move_that_stops_partway_is_retried(self) -> None:
+        """filebrowser.db marks the move as unfinished, so it is moved last: if
+        the Quantum database cannot be moved, the next start tries again
+        instead of opening the view-only import."""
+        slim = self.work / "partway"
+        (slim / "filebrowser-old/filebrowser.sqlite").mkdir(parents=True)
+        (slim / "filebrowser-old/filebrowser.sqlite/keep").write_text("x")
+        run, out = self.start({"FILEBROWSER_PASSWORD": SECRET}, quantum_db=True,
+                              classic_db="bolt", slim=slim)
+        self.assertNotIn("CONFIG", run)
+        self.assertIn("FileBrowser was not started", out)
+        self.assertIn("START_SH_CONTINUES", out)
+        self.assertTrue((slim / "filebrowser.db").exists())
+        self.assertTrue((slim / "filebrowser.sqlite").exists())
+
+        (slim / "filebrowser-old/filebrowser.sqlite/keep").unlink()
+        (slim / "filebrowser-old/filebrowser.sqlite").rmdir()
+        run, out = self.start({"FILEBROWSER_PASSWORD": SECRET}, slim=slim)
+        self.assertEqual(run.get("ADMIN_PASSWORD"), "match")
+        self.assertIn("Moved the old FileBrowser database", out)
+        self.assertEqual(self.names(slim), ["filebrowser-old"])
+        self.assertEqual(self.names(slim / "filebrowser-old"),
+                         [".filebrowser.json", "filebrowser.db",
+                          "filebrowser.sqlite", "filebrowser.sqlite-wal"])
+
     def test_there_is_no_opt_out(self) -> None:
         """FILEBROWSER_DISABLE_AUTH, which an earlier rc honoured, changes
         nothing: without a password FileBrowser stays off."""

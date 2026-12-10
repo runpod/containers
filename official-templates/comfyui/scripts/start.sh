@@ -215,8 +215,10 @@ start_filebrowser() {
     if [ -e "$CLASSIC_FILEBROWSER_DB" ]; then
         local old moved=1
         mkdir -p "$OLD_FILEBROWSER_DIR" || moved=0
-        # The glob also takes SQLite's -wal/-shm files and Quantum's .bak.
-        for old in "$CLASSIC_FILEBROWSER_DB" "$CLASSIC_FILEBROWSER_JSON" "$FILEBROWSER_DB"*; do
+        # The glob also takes SQLite's -wal/-shm files and Quantum's .bak. The
+        # classic database goes last: it is what marks the move as unfinished,
+        # so a start that fails partway retries on the next one.
+        for old in "$FILEBROWSER_DB"* "$CLASSIC_FILEBROWSER_JSON" "$CLASSIC_FILEBROWSER_DB"; do
             if [ "$moved" = 1 ] && [ -e "$old" ] && ! mv -f "$old" "$OLD_FILEBROWSER_DIR"/; then
                 moved=0
             fi
