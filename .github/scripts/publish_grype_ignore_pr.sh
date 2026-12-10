@@ -2,7 +2,8 @@
 # Opens, updates or closes the one weekly PR of
 # .github/workflows/grype-ignore-audit.yml. No model runs here.
 #
-# The PR is built on its open branch (or fresh from BASE), in this order:
+# The PR is built on its open branch with BASE merged in locally (or fresh
+# from BASE), in this order:
 #   1. the agent's PATCH, if it made one: refused unless every path it touches
 #      starts with one of ALLOWED_PATHS, and if it adds or widens an ignore
 #      rule (that would make its own fix look proven);
@@ -19,6 +20,10 @@
 # closed; one that conflicts with BASE is closed and started over from BASE,
 # unless a person committed changes to it.
 #
+# The merge with BASE is never pushed: it would carry BASE's workflow changes,
+# which GITHUB_TOKEN may not push. Only this run's change goes on top of the
+# branch as it was.
+#
 # The PR can carry model-written changes, so it is a draft opened with
 # GITHUB_TOKEN: its checks start once a person pushes to it, or closes and
 # reopens it, after reading the diff (docs/RELEASE.md).
@@ -28,6 +33,7 @@
 #   PATCH, AGENT_JSON ({summary, body}), NOTES  optional; the agent's output
 #   PR_REVIEWER  optional
 #   BASE         default develop
+#   PUBLISH_FRESH  set by the script itself when it starts over
 set -euo pipefail
 
 : "${GH_TOKEN:?}" "${BRANCH:?}" "${LABEL:?}" "${AUDIT_JSON:?}" "${RUN_URL:?}"
@@ -69,37 +75,51 @@ git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 gh label create "$LABEL" --color ededed \
   --description "Opened by the weekly Grype ignore audit" >/dev/null 2>&1 || true
 
-# --head is a prefix match; filter on the exact ref.
-number="$(gh pr list --head "$BRANCH" --state open --json number,headRefName \
-  --jq 'map(select(.headRefName == env.BRANCH))[0] | select(.) | .number')"
+# Closes the open PR and runs again from BASE, since everything on the branch
+# can be redone. Commits that change files and are not ours (empty ones only
+# start the checks) are a person's work: then the branch is left to them.
+restart() {
+  local why="$1" others
+  others="$(git log --no-merges --format='%h %an' "origin/${BASE}..${tip}" -- . |
+    grep -v ' github-actions\[bot\]$' || true)"
+  if [ -n "$others" ]; then
+    echo "::error::${BRANCH}: #${number} ${why}, and has commits from people; resolve it by hand:"
+    printf '%s\n' "$others" | sed 's/^/  /'
+    exit 1
+  fi
+  echo "::warning::${BRANCH}: #${number} ${why}; closing it and starting over from ${BASE}"
+  gh pr comment "$number" --body "This branch ${why}, most likely because a change in \`${BASE}\` touched the same lines. Closing it; the run below starts a new PR from \`${BASE}\` and redoes what still applies: ${RUN_URL}" >/dev/null
+  gh pr close "$number" --delete-branch >/dev/null
+  # Run this script as BASE has it, not as the branch's older copy.
+  git checkout --force --quiet --detach "origin/${BASE}"
+  exec env PUBLISH_FRESH=1 "$0"
+}
+
+number=""
+if [ -z "${PUBLISH_FRESH:-}" ]; then
+  # --head is a prefix match; filter on the exact ref.
+  number="$(gh pr list --head "$BRANCH" --state open --json number,headRefName \
+    --jq 'map(select(.headRefName == env.BRANCH))[0] | select(.) | .number')"
+fi
 if [ -n "$number" ] && ! gh pr view "$number" --json labels --jq '.labels[].name' | grep -qx "$LABEL"; then
   echo "::warning::${BRANCH}: #${number} is open without the ${LABEL} label; leaving it alone"
   exit 0
 fi
 
+tip=""
 if [ -n "$number" ]; then
   git fetch --quiet origin "$BRANCH"
   git checkout --force --quiet -B "$BRANCH" FETCH_HEAD
-  # Keep it mergeable without force-pushing over anyone's commits. A conflict
-  # (usually the staleness scraper bumping the same pin) would otherwise stop
-  # every later week, prune half included. Everything on the branch can be
-  # redone from BASE, so close it and start over.
+  tip="$(git rev-parse HEAD)"
+  # Merged here only, so every check below sees what lands in BASE; the push
+  # carries this run's change alone (see the end). A conflict (usually the
+  # staleness scraper bumping the same pin) would otherwise stop every later
+  # week, prune half included.
   if ! git merge --quiet --no-edit "origin/${BASE}"; then
     git merge --abort || true
-    # Commits that change files and are not ours (empty ones only start the
-    # checks) are a person's work: leave the branch to them.
-    others="$(git log --no-merges --format='%h %an' "origin/${BASE}..HEAD" -- . |
-      grep -v ' github-actions\[bot\]$' || true)"
-    if [ -n "$others" ]; then
-      echo "::error::${BRANCH}: #${number} conflicts with ${BASE} and has commits from people; resolve it by hand:"
-      printf '%s\n' "$others" | sed 's/^/  /'
-      exit 1
-    fi
-    echo "::warning::${BRANCH}: #${number} conflicts with ${BASE}; closing it and starting over from ${BASE}"
-    gh pr comment "$number" --body "This branch conflicts with \`${BASE}\`, most likely because a change there touched the same lines. Closing it; the run below starts a new PR from \`${BASE}\` and redoes what still applies: ${RUN_URL}" >/dev/null
-    gh pr close "$number" --delete-branch >/dev/null
-    number=""
+    restart "conflicts with \`${BASE}\`"
   fi
+  merged="$(git rev-parse HEAD)"
 fi
 if [ -z "$number" ]; then
   # A closed PR leaves its branch behind with unrelated history; drop it.
@@ -176,6 +196,18 @@ if git diff --cached --quiet; then
   echo "::notice::${BRANCH}: already carries these changes"
 else
   git commit --quiet -m "$title"
+fi
+if [ -n "$tip" ]; then
+  # GITHUB_TOKEN may not push commits that change workflow files, and BASE's
+  # commits pulled in by the merge often do. Put this run's change on the
+  # branch as it was instead: the PR still merges against BASE, and the checks
+  # above saw the merged result.
+  change="$(mktemp)"
+  git diff --binary "$merged" HEAD > "$change"
+  git checkout --force --quiet -B "$BRANCH" "$tip"
+  if [ -s "$change" ] && ! { git apply --3way --index "$change" && git commit --quiet -m "$title"; }; then
+    restart "cannot take this week's change without merging \`${BASE}\`"
+  fi
 fi
 git push --quiet origin "$BRANCH"
 
