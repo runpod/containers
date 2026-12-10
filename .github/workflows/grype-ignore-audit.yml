@@ -1,11 +1,12 @@
 name: Grype Ignore Audit
 
 # Weekly check that every rule in .github/actions/grype/ignore.yaml still earns
-# its place, in two halves:
+# its place. One PR into develop, grype-ignore-audit/weekly, carries both kinds
+# of change:
 #
-#   prune  Deterministic. Scans each family's latest release with the ignore
-#          file and drops the rules that matched nothing (the package moved
-#          past the advisory, or left the image). No model involved.
+#   prune  Deterministic. Scans what each family ships with the ignore file and
+#          drops the rules that matched nothing (the package moved past the
+#          advisory, or left the image). No model involved.
 #   fix    An agent reads each remaining rule's "Review when ..." note, checks
 #          upstream, and where a fix can now be taken, applies it to the
 #          template and deletes the rule. The PR's own builds prove it: their
@@ -13,7 +14,8 @@ name: Grype Ignore Audit
 #          matches a family the PR does not rebuild is refused before publish,
 #          since no build would re-check it.
 #
-# Each opens (or updates) one PR into develop. Rules are in
+# Nothing is published unless every family scanned: a missing one would make
+# its rules look unused. Rules for the agent are in
 # .claude/grype-ignore-playbook.md. The agent job follows the same isolation as
 # staleness-scraper.yml (read-only token, no curl, writes confined to the paths
 # it may change); see the comments there for why each piece is needed.
@@ -23,7 +25,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: "Open or update the PRs (off: report only)"
+        description: "Open or update the PR (off: report only)"
         type: boolean
         default: true
       fix:
@@ -43,6 +45,7 @@ permissions: {}
 env:
   PR_REVIEWER: bohdankanarskyi-runpod
   LABEL: grype-ignore-audit
+  BRANCH: grype-ignore-audit/weekly
   IGNORE_FILE: .github/actions/grype/ignore.yaml
   # Keep in step with the grype action, so the audit sees what the gate sees.
   GRYPE_VERSION: "0.114.0"
@@ -265,17 +268,16 @@ jobs:
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 20
     permissions:
-      contents: write
-      pull-requests: write
-      issues: write # labels are the issues API
+      contents: read
+    outputs:
+      complete: ${{ steps.classify.outputs.complete }}
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           ref: ${{ github.event_name == 'pull_request' && github.sha || 'develop' }}
           fetch-depth: 0
-          # Only the publish step pushes; nothing else here needs the token.
-          persist-credentials: ${{ github.event_name != 'pull_request' }}
+          persist-credentials: false
 
       - name: Download scan results
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
@@ -317,55 +319,10 @@ jobs:
           retention-days: 14
           overwrite: true
 
-      # Only on a complete audit: a failed scan says nothing about which rules
-      # are unused, so it must neither open nor close the prune PR.
-      - name: Write the prune PR
-        if: github.event_name != 'pull_request' && steps.classify.outputs.complete == 'true'
-        env:
-          REPORT: ${{ runner.temp }}/report
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          {
-            echo "Rules in \`${IGNORE_FILE}\` that matched nothing in any family. Grype"
-            echo "lists every rule it applied to each finding, and none of these appeared"
-            echo "in any scan, so the build no longer needs them."
-            echo
-            jq -r '.unused[] | "- `\(.label)`"' "$REPORT/audit.json"
-            echo
-            echo "Scanned, with the ignore file on develop: each family's latest develop"
-            echo "build when develop changed it since its release, otherwise the release"
-            echo "itself. Only rules that are also on main are removed: a rule that is only"
-            echo "on develop was written for images that have not been released yet."
-            echo
-            echo "No image changes here, so no family rebuilds. The branch is rebuilt from"
-            echo "develop on every weekly run, so a rule that starts matching again drops"
-            echo "out of this PR, and the PR closes when nothing is left to prune."
-            echo
-            echo "Audit run: ${RUN_URL}"
-          } > "$REPORT/body.md"
-          jq -n --rawfile body "$REPORT/body.md" \
-            '{title: "chore: drop Grype ignore rules that no longer match", body: $body}' \
-            > "$REPORT/pr.json"
-
-      - name: Open, update or close the prune PR
-        if: >-
-          steps.classify.outputs.complete == 'true'
-          && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish))
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_TOKEN: ${{ secrets.RELEASE_PAT }}
-          BRANCH: grype-ignore-audit/prune
-          REPLACE_FILE: ${{ env.IGNORE_FILE }}
-          REPLACE_WITH: ${{ runner.temp }}/report/ignore.yaml
-          PR_JSON: ${{ runner.temp }}/report/pr.json
-          ALLOWED_PATHS: ${{ env.IGNORE_FILE }}
-        run: .github/scripts/publish_grype_ignore_pr.sh
-
   fix:
     needs: report
     if: >-
-      needs.report.result == 'success'
+      needs.report.outputs.complete == 'true'
       && (github.event_name == 'schedule'
           || (github.event_name == 'workflow_dispatch' && inputs.fix))
     runs-on: blacksmith-4vcpu-ubuntu-2404 # On the org IP allow list; ubuntu-latest is not.
@@ -375,7 +332,6 @@ jobs:
       contents: read
       pull-requests: read
     env:
-      BRANCH: grype-ignore-audit/fix
       ALLOWED_PATHS: official-templates/ .github/actions/grype/ignore.yaml
     steps:
       - name: Checkout
@@ -402,20 +358,25 @@ jobs:
           name: grype-ignore-report
           path: ${{ runner.temp }}/report
 
-      # Edit on top of the PR this job already has open, so the patch applies
-      # there later. Keep the playbook from the checked-out ref.
-      - name: Continue an open PR's branch, if any
+      # Edit on top of the open PR, so the patch applies there later, and start
+      # from what earlier runs wrote in it. Keep the playbook from the
+      # checked-out ref.
+      - name: Continue the open PR's branch, if any
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           open_pr="$(gh pr list --label "$LABEL" --head "$BRANCH" --state open \
             --json number,headRefName --jq 'map(select(.headRefName == env.BRANCH))[0].number // empty')"
+          printf '{"summary": "", "body": ""}\n' > /tmp/grype-fix-pr.json
           if [ -z "$open_pr" ]; then
-            echo "::notice::no open fix PR; working from develop"
+            echo "::notice::no open PR; working from develop"
             exit 0
           fi
           echo "::notice::continuing #${open_pr} on ${BRANCH}"
+          gh pr view "$open_pr" --json body --jq .body > "${RUNNER_TEMP}/previous-body.md"
+          python3 .github/scripts/grype_ignore_audit.py agent-text "${RUNNER_TEMP}/previous-body.md" \
+            > /tmp/grype-fix-pr.json
           config_from="$(git rev-parse HEAD)"
           git fetch --quiet origin "$BRANCH"
           git checkout --force --quiet -B "$BRANCH" FETCH_HEAD
@@ -427,7 +388,6 @@ jobs:
         run: |
           # Only what the agent acts on: rules that still match something.
           jq '{gating, quiet}' "$REPORT/audit.json" > /tmp/grype-audit.json
-          printf '{"title": "", "body": ""}\n' > /tmp/grype-fix-pr.json
           printf '(nothing to report)\n' > /tmp/grype-fix-notes.md
           printf 'unknown\n' > /tmp/grype-fix-status
 
@@ -454,7 +414,9 @@ jobs:
             anywhere else is refused.
 
             Hand-over files, already present, edit in place:
-            /tmp/grype-fix-pr.json -- fill "title" and "body" when you changed a file.
+            /tmp/grype-fix-pr.json -- "summary" and "body" of the PR, as the playbook
+            describes. If they already hold text, an earlier run wrote it about
+            changes this branch already has: keep it and add yours.
             /tmp/grype-fix-notes.md -- what a person should see in the run summary.
             /tmp/grype-fix-status -- replace `unknown` with `ok` when you finish,
             or `failed: <reason>` if you stop early.
@@ -482,6 +444,7 @@ jobs:
             cp /tmp/grype-fix-status "$out/status" 2>/dev/null || echo unknown > "$out/status"
           fi
           cp /tmp/grype-fix-pr.json "$out/pr.json" 2>/dev/null || true
+          cp /tmp/grype-fix-notes.md "$out/notes.md" 2>/dev/null || true
           if [ -s /tmp/grype-fix-notes.md ]; then
             { echo "### Grype ignore fixes"; cat /tmp/grype-fix-notes.md; echo; } >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -515,22 +478,26 @@ jobs:
           case "$status" in
             failed:*) echo "::error::${status}"; exit 1 ;;
           esac
-          if [ -s "$OUT/changes.patch" ] && ! jq -e '(.title // "") != "" and (.body // "") != ""' "$OUT/pr.json" >/dev/null; then
-            echo "::error::changed files but left no usable PR title and body"
+          if [ -s "$OUT/changes.patch" ] && ! jq -e '(.summary // "") != "" and (.body // "") != ""' "$OUT/pr.json" >/dev/null; then
+            echo "::error::changed files but left no usable PR summary and body"
             exit 1
           fi
           echo "::notice::${status}; $( [ -s "$OUT/changes.patch" ] && echo "a patch to publish" || echo "no changes")"
 
-  publish-fix:
-    needs: fix
-    if: needs.fix.result == 'success'
+  # The write half. No model runs here. Runs without the agent too (fix off, or
+  # the agent failed): the prune half is still worth publishing.
+  publish:
+    needs: [report, fix]
+    if: >-
+      always() && needs.report.outputs.complete == 'true'
+      && (github.event_name == 'schedule'
+          || (github.event_name == 'workflow_dispatch' && inputs.publish))
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 15
-    # The write half. No model runs here.
     permissions:
       contents: write
       pull-requests: write
-      issues: write
+      issues: write # labels are the issues API
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
@@ -538,28 +505,25 @@ jobs:
           ref: develop
           fetch-depth: 0
 
-      - name: Download the agent's result
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-        with:
-          name: grype-fix
-          path: ${{ runner.temp }}/fix
-
       - name: Download the audit report
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: grype-ignore-report
           path: ${{ runner.temp }}/report
 
-      - name: Open or update the fix PR
-        # Job token only, like the staleness scraper: an agent-written PR gets
-        # its checks when a person pushes to it or closes and reopens it after
-        # reading the diff (docs/RELEASE.md, Repository requirements).
+      - name: Download the agent's result
+        if: needs.fix.result == 'success'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: grype-fix
+          path: ${{ runner.temp }}/fix
+
+      - name: Open, update or close the PR
         env:
           GH_TOKEN: ${{ github.token }}
-          BRANCH: grype-ignore-audit/fix
-          PATCH: ${{ runner.temp }}/fix/changes.patch
-          PR_JSON: ${{ runner.temp }}/fix/pr.json
           AUDIT_JSON: ${{ runner.temp }}/report/audit.json
-          ALLOWED_PATHS: official-templates/ .github/actions/grype/ignore.yaml
-          DRAFT: "true"
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PATCH: ${{ needs.fix.result == 'success' && format('{0}/fix/changes.patch', runner.temp) || '' }}
+          AGENT_JSON: ${{ needs.fix.result == 'success' && format('{0}/fix/pr.json', runner.temp) || '' }}
+          NOTES: ${{ needs.fix.result == 'success' && format('{0}/fix/notes.md', runner.temp) || '' }}
         run: .github/scripts/publish_grype_ignore_pr.sh

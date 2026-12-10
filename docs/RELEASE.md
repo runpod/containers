@@ -544,13 +544,13 @@ either.
   `PR_REVIEW_ANTHROPIC_API_KEY`. Keep a spend limit on it, since this job runs
   unattended every week across every family.
   The weekly Grype ignore audit (`.github/workflows/grype-ignore-audit.yml`)
-  shares that key and that split. Its deterministic half scans each family's
-  latest release and opens a PR deleting the rules in
-  `.github/actions/grype/ignore.yaml` that matched nothing; no model writes it,
-  so, like the release PR, it is opened with `RELEASE_PAT` and its checks run.
-  Its agent half (`.claude/grype-ignore-playbook.md`) applies fixes that have
-  become available and deletes the rules they clear; that draft PR is opened
-  with `GITHUB_TOKEN` and gets its checks the same way the scraper's do.
+  shares that key and that split. It keeps one PR open,
+  `grype-ignore-audit/weekly`: a deterministic half deletes the rules in
+  `.github/actions/grype/ignore.yaml` that matched nothing, and an agent half
+  (`.claude/grype-ignore-playbook.md`) applies fixes that have become
+  available and deletes the rules they clear. Since it can carry model-written
+  changes, it is a draft opened with `GITHUB_TOKEN` and gets its checks the
+  same way the scraper's do.
 - **`RELEASE_PAT`:** `scheduled-release.yml` opens the release PR with this
   token. A PR opened with `GITHUB_TOKEN` would start no workflows: no rc
   builds, and the required `shellcheck`/`sonarqube` would sit on "Expected".
