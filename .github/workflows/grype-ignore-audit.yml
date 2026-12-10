@@ -380,6 +380,15 @@ jobs:
           config_from="$(git rev-parse HEAD)"
           git fetch --quiet origin "$BRANCH"
           git checkout --force --quiet -B "$BRANCH" FETCH_HEAD
+          # The base publish applies the patch to: the branch with develop
+          # merged in. Without it, develop changing the same lines makes the
+          # patch fail to apply there.
+          if ! git -c user.name=grype-ignore-audit -c user.email=noreply@github.com \
+              merge --quiet --no-edit "$config_from"; then
+            git merge --abort || true
+            echo "::error::#${open_pr} conflicts with develop; resolve it by hand"
+            exit 1
+          fi
           git checkout --quiet "$config_from" -- .claude/
 
       - name: Lay out the handover files

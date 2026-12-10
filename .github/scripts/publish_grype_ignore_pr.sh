@@ -92,9 +92,12 @@ else
   git checkout --force --quiet -B "$BRANCH" "origin/${BASE}"
 fi
 
+# A patch that no longer applies (develop moved between the jobs) is dropped,
+# with its text, so the prune half still goes out; next week's agent redoes it.
 if [ "$has_patch" = true ] && ! git apply --3way --index "$PATCH"; then
-  echo "::error::${BRANCH}: the agent's patch does not apply"
-  exit 1
+  echo "::warning::${BRANCH}: the agent's patch does not apply; publishing without it"
+  git reset --quiet --hard HEAD
+  AGENT_JSON=""
 fi
 python3 "$audit_py" prune-file --audit "$AUDIT_JSON" "$IGNORE_FILE"
 git add -- "$IGNORE_FILE"
