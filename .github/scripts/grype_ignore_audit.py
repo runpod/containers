@@ -412,6 +412,32 @@ SUMMARY_RE = re.compile(r"<!-- grype-ignore-audit:summary (.*?) -->")
 FIXES_RE = re.compile(r"<!-- grype-ignore-audit:fixes -->\n(.*?)\n<!-- grype-ignore-audit:fixes-end -->", re.S)
 
 
+FAMILY_HEADING_RE = re.compile(r"^### ([\w.-]+):", re.M)
+
+
+def current_text(summary: str, fixes: str, rebuilt: list[str]) -> tuple[str, str]:
+    """The agent's summary and body, without the parts about families the PR
+    no longer rebuilds.
+
+    Text carries over from earlier weeks, and develop can take the same bump
+    first (the staleness scraper), so the diff may no longer have it. Matched
+    by family, from the playbook's format: summary parts `<family> ...`
+    joined by "; ", body sections `### <family>: ...`. Sections that name no
+    family (`### For the reviewer`) stay while any family section does.
+    """
+    keep = set(rebuilt)
+    summary = "; ".join(p for p in summary.split("; ") if p.split(" ", 1)[0] in keep)
+    starts = [m.start() for m in re.finditer(r"^### ", fixes, re.M)]
+    if not starts:
+        return summary, fixes
+    parts = [fixes[:starts[0]]] + [fixes[a:b] for a, b in zip(starts, starts[1:] + [len(fixes)])]
+    family_parts = [p for p in parts[1:] if FAMILY_HEADING_RE.match(p)]
+    if family_parts and not any(FAMILY_HEADING_RE.match(p).group(1) in keep for p in family_parts):
+        return summary, ""
+    kept = [p for p in parts if not (m := FAMILY_HEADING_RE.match(p)) or m.group(1) in keep]
+    return summary, "".join(kept).strip()
+
+
 def pr_text(
     before: str, after: str, audit: dict, rebuilt: list[str], agent: dict,
     previous_body: str, notes: str, run_url: str, branch: str, gating: set[str] | None = None,
@@ -433,6 +459,7 @@ def pr_text(
         fixes = m.group(1).strip()
         if m := SUMMARY_RE.search(previous_body):
             summary = m.group(1).strip()
+    summary, fixes = current_text(summary, fixes, rebuilt)
 
     n = len(gone)
     rules = f"{n} Grype ignore rule{'s' if n != 1 else ''}"

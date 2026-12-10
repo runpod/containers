@@ -16,6 +16,7 @@ from grype_ignore_audit import (  # noqa: E402
     added_rules,
     agent_text,
     classify,
+    current_text,
     family_built,
     gating_families,
     load_results,
@@ -206,6 +207,19 @@ widened = SAMPLE.replace("      location: /usr/local/bin/runpodctl\n", "")
 check("dropping a location widens the rule", len(added_rules(SAMPLE, widened)), 1)
 check("a new rule is an addition",
       len(added_rules(SAMPLE, SAMPLE + "  - vulnerability: CVE-9\n    package:\n      name: tar\n      type: deb\n")), 1)
+
+
+# current_text: carried-over agent text loses families the PR no longer rebuilds.
+body = ("### k3s-node: k3s v1.37.2 -> v1.37.3\nwhy\n\n### autoresearch: runpodctl 3.1 -> 3.2\nwhy\n\n"
+        "### For the reviewer\ncheck a node")
+summ, fx = current_text("k3s-node k3s v1.37.3; autoresearch runpodctl v3.2.0", body, ["k3s-node"])
+check("summary keeps rebuilt families only", summ, "k3s-node k3s v1.37.3")
+check("body drops the family no longer rebuilt", "autoresearch" in fx, False)
+check("body keeps the rebuilt family and the reviewer notes",
+      ("### k3s-node:" in fx, "### For the reviewer" in fx), (True, True))
+check("nothing rebuilt drops all agent text", current_text("k3s-node k3s v1.37.3", body, []), ("", ""))
+check("all families rebuilt is identity",
+      current_text("k3s-node k3s v1.37.3", body, ["k3s-node", "autoresearch"]), ("k3s-node k3s v1.37.3", body))
 
 # gating_families: only build jobs whose Grype step fails the build prove a deletion.
 g = gating_families()

@@ -227,9 +227,18 @@ jobs:
             if grype "$src" "${extra[@]}" -c "$IGNORE_FILE" -o json -q \
                 > "$out/${idx}.json" 2> "${RUNNER_TEMP}/${idx}.err"; then
               echo 0 > "${RUNNER_TEMP}/${idx}.rc"
-            else
-              echo 1 > "${RUNNER_TEMP}/${idx}.rc"
+              return
             fi
+            # The Docker Hub login expires after 3 h, well inside this job's
+            # budget, and an expired token fails the pull instead of falling
+            # back. The images are public: retry without it.
+            if [[ "$src" == registry:* ]] && DOCKER_CONFIG="$(mktemp -d)" \
+                grype "$src" "${extra[@]}" -c "$IGNORE_FILE" -o json -q \
+                > "$out/${idx}.json" 2>> "${RUNNER_TEMP}/${idx}.err"; then
+              echo 0 > "${RUNNER_TEMP}/${idx}.rc"
+              return
+            fi
+            echo 1 > "${RUNNER_TEMP}/${idx}.rc"
           }
           running=0
           for idx in "${!sources[@]}"; do

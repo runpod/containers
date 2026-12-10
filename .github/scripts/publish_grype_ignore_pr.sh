@@ -12,11 +12,12 @@
 #      earlier week's deletion can stop being provable when its rule matches
 #      again; restoring an ignore rule never breaks a build, so the PR keeps
 #      publishing instead of stalling);
-#   4. the whole diff against BASE re-checked: paths again, and check-fix as a
-#      final assertion.
+#   4. this run's changes re-checked for paths, and the whole diff against
+#      BASE through check-fix as a final assertion.
 # Title and body come from `grype_ignore_audit.py pr-text`, from that whole
 # diff, and reach `gh` through a file. A branch with nothing left to change is
-# closed; one that conflicts with BASE is closed and started over from BASE.
+# closed; one that conflicts with BASE is closed and started over from BASE,
+# unless a person committed changes to it.
 #
 # The PR can carry model-written changes, so it is a draft opened with
 # GITHUB_TOKEN: its checks start once a person pushes to it, or closes and
@@ -85,6 +86,15 @@ if [ -n "$number" ]; then
   # redone from BASE, so close it and start over.
   if ! git merge --quiet --no-edit "origin/${BASE}"; then
     git merge --abort || true
+    # Commits that change files and are not ours (empty ones only start the
+    # checks) are a person's work: leave the branch to them.
+    others="$(git log --no-merges --format='%h %an' "origin/${BASE}..HEAD" -- . |
+      grep -v ' github-actions\[bot\]$' || true)"
+    if [ -n "$others" ]; then
+      echo "::error::${BRANCH}: #${number} conflicts with ${BASE} and has commits from people; resolve it by hand:"
+      printf '%s\n' "$others" | sed 's/^/  /'
+      exit 1
+    fi
     echo "::warning::${BRANCH}: #${number} conflicts with ${BASE}; closing it and starting over from ${BASE}"
     gh pr comment "$number" --body "This branch conflicts with \`${BASE}\`, most likely because a change there touched the same lines. Closing it; the run below starts a new PR from \`${BASE}\` and redoes what still applies: ${RUN_URL}" >/dev/null
     gh pr close "$number" --delete-branch >/dev/null
@@ -118,8 +128,9 @@ fi
 python3 "$audit_py" prune-file --audit "$AUDIT_JSON" "$IGNORE_FILE"
 git add -- "$IGNORE_FILE"
 
-# Re-check the PR as a whole against BASE, renames split, before pushing.
-applied="$(git diff --cached --name-only --no-renames "origin/${BASE}" | outside_allowed)"
+# Re-check what this run changes, renames split, before pushing. Not the whole
+# branch: a reviewer's own commits may touch other paths.
+applied="$(git diff --cached --name-only --no-renames HEAD | outside_allowed)"
 if [ -n "$applied" ]; then
   echo "::error::${BRANCH}: the PR would change paths outside '${ALLOWED_PATHS}':"
   printf '%s\n' "$applied" | sed 's/^/  /'
