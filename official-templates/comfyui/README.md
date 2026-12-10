@@ -137,10 +137,16 @@ the registry works; from a git URL or pip package name does not.
 replaces the old `adminadmin12` default). The one-time "A new database was
 created on startup" notice is expected on a new volume or after upgrading.
 
-Upgrading from classic FileBrowser imports its users from `filebrowser.db` into
-`filebrowser.sqlite` (both in `/workspace/runpod-slim`). Share links are not
-carried over. Once it works, you can delete `filebrowser.db` and
-`.filebrowser.json`. Models, inputs and outputs are not touched.
+Upgrading from classic FileBrowser starts with a new FileBrowser database: the
+old `filebrowser.db` and `.filebrowser.json` are moved to
+`/workspace/runpod-slim/filebrowser-old`, which you can delete. Images
+3.0.0–4.0.0 imported the old database instead, which left admin unable to
+download, upload or delete; the first start on this image moves that import
+there too. Share links are not carried over. Models, inputs and outputs are
+not touched.
+
+If you already deleted `filebrowser.db` and still cannot download, delete
+`/workspace/runpod-slim/filebrowser.sqlite*` and restart the pod.
 
 ### JupyterLab (`8888`)
 

@@ -10,6 +10,8 @@ OLD_VENV_DIR="$COMFYUI_DIR/.venv"
 MIGRATION_MARKER=".runpod-migration-incomplete"
 FILEBROWSER_DB="/workspace/runpod-slim/filebrowser.sqlite"
 CLASSIC_FILEBROWSER_DB="/workspace/runpod-slim/filebrowser.db"
+CLASSIC_FILEBROWSER_JSON="/workspace/runpod-slim/.filebrowser.json"
+OLD_FILEBROWSER_DIR="/workspace/runpod-slim/filebrowser-old"
 PIP_CONSTRAINT_FILE="/opt/comfyui-runtime-constraints.txt"
 BAKED_NODES=("ComfyUI-KJNodes" "Civicomfy" "ComfyUI-RunpodDirect")
 # ComfyUI-Manager now ships as the comfyui_manager pip package in the image, and
@@ -205,25 +207,30 @@ start_filebrowser() {
         return 0
     fi
 
-    local config="$FILEBROWSER_CONFIG"
-    if [ ! -s "$FILEBROWSER_DB" ] && [ -s "$CLASSIC_FILEBROWSER_DB" ]; then
-        config=/tmp/filebrowser-migrate.yaml
-        if ! awk -v db="$FILEBROWSER_DB" -v from="$CLASSIC_FILEBROWSER_DB" '
-            { print }
-            $0 == "    path: \"" db "\"" { print "    migrateFrom: \"" from "\""; added = 1 }
-            END { exit !added }
-        ' "$FILEBROWSER_CONFIG" > "$config"; then
-            echo "ERROR: could not prepare the FileBrowser migration config; FileBrowser was not started."
+    # Classic FileBrowser's database is not imported: Quantum's import drops
+    # the classic permissions and leaves every user view-only (no download,
+    # upload or delete). Its only user was admin, whose password comes from
+    # FILEBROWSER_PASSWORD anyway. A Quantum database next to the classic one
+    # is that view-only import from an earlier image, so it goes too.
+    if [ -e "$CLASSIC_FILEBROWSER_DB" ]; then
+        local old moved=1
+        mkdir -p "$OLD_FILEBROWSER_DIR" || moved=0
+        # The glob also takes SQLite's -wal/-shm files and Quantum's .bak.
+        for old in "$CLASSIC_FILEBROWSER_DB" "$CLASSIC_FILEBROWSER_JSON" "$FILEBROWSER_DB"*; do
+            if [ "$moved" = 1 ] && [ -e "$old" ] && ! mv -f "$old" "$OLD_FILEBROWSER_DIR"/; then
+                moved=0
+            fi
+        done
+        if [ "$moved" = 0 ]; then
+            echo "ERROR: could not move the old FileBrowser database to $OLD_FILEBROWSER_DIR; FileBrowser was not started."
             return 0
         fi
-        echo "Importing FileBrowser users from $CLASSIC_FILEBROWSER_DB (classic FileBrowser)."
-        echo "It is left in place. Once FileBrowser works, you can delete it, and"
-        echo "/workspace/runpod-slim/.filebrowser.json if present, to reclaim the space."
+        echo "Moved the old FileBrowser database to $OLD_FILEBROWSER_DIR; admin is"
+        echo "set up again with full access. You can delete that folder."
     fi
 
     echo "Starting FileBrowser on port 8080..."
-    FILEBROWSER_CONFIG="$config" FILEBROWSER_ADMIN_PASSWORD="$FILEBROWSER_PASSWORD" \
-        nohup filebrowser &> /filebrowser.log &
+    FILEBROWSER_ADMIN_PASSWORD="$FILEBROWSER_PASSWORD" nohup filebrowser &> /filebrowser.log &
 }
 
 # Decides whether ComfyUI is served. It always requires a password; there is
