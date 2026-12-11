@@ -1,4 +1,5 @@
 name: k3s Node Image Build
+# TEST (e2e week 2): a workflow change on the base between the two runs.
 
 # Reusable building block invoked by the release orchestrator (release.yml),
 # which passes in the families it planned. Not triggered on its own — the
