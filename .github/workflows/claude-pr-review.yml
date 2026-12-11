@@ -73,7 +73,11 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       # Earlier runs' inline threads, so a re-run on a new push does not post
-      # the same findings again. Fetched here rather than giving Claude
+      # the same findings again, plus maintainers' replies under them and
+      # their top-level PR comments, so a reason given for keeping the code
+      # reaches the review. Only the PR author's and OWNER/MEMBER/COLLABORATOR
+      # comments are passed: the repo is public, and anyone else could steer
+      # the review through a reply. Fetched here rather than giving Claude
       # `gh api`, and GraphQL because REST has no resolved/outdated state.
       - name: Load earlier review threads
         id: threads
@@ -82,30 +86,53 @@ jobs:
           OWNER: ${{ github.repository_owner }}
           REPO: ${{ github.event.repository.name }}
           PR: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
+          json="$RUNNER_TEMP/pr-comments.json"
           # shellcheck disable=SC2016 # $owner etc. are GraphQL variables
-          list="$(gh api graphql -F owner="$OWNER" -F name="$REPO" -F pr="$PR" -f query='
+          gh api graphql -F owner="$OWNER" -F name="$REPO" -F pr="$PR" -f query='
             query($owner: String!, $name: String!, $pr: Int!) {
               repository(owner: $owner, name: $name) {
                 pullRequest(number: $pr) {
                   reviewThreads(first: 100) {
                     nodes {
                       isResolved isOutdated path line originalLine
-                      comments(first: 1) { nodes { author { login } body } }
+                      comments(first: 10) {
+                        nodes { author { login } authorAssociation body }
+                      }
                     }
+                  }
+                  comments(last: 30) {
+                    nodes { author { login } authorAssociation body }
                   }
                 }
               }
-            }' --jq '
+            }' > "$json"
+          # shellcheck disable=SC2016 # $author etc. are jq variables
+          defs='
+            def trusted: (.author.login // "") == $author
+              or (.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR"));
+            def flat($n): .body | gsub("\\s+"; " ") | .[0:$n];'
+          list="$(jq -r --arg author "$PR_AUTHOR" "$defs"'
             .data.repository.pullRequest.reviewThreads.nodes[]
-            | select(.comments.nodes[0].author.login | test("^github-actions"))
+            | select(.comments.nodes[0].author.login // "" | test("^github-actions"))
             | (if .isResolved then "resolved" elif .isOutdated then "outdated" else "open" end) as $s
-            | "- [\($s)] \(.path):\(.line // .originalLine // "?") \(.comments.nodes[0].body | gsub("\\s+"; " ") | .[0:400])"')"
-          echo "Earlier threads: $(printf '%s' "$list" | grep -c . || true)"
+            | "- [\($s)] \(.path):\(.line // .originalLine // "?") \(.comments.nodes[0] | flat(400))",
+              (.comments.nodes[1:][] | select(trusted) | "  - reply by @\(.author.login): \(flat(500))")' "$json")"
+          comments="$(jq -r --arg author "$PR_AUTHOR" "$defs"'
+            .data.repository.pullRequest.comments.nodes[]
+            | select(trusted)
+            | "- @\(.author.login): \(flat(800))"' "$json")"
+          echo "Earlier threads: $(printf '%s\n' "$list" | grep -c '^- ' || true)," \
+            "maintainer replies: $(printf '%s\n' "$list" | grep -c '^  - ' || true)," \
+            "maintainer PR comments: $(printf '%s' "$comments" | grep -c . || true)"
           eof="EOF_$(openssl rand -hex 8)"
           {
             echo "list<<$eof"
             printf '%s\n' "${list:-none}"
+            echo "$eof"
+            echo "comments<<$eof"
+            printf '%s\n' "${comments:-none}"
             echo "$eof"
           } >> "$GITHUB_OUTPUT"
 
@@ -124,8 +151,12 @@ jobs:
             ${{ steps.instructions.outputs.text }}
 
             ## Inline threads already posted by earlier runs on this PR
-            Format: [open|outdated|resolved] path:line first 400 chars.
+            Format: [open|outdated|resolved] path:line first 400 chars, then
+            maintainers' replies under it.
             ${{ steps.threads.outputs.list }}
+
+            ## Maintainers' top-level comments on this PR (oldest first)
+            ${{ steps.threads.outputs.comments }}
           claude_args: |
             --model claude-opus-5-5
             --max-turns 60
