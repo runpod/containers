@@ -2,7 +2,7 @@
 # Opens, updates or closes the one weekly PR of
 # .github/workflows/grype-ignore-audit.yml. No model runs here.
 #
-# The PR is built on its open branch with BASE merged in locally (or fresh
+# The PR is built on its open branch brought up to BASE (or fresh
 # from BASE), in this order:
 #   1. the agent's PATCH, if it made one: refused unless every path it touches
 #      starts with one of ALLOWED_PATHS, and if it adds or widens an ignore
@@ -20,9 +20,11 @@
 # closed; one that conflicts with BASE is closed and started over from BASE,
 # unless a person committed changes to it.
 #
-# The merge with BASE is never pushed: it would carry BASE's workflow changes,
-# which GITHUB_TOKEN may not push. Only this run's change goes on top of the
-# branch as it was.
+# GITHUB_TOKEN may not push a new commit that changes workflow files, and a
+# merge commit with BASE usually does. So the branch is rebased onto BASE
+# (its commits only touch the allowed paths) and force-pushed with a lease.
+# A branch with people's commits is never rewritten: BASE is merged only
+# locally for the checks, and the push carries this run's change alone.
 #
 # The PR can carry model-written changes, so it is a draft opened with
 # GITHUB_TOKEN: its checks start once a person pushes to it, or closes and
@@ -78,10 +80,13 @@ gh label create "$LABEL" --color ededed \
 # Closes the open PR and runs again from BASE, since everything on the branch
 # can be redone. Commits that change files and are not ours (empty ones only
 # start the checks) are a person's work: then the branch is left to them.
+people_commits() {
+  git log --no-merges --format='%h %an' "origin/${BASE}..${tip}" -- . |
+    grep -v ' github-actions\[bot\]$' || true
+}
 restart() {
   local why="$1" others
-  others="$(git log --no-merges --format='%h %an' "origin/${BASE}..${tip}" -- . |
-    grep -v ' github-actions\[bot\]$' || true)"
+  others="$(people_commits)"
   if [ -n "$others" ]; then
     echo "::error::${BRANCH}: #${number} ${why}, and has commits from people; resolve it by hand:"
     printf '%s\n' "$others" | sed 's/^/  /'
@@ -107,19 +112,26 @@ if [ -n "$number" ] && ! gh pr view "$number" --json labels --jq '.labels[].name
 fi
 
 tip=""
+merged=""
 if [ -n "$number" ]; then
   git fetch --quiet origin "$BRANCH"
   git checkout --force --quiet -B "$BRANCH" FETCH_HEAD
   tip="$(git rev-parse HEAD)"
-  # Merged here only, so every check below sees what lands in BASE; the push
-  # carries this run's change alone (see the end). A conflict (usually the
+  # Every check below sees what lands in BASE. A conflict (usually the
   # staleness scraper bumping the same pin) would otherwise stop every later
   # week, prune half included.
-  if ! git merge --quiet --no-edit "origin/${BASE}"; then
-    git merge --abort || true
-    restart "conflicts with \`${BASE}\`"
+  if [ -z "$(people_commits)" ]; then
+    if ! git rebase --quiet "origin/${BASE}"; then
+      git rebase --abort || true
+      restart "conflicts with \`${BASE}\`"
+    fi
+  else
+    if ! git merge --quiet --no-edit "origin/${BASE}"; then
+      git merge --abort || true
+      restart "conflicts with \`${BASE}\`"
+    fi
+    merged="$(git rev-parse HEAD)"
   fi
-  merged="$(git rev-parse HEAD)"
 fi
 if [ -z "$number" ]; then
   # A closed PR leaves its branch behind with unrelated history; drop it.
@@ -197,19 +209,21 @@ if git diff --cached --quiet; then
 else
   git commit --quiet -m "$title"
 fi
-if [ -n "$tip" ]; then
-  # GITHUB_TOKEN may not push commits that change workflow files, and BASE's
-  # commits pulled in by the merge often do. Put this run's change on the
-  # branch as it was instead: the PR still merges against BASE, and the checks
-  # above saw the merged result.
+if [ -n "$merged" ]; then
+  # People's branch: this run's change on top of it as it was, not the merge.
   change="$(mktemp)"
   git diff --binary "$merged" HEAD > "$change"
   git checkout --force --quiet -B "$BRANCH" "$tip"
   if [ -s "$change" ] && ! { git apply --3way --index "$change" && git commit --quiet -m "$title"; }; then
     restart "cannot take this week's change without merging \`${BASE}\`"
   fi
+  git push --quiet origin "$BRANCH"
+elif [ -n "$tip" ]; then
+  # Fails, rather than overwrites, if someone pushed since the fetch.
+  git push --quiet --force-with-lease="${BRANCH}:${tip}" origin "$BRANCH"
+else
+  git push --quiet origin "$BRANCH"
 fi
-git push --quiet origin "$BRANCH"
 
 if [ -n "$number" ]; then
   gh pr edit "$number" --title "$title" --body-file "$body" >/dev/null
