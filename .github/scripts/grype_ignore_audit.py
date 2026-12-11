@@ -415,32 +415,58 @@ FIXES_RE = re.compile(r"<!-- grype-ignore-audit:fixes -->\n(.*?)\n<!-- grype-ign
 FAMILY_HEADING_RE = re.compile(r"^### ([\w.-]+):", re.M)
 
 
-def current_text(summary: str, fixes: str, rebuilt: list[str]) -> tuple[str, str]:
-    """The agent's summary and body, without the parts about families the PR
-    no longer rebuilds.
+def landed(version: str, added: str | None) -> bool:
+    """Whether `version` is in the PR's added lines (`None`: not checked).
+    Tolerates a leading `v` on one side only (`v1.6.0` vs `ARG ...=1.6.0`)."""
+    if added is None:
+        return True
+    return version in added or version.removeprefix("v") in added
+
+
+def current_text(summary: str, fixes: str, rebuilt: list[str], added: str | None = None) -> tuple[str, str]:
+    """The agent's summary and body, without the parts the PR no longer carries.
 
     Text carries over from earlier weeks, and develop can take the same bump
     first (the staleness scraper), so the diff may no longer have it. Matched
-    by family, from the playbook's format: summary parts `<family> ...`
-    joined by "; ", body sections `### <family>: ...`. Sections that name no
-    family (`### For the reviewer`) stay while any family section does.
+    from the playbook's format: summary parts `<family> <thing> <version>`
+    (bumps joined by " and ", families by "; "), body sections
+    `### <family>: <thing> <old> -> <new>`. A part is kept while its family is
+    rebuilt and its new version is among the diff's added lines (`added`).
+    Sections that name no family (`### For the reviewer`) stay while any
+    family section does.
     """
     keep = set(rebuilt)
-    summary = "; ".join(p for p in summary.split("; ") if p.split(" ", 1)[0] in keep)
+    parts_out = []
+    for part in summary.split("; "):
+        family, _, bumps = part.partition(" ")
+        if family not in keep:
+            continue
+        bumps = " and ".join(b for b in bumps.split(" and ") if b and landed(b.split()[-1], added))
+        if bumps:
+            parts_out.append(f"{family} {bumps}")
+    summary = "; ".join(parts_out)
+
+    def kept_section(p: str) -> bool:
+        m = FAMILY_HEADING_RE.match(p)
+        if m is None:
+            return True
+        new_version = re.match(r"^### .*->\s*(\S+)", p)
+        return m.group(1) in keep and (new_version is None or landed(new_version.group(1), added))
+
     starts = [m.start() for m in re.finditer(r"^### ", fixes, re.M)]
     if not starts:
         return summary, fixes
     parts = [fixes[:starts[0]]] + [fixes[a:b] for a, b in zip(starts, starts[1:] + [len(fixes)])]
     family_parts = [p for p in parts[1:] if FAMILY_HEADING_RE.match(p)]
-    if family_parts and not any(FAMILY_HEADING_RE.match(p).group(1) in keep for p in family_parts):
+    if family_parts and not any(kept_section(p) for p in family_parts):
         return summary, ""
-    kept = [p for p in parts if not (m := FAMILY_HEADING_RE.match(p)) or m.group(1) in keep]
-    return summary, "".join(kept).strip()
+    return summary, "".join(p for p in parts if kept_section(p)).strip()
 
 
 def pr_text(
     before: str, after: str, audit: dict, rebuilt: list[str], agent: dict,
     previous_body: str, notes: str, run_url: str, branch: str, gating: set[str] | None = None,
+    added: str | None = None,
 ) -> dict:
     """Title and body for the weekly PR, from its whole diff against develop.
 
@@ -459,7 +485,7 @@ def pr_text(
         fixes = m.group(1).strip()
         if m := SUMMARY_RE.search(previous_body):
             summary = m.group(1).strip()
-    summary, fixes = current_text(summary, fixes, rebuilt)
+    summary, fixes = current_text(summary, fixes, rebuilt, added)
 
     n = len(gone)
     rules = f"{n} Grype ignore rule{'s' if n != 1 else ''}"
@@ -751,6 +777,7 @@ def main() -> int:
     pt.add_argument("--notes", type=Path, help="the agent's \"left unchanged\" notes")
     pt.add_argument("--run-url", required=True)
     pt.add_argument("--branch", required=True)
+    pt.add_argument("--diff", type=Path, help="the PR's diff against develop: carried-over agent text must match it")
 
     at = sub.add_parser("agent-text", help="the agent's {summary, body} from an existing PR body")
     at.add_argument("body", type=Path)
@@ -780,6 +807,8 @@ def main() -> int:
             args.before.read_text(), args.after.read_text(), json.loads(args.audit.read_text()),
             json.loads(args.rebuilt), agent, read(args.previous_body), read(args.notes),
             args.run_url, args.branch, gating_families(),
+            "\n".join(l[1:] for l in read(args.diff).splitlines() if l.startswith("+") and not l.startswith("+++"))
+            if args.diff else None,
         ), sys.stdout)
         print()
         return 0

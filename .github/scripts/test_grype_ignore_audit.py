@@ -221,6 +221,19 @@ check("nothing rebuilt drops all agent text", current_text("k3s-node k3s v1.37.3
 check("all families rebuilt is identity",
       current_text("k3s-node k3s v1.37.3", body, ["k3s-node", "autoresearch"]), ("k3s-node k3s v1.37.3", body))
 
+
+# current_text with the diff: a carried-over bump the diff no longer has goes,
+# even while its family is still rebuilt for something else.
+two = ("### k3s-node: k3s v1.37.2+k3s1 -> v1.37.3+k3s1\nwhy\n\n### k3s-node: runc v1.4.4 -> v1.6.0\nwhy\n\n"
+       "### For the reviewer\ncheck a node")
+summ, fx = current_text("k3s-node k3s v1.37.3+k3s1 and runc v1.6.0", two, ["k3s-node"],
+                        'default = "v1.37.3+k3s1"')
+check("summary drops a bump the diff lost", summ, "k3s-node k3s v1.37.3+k3s1")
+check("body drops a section the diff lost", ("runc" in fx, "k3s v1.37.2+k3s1 ->" in fx), (False, True))
+check("a version without its v prefix in the diff counts",
+      current_text("k3s-node runc v1.6.0", two, ["k3s-node"], "ARG RUNC_VERSION=1.6.0")[0], "k3s-node runc v1.6.0")
+check("no bump left drops all agent text", current_text("k3s-node runc v1.6.0", two, ["k3s-node"], "unrelated"), ("", ""))
+
 # gating_families: only build jobs whose Grype step fails the build prove a deletion.
 g = gating_families()
 check("report-only families do not prove", {"pytorch-cluster", "ray-cluster"} & g, set())

@@ -205,8 +205,10 @@ fi
 previous="$(mktemp)"
 [ -z "$number" ] || gh pr view "$number" --json body --jq .body > "$previous"
 text="$(mktemp)"
+diff="$(mktemp)"
+git diff --cached --no-renames "origin/${BASE}" -- official-templates/ > "$diff"
 python3 "$audit_py" pr-text --before "$before" --after "$IGNORE_FILE" \
-  --audit "$AUDIT_JSON" --rebuilt "$rebuilt" \
+  --audit "$AUDIT_JSON" --rebuilt "$rebuilt" --diff "$diff" \
   ${AGENT_JSON:+--agent "$AGENT_JSON"} ${NOTES:+--notes "$NOTES"} --previous-body "$previous" \
   --run-url "$RUN_URL" --branch "$BRANCH" > "$text"
 title="$(jq -r .title "$text")"
