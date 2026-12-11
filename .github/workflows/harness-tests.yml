@@ -36,6 +36,7 @@ on:
       - 'official-templates/shared/versions.hcl'
       - 'official-templates/pytorch/docker-bake.hcl'
       - 'official-templates/pytorch-cluster/docker-bake.hcl'
+      - 'official-templates/slurm-cluster/docker-bake.hcl'
       # test_nvidia_init_shim runs the real shim and checks base wires it in.
       - 'container-template/nvidia-init.sh'
       - 'official-templates/base/Dockerfile'
@@ -47,6 +48,7 @@ on:
       - 'official-templates/k3s-node/Dockerfile'
       - 'official-templates/vllm/Dockerfile'
       - 'official-templates/ray-cluster/ray/entrypoint.sh'
+      - 'official-templates/slurm-cluster/slurm/entrypoint.sh'
   push:
     branches: [main, develop]
     paths:
@@ -74,6 +76,7 @@ on:
       - 'official-templates/shared/versions.hcl'
       - 'official-templates/pytorch/docker-bake.hcl'
       - 'official-templates/pytorch-cluster/docker-bake.hcl'
+      - 'official-templates/slurm-cluster/docker-bake.hcl'
       # test_nvidia_init_shim runs the real shim and checks base wires it in.
       - 'container-template/nvidia-init.sh'
       - 'official-templates/base/Dockerfile'
@@ -85,6 +88,7 @@ on:
       - 'official-templates/k3s-node/Dockerfile'
       - 'official-templates/vllm/Dockerfile'
       - 'official-templates/ray-cluster/ray/entrypoint.sh'
+      - 'official-templates/slurm-cluster/slurm/entrypoint.sh'
   workflow_dispatch:
 
 permissions:

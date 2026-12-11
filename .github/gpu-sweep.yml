@@ -73,6 +73,9 @@ families:
   ray-cluster:
     checks: [test_ray]
     sample: torch-range
+  slurm-cluster:
+    checks: [test_torch_packages]
+    sample: torch-range
   autoresearch: {}
   burn:
     checks: [test_burn]

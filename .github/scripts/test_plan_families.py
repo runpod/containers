@@ -119,6 +119,9 @@ class Ancestors(unittest.TestCase):
         self.assertEqual(
             P.ancestors(graph, "ray-cluster"), ["pytorch-cluster", "pytorch", "base"]
         )
+        self.assertEqual(
+            P.ancestors(graph, "slurm-cluster"), ["pytorch-cluster", "pytorch", "base"]
+        )
 
 
 class Pathspecs(unittest.TestCase):
@@ -288,6 +291,7 @@ class GraphFile(unittest.TestCase):
                 "pytorch-cluster",
                 "ray-cluster",
                 "rocm",
+                "slurm-cluster",
             ],
         )
 

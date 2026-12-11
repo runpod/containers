@@ -55,6 +55,8 @@ jobs:
       cluster-build: ${{ steps.cluster.outputs.should-build }}
       ray-cluster: ${{ steps.ray-cluster.outputs.version }}
       ray-cluster-build: ${{ steps.ray-cluster.outputs.should-build }}
+      slurm-cluster: ${{ steps.slurm-cluster.outputs.version }}
+      slurm-cluster-build: ${{ steps.slurm-cluster.outputs.should-build }}
       autoresearch: ${{ steps.autoresearch.outputs.version }}
       autoresearch-build: ${{ steps.autoresearch.outputs.should-build }}
       burn: ${{ steps.burn.outputs.version }}
@@ -91,6 +93,12 @@ jobs:
         uses: ./.github/actions/compute-version
         with:
           family: ray-cluster
+
+      - name: slurm-cluster
+        id: slurm-cluster
+        uses: ./.github/actions/compute-version
+        with:
+          family: slurm-cluster
 
       - name: autoresearch
         id: autoresearch
@@ -1356,6 +1364,123 @@ jobs:
           # GB10 nodes are arm64; the image is amd64-only.
           exclude-instances: |
             *GB10*
+
+  # slurm-cluster adds only config and an entrypoint to pytorch-cluster. Its
+  # interface test forms a real two-node CPU Slurm cluster before any image is
+  # scanned or pushed, so a broken launch contract cannot be published.
+  build-slurm-cluster:
+    needs: [versions, build-pytorch-cluster]
+    if: >-
+      !cancelled() && contains(fromJSON(inputs.families), 'slurm-cluster')
+      && needs.versions.outputs.slurm-cluster-build == 'true'
+      && (needs.build-pytorch-cluster.result == 'success'
+          || (needs.build-pytorch-cluster.result == 'skipped'
+              && !(contains(fromJSON(inputs.families), 'pytorch-cluster')
+                   && needs.versions.outputs.cluster-build == 'true')))
+    runs-on: blacksmith-16vcpu-ubuntu-2404
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        cuda: [cu1281, cu1290, cu1300, cu1320, cu1331]
+    env:
+      CLUSTER_BASE_VERSION: ${{ needs.build-pytorch-cluster.result == 'success' && format('{0}{1}', needs.versions.outputs.cluster, needs.versions.outputs.suffix) || needs.versions.outputs.cluster-parent }}
+      CLUSTER_BASE_REPO_SUFFIX: ${{ needs.build-pytorch-cluster.result == 'success' && needs.versions.outputs.repo-suffix || needs.versions.outputs.cluster-parent-suffix }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          fetch-depth: 0
+
+      - name: Setup Docker
+        uses: ./.github/actions/docker-setup
+        id: setup
+        with:
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-oidc: ${{ needs.versions.outputs.env == 'dev' && secrets.DOCKERHUB_DEV_OIDC_CONNECTIONID || secrets.DOCKERHUB_OIDC_CONNECTIONID }}
+          cache-key: ${{ github.repository }}/slurm-cluster-${{ matrix.cuda }}
+
+      - name: Pre-pull base images (${{ matrix.cuda }})
+        id: prepull
+        uses: ./.github/actions/prepull-base-images
+        timeout-minutes: 90
+        with:
+          bake-files: |
+            official-templates/shared/versions.hcl
+            official-templates/slurm-cluster/docker-bake.hcl
+          targets: ${{ matrix.cuda }}
+
+      - name: Build slurm-cluster images (${{ matrix.cuda }})
+        id: build
+        uses: ./.github/actions/bake
+        env:
+          BUILDX_BAKE_ENTITLEMENTS_FS: 0
+          RELEASE_VERSION: ${{ needs.versions.outputs.slurm-cluster }}
+          RELEASE_SUFFIX: ${{ needs.versions.outputs.suffix }}
+          REPO_SUFFIX: ${{ needs.versions.outputs.repo-suffix }}
+          GIT_SHA: ${{ github.sha }}
+          BUILD_DATE: ${{ steps.setup.outputs.build-date }}
+        with:
+          files: |
+            official-templates/shared/versions.hcl
+            official-templates/slurm-cluster/docker-bake.hcl
+            ${{ steps.prepull.outputs.bake-file }}
+          targets: ${{ matrix.cuda }}
+          load: true
+          push: false
+
+      - name: Remove pre-pulled base images
+        if: always() && steps.prepull.outputs.layout != ''
+        shell: bash
+        env:
+          LAYOUT: ${{ steps.prepull.outputs.layout }}
+        run: rm -rf "${LAYOUT}"
+
+      - name: Extract image refs
+        id: refs
+        uses: ./.github/actions/image-name
+        with:
+          bake-metadata: ${{ steps.build.outputs.metadata }}
+
+      - name: Slurm interface test
+        shell: bash
+        env:
+          REFS: ${{ steps.refs.outputs.refs }}
+        run: |
+          mapfile -t refs < <(jq -r '.[]' <<< "$REFS")
+          official-templates/slurm-cluster/tests/interface.sh "${refs[@]}"
+
+      - name: Generate SBOMs
+        id: sbom
+        uses: ./.github/actions/sbom
+        with:
+          ref-digests: ${{ steps.refs.outputs.ref-digests }}
+          artifact-name: sbom-slurm-cluster.${{ matrix.cuda }}
+
+      - name: Grype scan
+        uses: ./.github/actions/grype
+        with:
+          image-refs: ${{ steps.refs.outputs.refs }}
+          sbom-index: ${{ steps.sbom.outputs.index }}
+
+      - name: Push images
+        uses: ./.github/actions/docker-push
+        with:
+          image-refs: ${{ steps.refs.outputs.refs }}
+          ref-digests: ${{ steps.refs.outputs.ref-digests }}
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6
+        with:
+          cosign-release: v2.6.0
+
+      - name: Cosign sign, attest SBOM and verify
+        uses: ./.github/actions/cosign
+        with:
+          image-digests: ${{ steps.refs.outputs.digests }}
+          sbom-index: ${{ steps.sbom.outputs.index }}
 
   # ray-cluster layers Ray onto a PUBLISHED runpod/pytorch-cluster, so it runs
   # after build-pytorch-cluster in the same run, with the same base-selection
