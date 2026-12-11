@@ -171,6 +171,21 @@ jobs:
           echo "Earlier threads: $(printf '%s\n' "$list" | grep -c '^- ' || true)," \
             "maintainer replies: $(printf '%s\n' "$list" | grep -c '^  - ' || true)," \
             "maintainer PR comments: $(printf '%s' "$comments" | grep -c . || true)"
+          # The action passes the whole prompt as one env var, and Linux
+          # rejects a single env string over 128 KiB. Keep the first threads
+          # and the latest PR comments; iconv drops a UTF-8 char cut in half.
+          cap() {
+            local text="$1" bytes="$2" end="$3"
+            if (( $(printf '%s' "$text" | wc -c) > bytes )); then
+              echo "::warning::Earlier review context over $bytes bytes, truncated" >&2
+              printf '%s' "$text" | "$end" -c "$bytes" | { iconv -f UTF-8 -t UTF-8 -c 2>/dev/null || true; }
+              printf '\n[truncated]'
+            else
+              printf '%s' "$text"
+            fi
+          }
+          list="$(cap "$list" 60000 head)"
+          comments="$(cap "$comments" 20000 tail)"
           eof="EOF_$(openssl rand -hex 8)"
           {
             echo "list<<$eof"
