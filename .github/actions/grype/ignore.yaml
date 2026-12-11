@@ -117,12 +117,6 @@ ignore:
       name: coreutils
       type: deb
 
-  # TEST (e2e week 2): matches nothing, so the audit should prune it.
-  - vulnerability: CVE-2099-00001
-    package:
-      name: e2e-placeholder
-      type: deb
-
   # torch < 2.10.0: torch.load(weights_only=True) can be made to corrupt memory
   # by a crafted checkpoint (CVE-2026-24747). The only fix is 2.10.0, and the
   # pytorch template's 2.6.0-2.9.1 images exist to ship exactly those versions,
