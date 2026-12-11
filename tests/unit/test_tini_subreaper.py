@@ -49,6 +49,10 @@ class TiniSubreaper(unittest.TestCase):
         launcher = TEMPLATES / "ray-cluster/ray/entrypoint.sh"
         self.assertIn("tini=(/usr/bin/tini -s -g --)", launcher.read_text())
 
+    def test_slurm_cluster_launcher_runs_tini_with_s(self):
+        launcher = TEMPLATES / "slurm-cluster/slurm/entrypoint.sh"
+        self.assertIn("/usr/bin/tini -s -g --", launcher.read_text())
+
 
 if __name__ == "__main__":
     unittest.main()

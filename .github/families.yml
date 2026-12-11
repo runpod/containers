@@ -60,6 +60,14 @@ families:
     image_repo: runpod/ray-cluster
     workflow: base
 
+  slurm-cluster:
+    paths:
+      - official-templates/slurm-cluster/**
+      - official-templates/shared/**
+    depends_on: [pytorch-cluster]
+    image_repo: runpod/slurm-cluster
+    workflow: base
+
   autoresearch:
     paths:
       - official-templates/autoresearch/**
