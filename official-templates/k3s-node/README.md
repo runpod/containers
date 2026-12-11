@@ -4,7 +4,7 @@
 
 ### What's included
 - **k3s agent** with containerd, flannel and the CNI plugins it bundles.
-- **runc 1.4.4**, in place of the 1.4.2 that this k3s release bundles.
+- **runc 1.6.0**, in place of the 1.5.3 that this k3s release bundles.
 - **NVIDIA Container Toolkit**, so pods on a GPU node get the GPUs the Runpod pod rents (through CDI). k3s adds the `nvidia` RuntimeClass on its own.
 - **WireGuard tools**: the node reaches the control plane through a tunnel.
 - **amd64 and arm64** (GB10/Grace hosts) in one image.
