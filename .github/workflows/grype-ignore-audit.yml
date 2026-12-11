@@ -94,8 +94,8 @@ jobs:
         run: |
           set -euo pipefail
           targets="$(python3 .github/scripts/grype_ignore_audit.py targets)"
-          # TEST HARNESS: scan k3s-node as released (k3s v1.37.2), not develop's build.
-          targets="$(jq -c 'map(if .family == "k3s-node" then .dev_run = null | .dev_artifacts = [] | .error = null else . end)' <<< "$targets")"
+          # TEST HARNESS: scan k3s-node 3.1.0 as released (k3s v1.37.2, the rules' target), not 3.2.0 or develop's build.
+          targets="$(jq -c 'map(if .family == "k3s-node" then .dev_run = null | .dev_artifacts = [] | .error = null | .release = "k3s-node-v3.1.0" | .sboms = ["runpod-k3s-node_3.1.0-k3s-v1.37.2_linux-amd64.cdx.json", "runpod-k3s-node_3.1.0-k3s-v1.37.2_linux-arm64.cdx.json"] else . end)' <<< "$targets")"
           echo "expected=$(jq -c . <<< "$targets")" >> "$GITHUB_OUTPUT"
           # A PR only checks the plumbing: the SBOM sources (release or
           # develop), plus the small sandbox-ubuntu image for the registry
@@ -314,8 +314,9 @@ jobs:
           set -euo pipefail
           mkdir -p "$RESULTS"
           printf '%s\n' "$TARGETS" > "${RUNNER_TEMP}/targets.json"
-          git fetch --quiet origin main
-          git show origin/main:"$IGNORE_FILE" > "${RUNNER_TEMP}/ignore-main.yaml"
+          # TEST HARNESS: the test base stands in for main, so its re-added rules count as released.
+          git fetch --quiet origin "$BASE"
+          git show "origin/${BASE}:$IGNORE_FILE" > "${RUNNER_TEMP}/ignore-main.yaml"
           mkdir -p "${RUNNER_TEMP}/report"
           python3 .github/scripts/grype_ignore_audit.py report \
             --ignore "$IGNORE_FILE" \
