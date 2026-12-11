@@ -417,13 +417,17 @@ FAMILY_HEADING_RE = re.compile(r"^### ([\w.-]+):", re.M)
 
 def landed(version: str, added: str | None) -> bool:
     """Whether `version` is in the PR's added lines (`None`: not checked).
-    Tolerates a leading `v` on one side only (`v1.6.0` vs `ARG ...=1.6.0`)."""
+    Tolerates trailing punctuation and a leading `v` on one side only
+    (`v1.6.0` vs `ARG ...=1.6.0`)."""
     if added is None:
         return True
+    version = version.rstrip(".,;:)")
     return version in added or version.removeprefix("v") in added
 
 
-def current_text(summary: str, fixes: str, rebuilt: list[str], added: str | None = None) -> tuple[str, str]:
+def current_text(
+    summary: str, fixes: str, rebuilt: list[str], added: str | None = None, carried: str = "",
+) -> tuple[str, str]:
     """The agent's summary and body, without the parts the PR no longer carries.
 
     Text carries over from earlier weeks, and develop can take the same bump
@@ -431,17 +435,24 @@ def current_text(summary: str, fixes: str, rebuilt: list[str], added: str | None
     from the playbook's format: summary parts `<family> <thing> <version>`
     (bumps joined by " and ", families by "; "), body sections
     `### <family>: <thing> <old> -> <new>`. A part is kept while its family is
-    rebuilt and its new version is among the diff's added lines (`added`).
-    Sections that name no family (`### For the reviewer`) stay while any
-    family section does.
+    rebuilt and, if it was already in `carried` (the previous PR body), while
+    its new version is among the diff's added lines (`added`). This run's own
+    text is not version-checked: the agent just made that change, and a pin
+    can be written differently (a commit SHA). Sections that name no family
+    (`### For the reviewer`) stay while any family section does.
     """
     keep = set(rebuilt)
+    old = agent_text(carried) if carried else {"summary": "", "body": ""}
+    old_bumps = {f"{p.partition(' ')[0]} {b}" for p in old["summary"].split("; ") for b in p.partition(" ")[2].split(" and ")}
+    old_headings = {line.strip() for line in old["body"].splitlines() if line.startswith("### ")}
+
     parts_out = []
     for part in summary.split("; "):
         family, _, bumps = part.partition(" ")
         if family not in keep:
             continue
-        bumps = " and ".join(b for b in bumps.split(" and ") if b and landed(b.split()[-1], added))
+        bumps = " and ".join(b for b in bumps.split(" and ")
+                             if b and (f"{family} {b}" not in old_bumps or landed(b.split()[-1], added)))
         if bumps:
             parts_out.append(f"{family} {bumps}")
     summary = "; ".join(parts_out)
@@ -450,8 +461,10 @@ def current_text(summary: str, fixes: str, rebuilt: list[str], added: str | None
         m = FAMILY_HEADING_RE.match(p)
         if m is None:
             return True
-        new_version = re.match(r"^### .*->\s*(\S+)", p)
-        return m.group(1) in keep and (new_version is None or landed(new_version.group(1), added))
+        heading = p.splitlines()[0].strip()
+        new_version = re.match(r"^### .*->\s*(\S+)", heading)
+        return m.group(1) in keep and (heading not in old_headings or new_version is None
+                                       or landed(new_version.group(1), added))
 
     starts = [m.start() for m in re.finditer(r"^### ", fixes, re.M)]
     if not starts:
@@ -485,7 +498,7 @@ def pr_text(
         fixes = m.group(1).strip()
         if m := SUMMARY_RE.search(previous_body):
             summary = m.group(1).strip()
-    summary, fixes = current_text(summary, fixes, rebuilt, added)
+    summary, fixes = current_text(summary, fixes, rebuilt, added, previous_body)
 
     n = len(gone)
     rules = f"{n} Grype ignore rule{'s' if n != 1 else ''}"

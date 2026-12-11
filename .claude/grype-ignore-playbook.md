@@ -106,9 +106,13 @@ Fill `/tmp/grype-fix-pr.json` only when you changed a file:
   `k3s-node k3s v1.37.3+k3s1 and runc v1.6.0; autoresearch runpodctl v3.2.0`.
   The workflow turns it into `fix: <summary>, clear N Grype ignore rules`.
 - `body`: markdown, one `### <family>: <thing> <old> -> <new>` section per
-  change: why (the advisories it clears) and the evidence (release tag and
-  date, the `go.mod` line, the wheel's bundled version, where the checksums
-  came from). End with `### For the reviewer`: what CI cannot check, e.g. a
+  change. Write `<new>`, and each version in `summary`, as the changed file
+  pins it (the version string, or the commit SHA for a git-pinned node),
+  with nothing after it on the line: in later weeks carried-over text stays
+  only while that value is in the PR's diff. Each section: why (the
+  advisories it clears) and the evidence (release tag and date, the
+  `go.mod` line, the wheel's bundled version, where the checksums came
+  from). End with `### For the reviewer`: what CI cannot check, e.g. a
   runtime change on a cluster node. Do not list the deleted rules or say how
   to start checks: the workflow adds both from the diff.
 

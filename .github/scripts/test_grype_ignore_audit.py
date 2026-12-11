@@ -222,17 +222,37 @@ check("all families rebuilt is identity",
       current_text("k3s-node k3s v1.37.3", body, ["k3s-node", "autoresearch"]), ("k3s-node k3s v1.37.3", body))
 
 
-# current_text with the diff: a carried-over bump the diff no longer has goes,
-# even while its family is still rebuilt for something else.
+# current_text with the diff: a bump carried over from the previous body goes
+# once the diff no longer has it, even while its family is still rebuilt.
 two = ("### k3s-node: k3s v1.37.2+k3s1 -> v1.37.3+k3s1\nwhy\n\n### k3s-node: runc v1.4.4 -> v1.6.0\nwhy\n\n"
        "### For the reviewer\ncheck a node")
-summ, fx = current_text("k3s-node k3s v1.37.3+k3s1 and runc v1.6.0", two, ["k3s-node"],
-                        'default = "v1.37.3+k3s1"')
-check("summary drops a bump the diff lost", summ, "k3s-node k3s v1.37.3+k3s1")
-check("body drops a section the diff lost", ("runc" in fx, "k3s v1.37.2+k3s1 ->" in fx), (False, True))
+two_summary = "k3s-node k3s v1.37.3+k3s1 and runc v1.6.0"
+
+
+def previous(summary, body):
+    return (f"<!-- grype-ignore-audit:summary {summary} -->\n## Fixes\n<!-- grype-ignore-audit:fixes -->\n"
+            f"{body}\n<!-- grype-ignore-audit:fixes-end -->\n")
+
+
+prev = previous(two_summary, two)
+summ, fx = current_text(two_summary, two, ["k3s-node"], 'default = "v1.37.3+k3s1"', prev)
+check("carried summary drops a bump the diff lost", summ, "k3s-node k3s v1.37.3+k3s1")
+check("carried body drops a section the diff lost", ("runc" in fx, "k3s v1.37.2+k3s1 ->" in fx), (False, True))
 check("a version without its v prefix in the diff counts",
-      current_text("k3s-node runc v1.6.0", two, ["k3s-node"], "ARG RUNC_VERSION=1.6.0")[0], "k3s-node runc v1.6.0")
-check("no bump left drops all agent text", current_text("k3s-node runc v1.6.0", two, ["k3s-node"], "unrelated"), ("", ""))
+      current_text("k3s-node runc v1.6.0", two, ["k3s-node"], "ARG RUNC_VERSION=1.6.0", prev)[0], "k3s-node runc v1.6.0")
+check("no carried bump left drops all agent text",
+      current_text("k3s-node runc v1.6.0", two, ["k3s-node"], "unrelated", prev), ("", ""))
+fresh = "### comfyui: ComfyUI-Manager 3.30 -> 3.31.\nwhy"
+check("this run's text is not version-checked (pin written as a commit SHA)",
+      current_text("comfyui ComfyUI-Manager 3.31", fresh, ["comfyui"], "+ git checkout 0123abcd", prev),
+      ("comfyui ComfyUI-Manager 3.31", fresh))
+check("new text next to carried text keeps, carried text the diff lost goes",
+      current_text(two_summary + "; comfyui ComfyUI-Manager 3.31", two + "\n\n" + fresh, ["k3s-node", "comfyui"],
+                   'default = "v1.37.3+k3s1"', prev)[0], "k3s-node k3s v1.37.3+k3s1; comfyui ComfyUI-Manager 3.31")
+check("trailing punctuation on a carried version",
+      current_text("k3s-node runc v1.6.0", "### k3s-node: runc v1.4.4 -> v1.6.0.\nwhy", ["k3s-node"], "v1.6.0",
+                   previous("k3s-node runc v1.6.0", "### k3s-node: runc v1.4.4 -> v1.6.0.\nwhy"))[1],
+      "### k3s-node: runc v1.4.4 -> v1.6.0.\nwhy")
 
 # gating_families: only build jobs whose Grype step fails the build prove a deletion.
 g = gating_families()

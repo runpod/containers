@@ -110,12 +110,15 @@ jobs:
 
   scan:
     needs: plan
-    # Registry scans pull every layer of a 10 GB pytorch image; SBOM scans take
-    # seconds. Families get SBOMs on their GitHub Release from their next
-    # release on, so the slow path shrinks on its own.
+    # SBOM scans take seconds to two minutes a leg (pytorch, 36 SBOMs). The
+    # registry path is a fallback for a release without SBOMs, which
+    # release.yml attaches to every release; no family's latest release lacks
+    # them. It pulls every layer of each tag.
     runs-on: blacksmith-8vcpu-ubuntu-2404
-    # pytorch is ~32 tags of ~10 GB each until its release carries SBOMs.
-    timeout-minutes: 330
+    # Inside the 3 h Docker Hub login below, so no pull runs on an expired
+    # token. A registry leg that needs longer fails here and the week
+    # publishes nothing, rather than pruning on a partial scan.
+    timeout-minutes: 170
     permissions:
       contents: read
       actions: read # develop build artifacts
@@ -219,6 +222,12 @@ jobs:
           fi
 
           # No --only-fixed: the audit wants every finding each rule touches.
+          # CycloneDX, while the gate reads syft-json from the same syft run:
+          # their ignore matches were identical on k3s-node (go-module) and
+          # openclaw (deb, npm), and the binary/python/conda rules matched
+          # here in their families. CycloneDX has no package relationships,
+          # so grype can report a deb-owned file's package twice (pip under
+          # dist-packages): extra findings can keep a rule, never prune one.
           # Registry images are scanned for amd64; the one multi-platform
           # family (k3s-node) has SBOMs for both platforms.
           scan_one() {
@@ -227,18 +236,9 @@ jobs:
             if grype "$src" "${extra[@]}" -c "$IGNORE_FILE" -o json -q \
                 > "$out/${idx}.json" 2> "${RUNNER_TEMP}/${idx}.err"; then
               echo 0 > "${RUNNER_TEMP}/${idx}.rc"
-              return
+            else
+              echo 1 > "${RUNNER_TEMP}/${idx}.rc"
             fi
-            # The Docker Hub login expires after 3 h, well inside this job's
-            # budget, and an expired token fails the pull instead of falling
-            # back. The images are public: retry without it.
-            if [[ "$src" == registry:* ]] && DOCKER_CONFIG="$(mktemp -d)" \
-                grype "$src" "${extra[@]}" -c "$IGNORE_FILE" -o json -q \
-                > "$out/${idx}.json" 2>> "${RUNNER_TEMP}/${idx}.err"; then
-              echo 0 > "${RUNNER_TEMP}/${idx}.rc"
-              return
-            fi
-            echo 1 > "${RUNNER_TEMP}/${idx}.rc"
           }
           running=0
           for idx in "${!sources[@]}"; do
