@@ -3,32 +3,77 @@ name: Claude PR Review
 # Automatic Claude review on every PR into `develop` (feature/fix) and every
 # hotfix PR into `main`. Release PRs (develop -> main) and back-merges
 # (main -> develop) are skipped: their commits were already reviewed one by one.
+# A maintainer's reply in one of the bot's inline threads re-runs the review,
+# so a reason given for keeping the code reaches the summary without a push.
+# Top-level PR comments do not: `issue_comment` runs the workflow from `main`,
+# and they are picked up by the next run instead.
 # Advisory only — do NOT add this to the ruleset's required status checks
 # (fork and Dependabot PRs skip it, and a skipped required check blocks merge).
 on:
   pull_request:
     branches: [develop, main]
     types: [opened, synchronize, ready_for_review, reopened]
+  pull_request_review_comment:
+    types: [created]
 
 # Comments are posted with this job's GITHUB_TOKEN (as github-actions[bot]):
 # scoped to these permissions and this repo, gone when the job ends, and no
-# GitHub App install needed.
+# GitHub App install needed. Its comments trigger no workflows, so the bot's
+# own inline comments cannot re-run the review.
 permissions:
   contents: read
   pull-requests: write
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
-
 jobs:
-  review:
+  # Replies only count in the bot's threads: a reply between humans in their
+  # own thread must not start (and, via concurrency, cancel) a review. The
+  # payload has no parent author, so it is looked up here. in_reply_to_id is
+  # always the thread's first comment.
+  reply-check:
     if: >-
+      github.event_name == 'pull_request_review_comment' &&
+      github.event.comment.in_reply_to_id &&
+      github.event.comment.user.type != 'Bot' &&
+      (github.event.comment.user.login == github.event.pull_request.user.login ||
+       contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    outputs:
+      bot-thread: ${{ steps.parent.outputs.bot-thread }}
+    steps:
+      - name: Check the thread was started by the review bot
+        id: parent
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PARENT: ${{ github.event.comment.in_reply_to_id }}
+        run: |
+          author="$(gh api "repos/$REPO/pulls/comments/$PARENT" --jq .user.login)"
+          echo "Reply in a thread started by $author"
+          if [[ "$author" == github-actions* ]]; then
+            echo "bot-thread=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "bot-thread=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  review:
+    needs: reply-check
+    # github.base_ref / head_ref are empty on comment events, hence the
+    # pull_request payload fields.
+    if: >-
+      !cancelled() &&
+      (github.event_name == 'pull_request' || needs.reply-check.outputs.bot-thread == 'true') &&
       github.event.pull_request.draft == false &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.actor != 'dependabot[bot]' &&
-      !(github.base_ref == 'main' && github.head_ref == 'develop') &&
-      !(github.base_ref == 'develop' && github.head_ref == 'main')
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      contains(fromJSON('["develop", "main"]'), github.event.pull_request.base.ref) &&
+      !(github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'develop') &&
+      !(github.event.pull_request.base.ref == 'develop' && github.event.pull_request.head.ref == 'main')
+    # On the job, not the workflow: a comment run that reply-check skips must
+    # not cancel a review in progress.
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 30
     steps:
@@ -46,7 +91,7 @@ jobs:
       - name: Load review instructions
         id: instructions
         env:
-          BASE_REF: ${{ github.base_ref }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           file=.claude/pr-review.md
           from_branch() {
@@ -146,7 +191,8 @@ jobs:
             REPO: ${{ github.repository }}
             PR NUMBER: ${{ github.event.pull_request.number }}
             PR TITLE: ${{ github.event.pull_request.title }}
-            BASE <- HEAD: ${{ github.base_ref }} <- ${{ github.head_ref }}
+            BASE <- HEAD: ${{ github.event.pull_request.base.ref }} <- ${{ github.event.pull_request.head.ref }}
+            TRIGGER: ${{ github.event_name == 'pull_request' && 'push or PR update' || format('reply by @{0} in an earlier inline thread', github.event.comment.user.login) }}
 
             ${{ steps.instructions.outputs.text }}
 

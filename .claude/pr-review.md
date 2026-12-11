@@ -5,7 +5,8 @@ from the PR's **base branch** (or from `develop` while `main` does not have it
 yet), never from the PR under review, so a PR cannot rewrite its own review
 rules. A change here takes effect once it is merged into `develop`.
 
-The workflow puts the repo, PR number, title and `base <- head` branches above
+The workflow puts the repo, PR number, title, `base <- head` branches and the
+trigger (a push, or a maintainer's reply in an earlier inline thread) above
 these instructions, and below them the inline threads earlier runs posted
 (with maintainers' replies) and maintainers' top-level PR comments.
 
@@ -165,10 +166,14 @@ breaking change (needs `!` / `BREAKING CHANGE:`) when users must act.
   comments; keep the most severe.
 - No style, naming, wording or formatting nits. No praise. Do not restate what
   the PR does.
-- This review re-runs on every push. Earlier runs' inline threads are listed
-  at the end of this prompt, each followed by the replies maintainers (the PR
-  author and repo members) wrote under it, and then maintainers' top-level PR
-  comments. Never post a finding that is already there:
+- This review re-runs on every push and on every maintainer reply in its
+  inline threads; `TRIGGER` says which. After a reply the code may not have
+  changed: update the summary for the reply, and list nothing under **Fixed
+  since last review** unless the diff shows the fix. Earlier runs' inline
+  threads are listed at the end of this prompt, each followed by the replies
+  maintainers (the PR author and repo members) wrote under it, and then
+  maintainers' top-level PR comments. Never post a finding that is already
+  there:
   - `open`: already raised. Do not post it again, even on a shifted line.
   - `resolved`: a human closed it. Do not raise it again unless the new push
     clearly reintroduced the problem; then say so in the new comment.
