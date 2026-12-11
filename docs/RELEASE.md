@@ -549,8 +549,9 @@ either.
   `.github/actions/grype/ignore.yaml` that matched nothing, and an agent half
   (`.claude/grype-ignore-playbook.md`) applies fixes that have become
   available and deletes the rules they clear. Since it can carry model-written
-  changes, it is a draft opened with `GITHUB_TOKEN` and gets its checks the
-  same way the scraper's do.
+  changes, it is a draft opened with `GITHUB_TOKEN`: its runs wait as
+  "action required" until someone clicks "Approve and run workflows" on it,
+  pushes to it, or closes and reopens it.
 - **`RELEASE_PAT`:** `scheduled-release.yml` opens the release PR with this
   token. A PR opened with `GITHUB_TOKEN` would start no workflows: no rc
   builds, and the required `shellcheck`/`sonarqube` would sit on "Expected".

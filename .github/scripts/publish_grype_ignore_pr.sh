@@ -22,13 +22,14 @@
 #
 # GITHUB_TOKEN may not push a new commit that changes workflow files, and a
 # merge commit with BASE usually does. So the branch is rebased onto BASE
-# (its commits only touch the allowed paths) and force-pushed with a lease.
+# (its commits only touch the allowed paths), or squashed onto it when the
+# rebase conflicts, and force-pushed with a lease.
 # A branch with people's commits is never rewritten: BASE is merged only
 # locally for the checks, and the push carries this run's change alone.
 #
 # The PR can carry model-written changes, so it is a draft opened with
-# GITHUB_TOKEN: its checks start once a person pushes to it, or closes and
-# reopens it, after reading the diff (docs/RELEASE.md).
+# GITHUB_TOKEN: its runs wait until a person approves them, pushes to it, or
+# closes and reopens it, after reading the diff (docs/RELEASE.md).
 #
 # Env:
 #   GH_TOKEN, BRANCH, LABEL, AUDIT_JSON (from `report`), RUN_URL
@@ -123,7 +124,16 @@ if [ -n "$number" ]; then
   if [ -z "$(people_commits)" ]; then
     if ! git rebase --quiet "origin/${BASE}"; then
       git rebase --abort || true
-      restart "conflicts with \`${BASE}\`"
+      # Replaying commit by commit can conflict where the net change does
+      # not (two weeks moved the same pin, BASE took the second value). The
+      # fix job merged that net change, so its patch expects it: squash it
+      # onto BASE before giving up on the branch.
+      git checkout --force --quiet -B "$BRANCH" "origin/${BASE}"
+      if ! git merge --squash --quiet "$tip"; then
+        restart "conflicts with \`${BASE}\`"
+      fi
+      git diff --cached --quiet ||
+        git commit --quiet -m "chore: carry the earlier weeks' changes onto ${BASE}"
     fi
   else
     if ! git merge --quiet --no-edit "origin/${BASE}"; then
@@ -234,7 +244,7 @@ fi
 url="$(gh pr create --draft --base "$BASE" --head "$BRANCH" --label "$LABEL" \
   --title "$title" --body-file "$body")"
 number="${url##*/}"
-echo "::notice::${BRANCH}: opened ${url} (draft; checks start once someone pushes, or closes and reopens it)"
+echo "::notice::${BRANCH}: opened ${url} (draft; its checks wait for a person to approve them)"
 if [ -n "$PR_REVIEWER" ]; then
   gh pr edit "$number" --add-reviewer "$PR_REVIEWER" >/dev/null ||
     echo "::warning::could not request a review from ${PR_REVIEWER} on #${number}"

@@ -501,10 +501,11 @@ def pr_text(
             out.append(f"| `{rule_label(rule)}` | {why} |")
         out.append("")
     out += ["## Before merging", ""]
+    start = (f"- [ ] Start the checks: \"Approve and run workflows\" on this PR, push to `{branch}`, "
+             "or close and reopen it. It was opened with `GITHUB_TOKEN`, so its runs wait for a person.")
     if rebuilt:
         out += ["- [ ] Read the diff. The changes under `official-templates/` were written by an AI agent.",
-                f"- [ ] Start the checks: push to `{branch}`, or close and reopen this PR. It was opened with "
-                "`GITHUB_TOKEN`, which starts no workflows.",
+                start,
                 f"- [ ] The builds of {', '.join(rebuilt)} pass. "
                 + ("Their Grype step fails if a removed rule is still needed."
                    if not report_only else
@@ -512,8 +513,7 @@ def pr_text(
                    f"needed; {', '.join(report_only)} only report, so rules that match only there were kept."),
                 "- [ ] Anything listed under \"For the reviewer\" above is checked."]
     else:
-        out += [f"- [ ] Start the checks: push to `{branch}`, or close and reopen this PR. It was opened with "
-                "`GITHUB_TOKEN`, which starts no workflows.",
+        out += [start,
                 "- [ ] Only `ignore.yaml` changes, so no image is rebuilt: the audit run below is the evidence."]
     out.append("")
     if notes.strip():

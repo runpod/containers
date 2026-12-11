@@ -393,9 +393,10 @@ jobs:
           config_from="$(git rev-parse HEAD)"
           git fetch --quiet origin "$BRANCH"
           git checkout --force --quiet -B "$BRANCH" FETCH_HEAD
-          # The base publish applies the patch to: the branch with develop
-          # merged in. Without it, develop changing the same lines makes the
-          # patch fail to apply there.
+          # Publish brings the branch up to develop (rebased, or squashed when
+          # that conflicts) before applying the patch; merging gives the agent
+          # the same tree. Without it, develop changing the same lines makes
+          # the patch fail to apply there.
           # On a conflict, publish closes the PR and starts over from develop:
           # work from develop too, so the patch fits there.
           if ! git -c user.name=grype-ignore-audit -c user.email=noreply@github.com \
