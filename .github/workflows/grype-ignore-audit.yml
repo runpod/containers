@@ -48,7 +48,7 @@ permissions: {}
 
 env:
   PR_REVIEWER: bohdankanarskyi-runpod
-  # TEST HARNESS: a PR into test/grype-ignore-audit-e2e acts like the weekly schedule.
+  # TEST HARNESS (trigger): a PR into test/grype-ignore-audit-e2e acts like the weekly schedule.
   LABEL: grype-ignore-audit-test
   BRANCH: grype-ignore-audit-test/weekly
   BASE: test/grype-ignore-audit-e2e
