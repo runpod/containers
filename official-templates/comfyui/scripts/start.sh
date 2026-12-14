@@ -410,12 +410,46 @@ comfyui_core_present() {
         && [ -d "$COMFYUI_DIR/comfy_extras" ]
 }
 
+# A Global Volume (geesefs, seen from the pod's user namespace) refuses chmod,
+# chown and setting times with EPERM, while creating and writing files works.
+workspace_keeps_modes() {
+    local probe status=0
+    mkdir -p /workspace/runpod-slim
+    probe=$(mktemp /workspace/runpod-slim/.mode-probe.XXXXXX 2>/dev/null) || return 0
+    chmod 644 "$probe" 2>/dev/null || status=1
+    rm -f "$probe"
+    return $status
+}
+
+# rsync into the workspace. Where modes are refused, rsync, cp and tar all fail
+# on the mode change after the file is written, so there only those errors are
+# dropped; any other error still fails the copy.
+rsync_to_workspace() {
+    if [ "$WORKSPACE_KEEPS_MODES" = 1 ]; then
+        rsync -a "$@"
+        return
+    fi
+    local log rc=0 other
+    log=$(mktemp)
+    rsync -rl "$@" 2> "$log" || rc=$?
+    other=$(grep -v -e '^rsync: \[[a-z]*\] failed to set permissions on ' \
+        -e '^rsync error: some files/attrs were not transferred ' "$log" || true)
+    rm -f "$log"
+    if [ -n "$other" ]; then
+        echo "$other" >&2
+    fi
+    if [ "$rc" = 23 ] && [ -z "$other" ]; then
+        return 0
+    fi
+    return "$rc"
+}
+
 # Kept apart from upgrade_comfyui_if_needed so the whole sync, several minutes
 # of it on a network volume, can run as one step under a heartbeat.
 sync_comfyui_from_baked() {
     # Sync ComfyUI core and remove files that no longer exist in the new
     # release. Excluded paths belong to the user or are managed separately.
-    rsync -a --delete \
+    rsync_to_workspace --delete \
         --exclude="/$BUNDLE_VERSION_FILE" \
         --exclude="/.venv*" \
         --exclude="/models" \
@@ -430,7 +464,7 @@ sync_comfyui_from_baked() {
 
     # Update files located directly under custom_nodes without deleting
     # user-provided files or directories.
-    rsync -a --exclude="*/" \
+    rsync_to_workspace --exclude="*/" \
         "$BAKED_COMFYUI_DIR/custom_nodes/" "$COMFYUI_DIR/custom_nodes/"
 
     # Image-managed nodes are pinned with the image and must be upgraded.
@@ -439,7 +473,7 @@ sync_comfyui_from_baked() {
     for node in "${BAKED_NODES[@]}"; do
         if [ -d "$BAKED_COMFYUI_DIR/custom_nodes/$node" ]; then
             mkdir -p "$COMFYUI_DIR/custom_nodes/$node"
-            rsync -a --delete \
+            rsync_to_workspace --delete \
                 "$BAKED_COMFYUI_DIR/custom_nodes/$node/" \
                 "$COMFYUI_DIR/custom_nodes/$node/"
         fi
@@ -482,7 +516,7 @@ upgrade_comfyui_if_needed() {
 
     # Write the manifest only after every sync succeeds. An interrupted
     # migration is retried on the next container start.
-    cp "$baked_manifest" "${installed_manifest}.tmp"
+    cat "$baked_manifest" > "${installed_manifest}.tmp"
     mv "${installed_manifest}.tmp" "$installed_manifest"
     echo "ComfyUI workspace upgraded successfully in $((SECONDS - started))s"
 }
@@ -492,6 +526,8 @@ upgrade_comfyui_if_needed() {
 # is a move between variants, not a fresh volume.
 find_previous_venv() {
     local candidate found=""
+    # No venv can be built on such a volume, so there is none to carry over.
+    [ "$WORKSPACE_KEEPS_MODES" = 1 ] || return 0
     for candidate in "$COMFYUI_DIR"/.venv "$COMFYUI_DIR"/.venv-cu*; do
         case "$candidate" in
             "$VENV_DIR" | *.bak* | *.broken*) continue ;;
@@ -724,6 +760,31 @@ reinstall_user_node_deps() {
     fi
     echo "Delete it to free volume space:"
     echo "  rm -rf $previous"
+}
+
+# For a venv on container disk, rebuilt on every start: the user nodes on the
+# volume would otherwise come up without their dependencies.
+install_user_node_reqs() {
+    local req node count=0 started=$SECONDS
+    local req_args=()
+    for req in "$COMFYUI_DIR"/custom_nodes/*/requirements.txt; do
+        [ -f "$req" ] || continue
+        node=$(basename "$(dirname "$req")")
+        case " ${DEP_SKIP_NODES[*]} " in
+            *" $node "*) continue ;;
+        esac
+        req_args+=(-r "$req")
+        count=$((count + 1))
+    done
+    [ "$count" != "0" ] || return 0
+    echo "Installing requirements of $count user nodes into $VENV_DIR"
+    if run_with_heartbeat "still installing" \
+        python -m pip install --quiet "${req_args[@]}"; then
+        echo "Done in $((SECONDS - started))s."
+    else
+        echo "WARNING: some custom node requirements did not install (see above);"
+        echo "  ComfyUI starts anyway, and those nodes may fail to load."
+    fi
 }
 
 # The venv has no pip of its own, so a bare `pip` would resolve to
@@ -1294,6 +1355,20 @@ if [ ! -f "$ARGS_FILE" ]; then
     echo "Created empty ComfyUI arguments file at $ARGS_FILE"
 fi
 
+WORKSPACE_KEEPS_MODES=1
+if ! workspace_keeps_modes; then
+    WORKSPACE_KEEPS_MODES=0
+    # pip and venv set file modes, so the venv cannot live on the volume.
+    VENV_DIR="/opt/comfyui-venvs/$VENV_NAME"
+    echo "============================================="
+    echo "  /workspace does not keep file permissions (a Global Volume)."
+    echo "  ComfyUI, models and outputs stay on the volume. The Python"
+    echo "  environment is built on container disk at $VENV_DIR"
+    echo "  on every start, with your custom nodes' requirements."
+    echo "  Packages installed by hand with pip are not kept across restarts."
+    echo "============================================="
+fi
+
 upgrade_comfyui_if_needed
 
 # Migrate old CUDA 12.4 venv to cu128. Only the image that owns .venv-cu128
@@ -1375,7 +1450,7 @@ if [ ! -d "$COMFYUI_DIR" ] || ! venv_is_usable; then
         COPY_STARTED=$SECONDS
         mkdir -p "${COMFYUI_DIR}.incomplete"
         run_with_heartbeat "still copying" \
-            rsync -a --delete "$BAKED_COMFYUI_DIR/" "${COMFYUI_DIR}.incomplete/"
+            rsync_to_workspace --delete "$BAKED_COMFYUI_DIR/" "${COMFYUI_DIR}.incomplete/"
         mv "${COMFYUI_DIR}.incomplete" "$COMFYUI_DIR"
         echo "ComfyUI copied to workspace in $((SECONDS - COPY_STARTED))s"
     fi
@@ -1406,6 +1481,7 @@ if [ ! -d "$COMFYUI_DIR" ] || ! venv_is_usable; then
         # exceed ComfyUI-Manager's probe timeout. --system-site-packages keeps
         # it importable, and installs still land in this venv via sys.prefix.
         python3.12 -m venv --system-site-packages --without-pip "$VENV_DIR" || true
+        VENV_CREATED=1
         # Keep SSH/Jupyter/FileBrowser reachable instead of crash-looping on a
         # bare `source: No such file or directory`.
         if ! venv_has_activate; then
@@ -1431,6 +1507,8 @@ echo "Using ComfyUI installation at $COMFYUI_DIR"
 # After activation, so the reinstalled packages land in the venv we just made.
 if [ -n "${PREVIOUS_VENV:-}" ]; then
     reinstall_user_node_deps "$PREVIOUS_VENV"
+elif [ "$WORKSPACE_KEEPS_MODES" = 0 ] && [ "${VENV_CREATED:-0}" = 1 ]; then
+    install_user_node_reqs
 fi
 
 create_pip_shim
@@ -1561,7 +1639,7 @@ fi
 
 echo "  SSH, JupyterLab and FileBrowser stay up. ComfyUI is not restarted"
 echo "  automatically; to start it again in this pod:"
-echo "    cd $COMFYUI_DIR && source $VENV_NAME/bin/activate"
+echo "    cd $COMFYUI_DIR && source $VENV_DIR/bin/activate"
 echo "    python main.py ${COMFY_ARGS[*]}"
 echo "============================================="
 
