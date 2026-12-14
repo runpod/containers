@@ -11,7 +11,7 @@ variable "COMFYUI_VERSIONS" {
   ]
 }
 variable "KJNODES_SHA" {
-  default = "a0fc6e47bdb6" # 2026-12-06
+  default = "2a64f592a9b2" # 2026-12-09
 }
 # Held: upstream rewrote Civicomfy on 2026-12-04 and patches/civicomfy.patch
 # does not apply to it. Port the patch before moving this pin.
@@ -25,10 +25,10 @@ variable "RUNPODDIRECT_SHA" {
 # FileBrowser Quantum (gtsteffaniak/filebrowser) release tag and the sha256 of
 # its linux-amd64-filebrowser asset. Same pin as the filebrowser family.
 variable "FILEBROWSER_VERSION" {
-  default = "v2.0.1-stable"
+  default = "v2.1.0-stable"
 }
 variable "FILEBROWSER_SHA256" {
-  default = "42df10b6f2fcd4db17a53f64a9449e677a528164002fd13b050d348d7c477517"
+  default = "d63373fdb96c0b466f28a06a87bf4694c78c59cbe1830f8b36b091c9e367687a"
 }
 
 # The 13.2 and 13.3 images are the only ones on the newer stack: the cu132
