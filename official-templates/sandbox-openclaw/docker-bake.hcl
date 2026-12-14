@@ -6,13 +6,13 @@
 # CVEs), and its only benefit is skipping a one-off install at first use.
 
 variable "OPENCLAW_VERSION" {
-  default = "2026.12.3"
+  default = "2026.12.10"
 }
 
 variable "OPENCLAW_DIGEST" {
   # Pinned alongside the version so the tag we publish and the bits we build
   # on can never drift apart.
-  default = "sha256:616206e47b0fece695b883035b9720ac990a33e17d8df9f9aa9d0fbeaf82b45c"
+  default = "sha256:83932ec7d86b351263a7670bc2bb15614afbbefcfde7d77dc8189e481ab73e22"
 }
 
 group "default" {
