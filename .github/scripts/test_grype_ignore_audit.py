@@ -254,6 +254,26 @@ check("trailing punctuation on a carried version",
                    previous("k3s-node runc v1.6.0", "### k3s-node: runc v1.4.4 -> v1.6.0.\nwhy"))[1],
       "### k3s-node: runc v1.4.4 -> v1.6.0.\nwhy")
 
+
+# Carried text with no family sections, or prose before them, expires too.
+prose = "Bumped k3s to v1.37.3+k3s1 for the stdlib CVEs."
+check("carried prose-only body goes with its summary",
+      current_text("k3s-node k3s v1.37.3+k3s1", prose, ["k3s-node"], "unrelated",
+                   previous("k3s-node k3s v1.37.3+k3s1", prose)), ("", ""))
+check("carried prose-only body stays while its summary does",
+      current_text("k3s-node k3s v1.37.3+k3s1", prose, ["k3s-node"], "v1.37.3+k3s1",
+                   previous("k3s-node k3s v1.37.3+k3s1", prose)), ("k3s-node k3s v1.37.3+k3s1", prose))
+lead = "Intro line.\n\n" + two
+check("prose before the sections goes with them",
+      current_text(two_summary, lead, ["k3s-node"], "unrelated", previous(two_summary, lead)), ("", ""))
+only_reviewer = "### For the reviewer\ncheck a node"
+check("a carried body with only reviewer notes goes with its summary",
+      current_text("k3s-node runc v1.6.0", only_reviewer, ["k3s-node"], "unrelated",
+                   previous("k3s-node runc v1.6.0", only_reviewer)), ("", ""))
+t = pr_text(SAMPLE, prune(SAMPLE, {OPENSSL}), audit, [], {}, previous(two_summary, two), "", "u", "b")
+check("nothing rebuilt: no Fixes section under 'No image changes'",
+      ("No image changes." in t["body"], "## Fixes" in t["body"], t["title"].startswith("chore:")), (True, False, True))
+
 # gating_families: only build jobs whose Grype step fails the build prove a deletion.
 g = gating_families()
 check("report-only families do not prove", {"pytorch-cluster", "ray-cluster"} & g, set())

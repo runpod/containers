@@ -321,7 +321,13 @@ jobs:
             --pruned "${RUNNER_TEMP}/report/ignore.yaml" \
             --summary "${RUNNER_TEMP}/report/summary.md" \
             --json "${RUNNER_TEMP}/report/audit.json"
-          echo "complete=$(jq -r .complete "${RUNNER_TEMP}/report/audit.json")" >> "$GITHUB_OUTPUT"
+          complete="$(jq -r .complete "${RUNNER_TEMP}/report/audit.json")"
+          echo "complete=${complete}" >> "$GITHUB_OUTPUT"
+          # Only when nothing will be published: then the scan table is what
+          # says why. A complete run's result is the PR itself.
+          if [ "$complete" != "true" ]; then
+            cat "${RUNNER_TEMP}/report/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Upload the report
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -486,6 +492,18 @@ jobs:
           fi
           git add -u -- official-templates/ .github/actions/grype/ignore.yaml
           git diff --no-ext-diff --cached --binary -- official-templates/ .github/actions/grype/ignore.yaml > "$out/changes.patch"
+          # As in staleness-scraper.yml: the agent never said how it went.
+          # Changed files are evidence enough that it ran; no changes at all
+          # means there is no evidence it ran, most likely because nothing it
+          # reached for was permitted.
+          if [ "$(cat "$out/status")" = "unknown" ]; then
+            if [ -s "$out/changes.patch" ]; then
+              echo "::warning::changed files but never confirmed a status; publishing anyway"
+              echo "ok" > "$out/status"
+            else
+              echo "failed: no status and no changes; the agent's tools may be misconfigured" > "$out/status"
+            fi
+          fi
 
       - name: Upload the result
         if: always()

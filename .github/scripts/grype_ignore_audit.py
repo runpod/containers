@@ -439,9 +439,14 @@ def current_text(
     its new version is among the diff's added lines (`added`). This run's own
     text is not version-checked: the agent just made that change, and a pin
     can be written differently (a commit SHA). Sections that name no family
-    (`### For the reviewer`) stay while any family section does.
+    (`### For the reviewer`, prose before the first heading) stay while any
+    family section does. With nothing rebuilt, no agent text is kept; a body
+    carried over whole with no family sections goes once no summary part
+    survives.
     """
     keep = set(rebuilt)
+    if not keep:
+        return "", ""
     old = agent_text(carried) if carried else {"summary": "", "body": ""}
     old_bumps = {f"{p.partition(' ')[0]} {b}" for p in old["summary"].split("; ") for b in p.partition(" ")[2].split(" and ")}
     old_headings = {line.strip() for line in old["body"].splitlines() if line.startswith("### ")}
@@ -467,12 +472,13 @@ def current_text(
                                        or landed(new_version.group(1), added))
 
     starts = [m.start() for m in re.finditer(r"^### ", fixes, re.M)]
-    if not starts:
-        return summary, fixes
-    parts = [fixes[:starts[0]]] + [fixes[a:b] for a, b in zip(starts, starts[1:] + [len(fixes)])]
+    parts = [fixes[:starts[0]]] + [fixes[a:b] for a, b in zip(starts, starts[1:] + [len(fixes)])] if starts \
+        else [fixes]
     family_parts = [p for p in parts[1:] if FAMILY_HEADING_RE.match(p)]
     if family_parts and not any(kept_section(p) for p in family_parts):
-        return summary, ""
+        return "", ""
+    if not family_parts and not summary and old["body"] and fixes.strip() == old["body"].strip():
+        return "", ""
     return summary, "".join(p for p in parts if kept_section(p)).strip()
 
 
