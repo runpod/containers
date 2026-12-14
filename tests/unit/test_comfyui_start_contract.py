@@ -346,8 +346,6 @@ class ManagerSecurity(Sandbox):
         self.assertFalse((self.work / "ComfyUI/user/__manager/config.ini").exists())
 
 
-# Records the config FileBrowser was started with and whether it got the
-# admin password, never the password itself.
 MODE_ERRORS = (
     'rsync: [generator] failed to set permissions on "/w/x": Operation not permitted (1)\n'
     'rsync: [receiver] failed to set permissions on "/w/y": Operation not permitted (1)\n'
@@ -466,6 +464,8 @@ class GlobalVolume(Sandbox):
         self.assertFalse(log.exists())
 
 
+# Records the config FileBrowser was started with and whether it got the
+# admin password, never the password itself.
 FAKE_FILEBROWSER = """#!/bin/bash
 {
   echo "ARGS=$*"

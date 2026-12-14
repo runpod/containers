@@ -423,7 +423,9 @@ workspace_keeps_modes() {
 
 # rsync into the workspace. Where modes are refused, rsync, cp and tar all fail
 # on the mode change after the file is written, so there only those errors are
-# dropped; any other error still fails the copy.
+# dropped; any other error still fails the copy. No -t: setting times is
+# refused there too, so files keep their copy time and the next bundle upgrade
+# re-copies all of ComfyUI, as long as the first-time setup.
 rsync_to_workspace() {
     if [ "$WORKSPACE_KEEPS_MODES" = 1 ]; then
         rsync -a "$@"
@@ -1371,8 +1373,9 @@ if ! workspace_keeps_modes; then
     echo "  /workspace does not keep file permissions (a Global Volume)."
     echo "  ComfyUI, models and outputs stay on the volume. The Python"
     echo "  environment is built on container disk at $VENV_DIR"
-    echo "  on every start, with your custom nodes' requirements."
-    echo "  Packages installed by hand with pip are not kept across restarts."
+    echo "  on every start, with your custom nodes' requirements.txt."
+    echo "  Not kept across restarts: packages installed by hand with pip, and"
+    echo "  what a node's install.py installed. Reinstall those after a restart."
     echo "============================================="
 fi
 
