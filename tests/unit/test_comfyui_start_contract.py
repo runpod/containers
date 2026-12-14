@@ -346,6 +346,124 @@ class ManagerSecurity(Sandbox):
         self.assertFalse((self.work / "ComfyUI/user/__manager/config.ini").exists())
 
 
+MODE_ERRORS = (
+    'rsync: [generator] failed to set permissions on "/w/x": Operation not permitted (1)\n'
+    'rsync: [receiver] failed to set permissions on "/w/y": Operation not permitted (1)\n'
+)
+RSYNC_SUMMARY = (
+    "rsync error: some files/attrs were not transferred (see previous errors) "
+    "(code 23) at main.c(1381) [sender=3.2.8]\n"
+)
+
+
+class GlobalVolume(Sandbox):
+    """A Global Volume refuses chmod, chown and setting times in the pod, and
+    every copy tool fails on the mode change after writing the file. Copies
+    into the workspace may drop those errors there and no others, and the venv
+    has to live off the volume."""
+
+    def fake(self, name: str, body: str) -> None:
+        (self.bin / name).write_text(f"#!/bin/bash\n{body}\n")
+        (self.bin / name).chmod(0o755)
+
+    def rsync(self, keeps_modes: int, stderr: str, rc: int) -> tuple[subprocess.CompletedProcess, str]:
+        log = self.work / "rsync.log"
+        (self.work / "stderr").write_text(stderr)
+        self.fake("rsync", f'echo "$*" >> {log}\ncat {self.work / "stderr"} >&2\nexit {rc}')
+        result = self.run_bash(
+            function("rsync_to_workspace")
+            + f"\nWORKSPACE_KEEPS_MODES={keeps_modes}\nrsync_to_workspace --delete a/ b/", {})
+        return result, log.read_text()
+
+    def test_mode_errors_alone_pass_where_modes_are_refused(self) -> None:
+        result, args = self.rsync(0, MODE_ERRORS + RSYNC_SUMMARY, 23)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(args.strip(), "-rl --delete a/ b/")
+
+    def test_any_other_error_still_fails_the_copy(self) -> None:
+        other = 'rsync: [receiver] write failed on "/w/z": No space left on device (28)\n'
+        result, _ = self.rsync(0, MODE_ERRORS + other + RSYNC_SUMMARY, 23)
+        self.assertEqual(result.returncode, 23)
+        self.assertIn("No space left on device", result.stderr)
+        self.assertNotIn("failed to set permissions", result.stderr)
+
+    def test_other_exit_codes_pass_through(self) -> None:
+        result, _ = self.rsync(0, "rsync: connection unexpectedly closed\n", 12)
+        self.assertEqual(result.returncode, 12)
+        result, _ = self.rsync(0, "", 0)
+        self.assertEqual(result.returncode, 0)
+
+    def test_volumes_that_keep_modes_copy_as_before(self) -> None:
+        result, args = self.rsync(1, MODE_ERRORS + RSYNC_SUMMARY, 23)
+        self.assertEqual(result.returncode, 23)
+        self.assertEqual(args.strip(), "-a --delete a/ b/")
+
+    def keeps_modes(self, chmod_rc: int, mktemp_rc: int = 0) -> int:
+        self.fake("mkdir", "exit 0")
+        self.fake("mktemp", f"[ {mktemp_rc} = 0 ] || exit {mktemp_rc}\necho {self.work / 'probe'}")
+        self.fake("chmod", f"exit {chmod_rc}")
+        return self.run_bash(
+            function("workspace_keeps_modes") + "\nworkspace_keeps_modes", {}).returncode
+
+    def test_probe_detects_a_volume_that_refuses_chmod(self) -> None:
+        self.assertEqual(self.keeps_modes(chmod_rc=0), 0)
+        self.assertEqual(self.keeps_modes(chmod_rc=1), 1)
+
+    def test_probe_that_cannot_create_a_file_keeps_the_old_path(self) -> None:
+        self.assertEqual(self.keeps_modes(chmod_rc=1, mktemp_rc=1), 0)
+
+    def test_venv_moves_off_the_volume_before_any_setup(self) -> None:
+        text = SCRIPT.read_text()
+        switch = re.search(r"^if ! workspace_keeps_modes; then\n(.*?)^fi$", text, re.S | re.M)
+        self.assertIsNotNone(switch, "the Global Volume switch is gone")
+        venv = re.search(r'^\s*VENV_DIR="([^"]*)"', switch.group(1), re.M)
+        self.assertIsNotNone(venv, "the switch no longer moves VENV_DIR")
+        self.assertFalse(venv.group(1).startswith("/workspace"), venv.group(1))
+        self.assertLess(switch.start(), text.index("\nupgrade_comfyui_if_needed\n"))
+        self.assertLess(switch.start(), text.index("PREVIOUS_VENV=$(find_previous_venv)"))
+
+    def install_reqs(self, combined_rc: int) -> tuple[list[str], str]:
+        log = self.work / "python.log"
+        self.fake("python", f'echo "$*" >> {log}\n'
+                  f'[ "$(grep -o -- " -r " <<< " $* " | wc -l)" -gt 1 ] && exit {combined_rc}\nexit 0')
+        nodes = self.work / "ComfyUI" / "custom_nodes"
+        for node in ("user-a", "user-b", "ComfyUI-KJNodes"):
+            (nodes / node).mkdir(parents=True)
+            (nodes / node / "requirements.txt").write_text(f"{node}-dep\n")
+        result = self.run_bash(
+            constants("BAKED_NODES", "DEP_SKIP_NODES")
+            + 'run_with_heartbeat() { shift; "$@"; }\n'
+            + function("install_user_node_reqs") + "\ninstall_user_node_reqs",
+            {"COMFYUI_DIR": str(self.work / "ComfyUI"), "VENV_DIR": "/opt/venv"})
+        calls = log.read_text().splitlines() if log.exists() else []
+        return calls, result.stdout + result.stderr
+
+    def test_user_node_reqs_install_in_one_pass(self) -> None:
+        calls, _ = self.install_reqs(combined_rc=0)
+        self.assertEqual(len(calls), 1, calls)
+        self.assertIn("user-a/requirements.txt", calls[0])
+        self.assertIn("user-b/requirements.txt", calls[0])
+        self.assertNotIn("ComfyUI-KJNodes", calls[0])
+
+    def test_a_failed_pass_falls_back_to_node_by_node(self) -> None:
+        calls, out = self.install_reqs(combined_rc=1)
+        self.assertEqual(len(calls), 3, calls)
+        self.assertTrue(calls[1].endswith("user-a/requirements.txt"), calls)
+        self.assertTrue(calls[2].endswith("user-b/requirements.txt"), calls)
+        self.assertIn("node by node", out)
+
+    def test_no_user_nodes_means_no_install(self) -> None:
+        log = self.work / "python.log"
+        self.fake("python", f'echo "$*" >> {log}')
+        (self.work / "ComfyUI" / "custom_nodes").mkdir(parents=True)
+        self.run_bash(
+            constants("BAKED_NODES", "DEP_SKIP_NODES")
+            + function("install_user_node_reqs") + "\ninstall_user_node_reqs",
+            {"COMFYUI_DIR": str(self.work / "ComfyUI")})
+        self.assertFalse(log.exists())
+
+
 # Records the config FileBrowser was started with and whether it got the
 # admin password, never the password itself.
 FAKE_FILEBROWSER = """#!/bin/bash

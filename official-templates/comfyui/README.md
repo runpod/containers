@@ -88,6 +88,18 @@ URL or path are dropped; node requirements get rebuilt for the new tag, and the
 startup log prints the command listing hand-installed ones to reinstall. The
 old venv is kept so you can go back; delete it to free space.
 
+On a Global Volume, `/workspace` does not keep file permissions, so the venv
+can't live there. ComfyUI, models and outputs stay on the volume, and the venv
+is built on container disk at `/opt/comfyui-venvs/` on every start, with your
+custom nodes' `requirements.txt`. Packages you install by hand with `pip`, and
+whatever a node's `install.py` installs, are not kept across restarts there:
+those nodes come back without their dependencies until you reinstall them.
+Each new image tag copies all of ComfyUI to the volume again, as long as the
+first start. Git also refuses repos on a Global Volume, so
+updating ComfyUI from ComfyUI-Manager and installing nodes from a git URL fail,
+and some custom nodes that copy files on start fail to load. Install nodes from
+the registry in ComfyUI-Manager, or use a network volume if you need these.
+
 If you restore `/workspace` from your own snapshot rather than a network
 volume, take it after one start on the new tag, or every pod repeats the
 migration.
