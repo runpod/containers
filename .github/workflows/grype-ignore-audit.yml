@@ -421,6 +421,7 @@ jobs:
         run: |
           # Only what the agent acts on: rules that still match something.
           jq '{gating, quiet}' "$REPORT/audit.json" > /tmp/grype-audit.json
+          cp /tmp/grype-fix-pr.json "${RUNNER_TEMP}/pr.prefilled.json"
           printf '(nothing to report)\n' > /tmp/grype-fix-notes.md
           printf 'unknown\n' > /tmp/grype-fix-status
 
@@ -497,7 +498,9 @@ jobs:
           # means there is no evidence it ran, most likely because nothing it
           # reached for was permitted.
           if [ "$(cat "$out/status")" = "unknown" ]; then
-            if [ -s "$out/changes.patch" ]; then
+            if [ -s "$out/changes.patch" ] && cmp -s /tmp/grype-fix-pr.json "${RUNNER_TEMP}/pr.prefilled.json"; then
+              echo "failed: changed files but never described them in the PR text" > "$out/status"
+            elif [ -s "$out/changes.patch" ]; then
               echo "::warning::changed files but never confirmed a status; publishing anyway"
               echo "ok" > "$out/status"
             else
