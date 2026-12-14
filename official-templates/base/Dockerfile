@@ -307,8 +307,8 @@ RUN [[ -n "$RP_SKIP_PYTHON" ]] && exit 0; \
     done;
 
 # Install pip via verified get-pip.py
-ARG GET_PIP_COMMIT=03f582d4710047617da50bd36a871b596e651363 # 26.3
-ARG GET_PIP_SHA256=f7654c5589318e1d0789575b2586ce76937eb9943602adda8b15b3be3aa0dac3
+ARG GET_PIP_COMMIT=9edf34e63c97ae4e17aa160eee12e31269daa4b4 # 26.3.1
+ARG GET_PIP_SHA256=5e94c07a6edd97b0253953e677990add4f01a9ae5a56ee3ff00fbfa17156985f
 RUN [[ -n "$RP_SKIP_PYTHON" ]] && exit 0; \
     curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/get-pip.py \
         "https://raw.githubusercontent.com/pypa/get-pip/${GET_PIP_COMMIT}/public/get-pip.py" && \
