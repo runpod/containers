@@ -32,6 +32,7 @@ jobs:
   reply-check:
     if: >-
       github.event_name == 'pull_request_review_comment' &&
+      github.event.pull_request.state == 'open' &&
       github.event.comment.in_reply_to_id &&
       github.event.comment.user.type != 'Bot' &&
       (github.event.comment.user.login == github.event.pull_request.user.login ||
@@ -63,6 +64,7 @@ jobs:
     if: >-
       !cancelled() &&
       (github.event_name == 'pull_request' || needs.reply-check.outputs.bot-thread == 'true') &&
+      github.event.pull_request.state == 'open' &&
       github.event.pull_request.draft == false &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.user.login != 'dependabot[bot]' &&
@@ -124,6 +126,8 @@ jobs:
       # comments are passed: the repo is public, and anyone else could steer
       # the review through a reply. Fetched here rather than giving Claude
       # `gh api`, and GraphQL because REST has no resolved/outdated state.
+      # Per thread: the opener, to tell the bot's threads apart, and the latest
+      # replies, so the reply that triggered this run is always included.
       - name: Load earlier review threads
         id: threads
         env:
@@ -142,8 +146,11 @@ jobs:
                   reviewThreads(first: 100) {
                     nodes {
                       isResolved isOutdated path line originalLine
-                      comments(first: 10) {
-                        nodes { author { login } authorAssociation body }
+                      opener: comments(first: 1) {
+                        nodes { id author { login } body }
+                      }
+                      latest: comments(last: 9) {
+                        nodes { id author { login } authorAssociation body }
                       }
                     }
                   }
@@ -160,10 +167,12 @@ jobs:
             def flat($n): .body | gsub("\\s+"; " ") | .[0:$n];'
           list="$(jq -r --arg author "$PR_AUTHOR" "$defs"'
             .data.repository.pullRequest.reviewThreads.nodes[]
-            | select(.comments.nodes[0].author.login // "" | test("^github-actions"))
+            | .opener.nodes[0] as $op
+            | select($op.author.login // "" | test("^github-actions"))
             | (if .isResolved then "resolved" elif .isOutdated then "outdated" else "open" end) as $s
-            | "- [\($s)] \(.path):\(.line // .originalLine // "?") \(.comments.nodes[0] | flat(400))",
-              (.comments.nodes[1:][] | select(trusted) | "  - reply by @\(.author.login): \(flat(500))")' "$json")"
+            | "- [\($s)] \(.path):\(.line // .originalLine // "?") \($op | flat(400))",
+              (.latest.nodes[] | select(.id != $op.id and trusted)
+                | "  - reply by @\(.author.login): \(flat(500))")' "$json")"
           comments="$(jq -r --arg author "$PR_AUTHOR" "$defs"'
             .data.repository.pullRequest.comments.nodes[]
             | select(trusted)
@@ -173,15 +182,23 @@ jobs:
             "maintainer PR comments: $(printf '%s' "$comments" | grep -c . || true)"
           # The action passes the whole prompt as one env var, and Linux
           # rejects a single env string over 128 KiB. Keep the first threads
-          # and the latest PR comments; iconv drops a UTF-8 char cut in half.
+          # and the latest PR comments, with the marker on the side that was
+          # cut. iconv drops a UTF-8 char cut in half; the tail side also drops
+          # its first line, which starts mid-comment.
           cap() {
             local text="$1" bytes="$2" end="$3"
-            if (( $(printf '%s' "$text" | wc -c) > bytes )); then
-              echo "::warning::Earlier review context over $bytes bytes, truncated" >&2
-              printf '%s' "$text" | "$end" -c "$bytes" | { iconv -f UTF-8 -t UTF-8 -c 2>/dev/null || true; }
+            if (( $(printf '%s' "$text" | wc -c) <= bytes )); then
+              printf '%s' "$text"
+              return
+            fi
+            echo "::warning::Earlier review context over $bytes bytes, truncated" >&2
+            utf8() { iconv -f UTF-8 -t UTF-8 -c 2>/dev/null || true; }
+            if [[ "$end" == head ]]; then
+              printf '%s' "$text" | head -c "$bytes" | utf8
               printf '\n[truncated]'
             else
-              printf '%s' "$text"
+              printf '[truncated: older comments]\n'
+              printf '%s' "$text" | tail -c "$bytes" | utf8 | sed 1d
             fi
           }
           list="$(cap "$list" 60000 head)"

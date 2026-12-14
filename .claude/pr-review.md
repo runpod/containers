@@ -197,10 +197,11 @@ breaking change (needs `!` / `BREAKING CHANGE:`) when users must act.
     do not count.
   - **Findings** by severity, one line each, with the file:line. Cover all
     findings that still apply, including open and outdated ones from earlier
-    runs; leave out resolved threads unless the push reintroduced the problem.
-    List earlier findings that the latest push fixed under **Fixed since last
-    review**, and acknowledged ones under **Acknowledged by author**, each with
-    the reason in a few words.
+    runs; leave out resolved threads unless the push reintroduced the problem,
+    and acknowledged ones, even when their thread is still open.
+  - **Fixed since last review:** earlier findings that the latest push fixed.
+  - **Acknowledged by author:** acknowledged findings, listed only here, each
+    with the reason in a few words.
   - **Risk to current users:** `none` / `low` / `high`. Unless `none`, say who is
     affected (which images and tags, which setups), what they will see, and what
     they or we must do (migration step, README or changelog note, `!` in the
