@@ -765,26 +765,33 @@ reinstall_user_node_deps() {
 # For a venv on container disk, rebuilt on every start: the user nodes on the
 # volume would otherwise come up without their dependencies.
 install_user_node_reqs() {
-    local req node count=0 started=$SECONDS
-    local req_args=()
+    local req node i count started=$SECONDS
+    local reqs=() nodes=() req_args=()
     for req in "$COMFYUI_DIR"/custom_nodes/*/requirements.txt; do
         [ -f "$req" ] || continue
         node=$(basename "$(dirname "$req")")
         case " ${DEP_SKIP_NODES[*]} " in
             *" $node "*) continue ;;
         esac
+        reqs+=("$req")
+        nodes+=("$node")
         req_args+=(-r "$req")
-        count=$((count + 1))
     done
+    count=${#reqs[@]}
     [ "$count" != "0" ] || return 0
     echo "Installing requirements of $count user nodes into $VENV_DIR"
     if run_with_heartbeat "still installing" \
         python -m pip install --quiet "${req_args[@]}"; then
         echo "Done in $((SECONDS - started))s."
-    else
-        echo "WARNING: some custom node requirements did not install (see above);"
-        echo "  ComfyUI starts anyway, and those nodes may fail to load."
+        return 0
     fi
+    # One conflicting requirement fails the combined resolve for every node.
+    echo "One pass did not complete; installing node by node instead."
+    for i in "${!reqs[@]}"; do
+        echo "[$((i + 1))] ${nodes[$i]}"
+        python -m pip install -r "${reqs[$i]}" 2>&1 | grep -E "^(Successfully|ERROR)" || true
+    done
+    echo "Done — $count user nodes processed in $((SECONDS - started))s."
 }
 
 # The venv has no pip of its own, so a bare `pip` would resolve to
