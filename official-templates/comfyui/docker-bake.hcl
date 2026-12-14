@@ -13,10 +13,9 @@ variable "COMFYUI_VERSIONS" {
 variable "KJNODES_SHA" {
   default = "a0fc6e47bdb6" # 2026-12-06
 }
-# Held: upstream rewrote Civicomfy on 2026-12-04 and patches/civicomfy.patch
-# does not apply to it. Port the patch before moving this pin.
+# Civicomfy v2.0.1
 variable "CIVICOMFY_SHA" {
-  default = "555e984bbcb0"
+  default = "3888cff0a147"
 }
 # ComfyUI-RunpodDirect v.1.0.13
 variable "RUNPODDIRECT_SHA" {
