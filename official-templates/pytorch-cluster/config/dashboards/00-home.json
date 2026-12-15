@@ -206,10 +206,10 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "count(DCGM_FI_DEV_CLOCKS_EVENT_REASONS != 0) or vector(0)"
+          "expr": "count(count by (hostname, gpu) (DCGM_EXP_CLOCK_EVENTS_COUNT{clock_event=~\"power_cap|hw_slowdown|sw_thermal|hw_thermal|hw_power_brake\"} > 0)) or vector(0)"
         }
       ],
-      "description": "GPUs clock-throttled (power/thermal/etc.) \u2014 real perf lost.",
+      "description": "GPUs clock-throttled by power or thermal limits in the last 5 min \u2014 real perf lost.",
       "gridPos": {
         "h": 4,
         "w": 3,
