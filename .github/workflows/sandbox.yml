@@ -159,7 +159,10 @@ jobs:
           say boot "tini -g -- sleep infinity"
           say size "$(( $(docker image inspect -f '{{.Size}}' "$IMAGE") / 1000000 )) MB"
 
-          docker run --rm "$IMAGE" bash -eo pipefail -c '
+          TAR_PIN=$(sed -n 's/^ARG TAR_DEB=tar_\(.*\)_amd64\.deb$/\1/p' official-templates/sandbox-ubuntu/Dockerfile)
+          [[ "$TAR_PIN" == 1.35+dfsg-3ubuntu0.* ]] || { echo "::error::unexpected TAR_DEB pin: '$TAR_PIN'"; exit 1; }
+
+          docker run --rm -e TAR_PIN="$TAR_PIN" "$IMAGE" bash -eo pipefail -c '
             say() { printf "  %-14s %s\n" "$1" "$2"; }
 
             test "$(id -un)" = user && test "$(id -u)" = 1000
@@ -186,7 +189,7 @@ jobs:
 
             # CI runs under runc, where either tar works, so the version is
             # the only thing that shows the openat2 pin is still in place.
-            test "$(dpkg-query -W -f=\${Version} tar)" = "1.35+dfsg-3ubuntu0.4"
+            test "$(dpkg-query -W -f=\${Version} tar)" = "$TAR_PIN"
             mkdir -p /tmp/t/a && echo hi > /tmp/t/a/f && tar -cf /tmp/t.tar -C /tmp t
             mkdir -p /tmp/out && tar -xf /tmp/t.tar -C /tmp/out && test "$(cat /tmp/out/t/a/f)" = hi
             say tar "$(dpkg-query -W -f=\${Version} tar) (24.04 build, pinned for openat2)"
