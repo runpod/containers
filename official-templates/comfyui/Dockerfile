@@ -172,7 +172,7 @@ RUN MANAGER_UTIL="$(python3.12 -c 'import importlib.util, os; print(os.path.join
 COPY manager-patches/ /tmp/manager-patches/
 RUN MANAGER_PKG="$(python3.12 -c 'import importlib.util, os; print(os.path.dirname(importlib.util.find_spec("comfyui_manager").origin))')" && \
     git -C "$MANAGER_PKG" apply --verbose -p1 /tmp/manager-patches/"${MANAGER_VERSION}"/*.patch && \
-    if grep -rn 'is_loopback_listener(' "$MANAGER_PKG" --include='*.py' | grep -v 'def is_loopback_listener('; then \
+    if grep -rnP --include='*.py' '(?<!def )is_loopback_listener\(' "$MANAGER_PKG"; then \
         echo "ComfyUI-Manager still lets a loopback listener through; review manager-patches/${MANAGER_VERSION}" >&2; exit 1; \
     fi && \
     python3.12 -m compileall -q "$MANAGER_PKG"
