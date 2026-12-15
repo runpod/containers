@@ -96,7 +96,12 @@ The dashboard's Metrics tab embeds Grafana from its own origin (8889), so on a R
 
 On the head, `/post_start.sh` adds a Prometheus `ray` job that discovers every node through the service-discovery file Ray maintains (`/tmp/ray/session_latest/prom_metrics_service_discovery.json`), so new or rejoined nodes are picked up without config changes. Grafana loads Ray's stock dashboards, which `ray start --head` generates for the installed Ray version, in a **Ray** folder alongside the inherited GPU/system dashboards and the Runpod Ray overview (`06-ray-cluster.json`). The Ray overview is Grafana's landing page; it leads with Ray's health, scheduling, object store and Serve metrics, and links to Ray's stock dashboards and the inherited GPU home. The entrypoint sets `RAY_PROMETHEUS_HOST`, `RAY_GRAFANA_HOST` and `RAY_GRAFANA_IFRAME_HOST` so the dashboard's Metrics tab embeds those panels. Prometheus retention is capped at 7 days and 10 GB. Set `RAY_CLUSTER_METRICS=0` to turn the head's Prometheus + Grafana off if you bring your own stack; your own Prometheus can scrape each node on `RAY_METRICS_PORT` (20217 by default).
 
-This data stays in the cluster.
+This data stays in the cluster. The TSDB uses the inherited
+`PROMETHEUS_STORAGE_PATH` setting (default `/var/lib/prometheus`): set it at pod
+creation to a path on a durable volume, such as `/workspace/prometheus`, and
+reuse that volume and path on a replacement head to retain metrics across pod
+lifecycles. Use a separate subdirectory for each concurrently running cluster.
+Ray's 7-day/10-GB retention limits still apply.
 
 ## Build and test
 
