@@ -37,6 +37,14 @@ RUN if [ "${TARGETARCH:-amd64}" != "amd64" ]; then \
     ln -s /opt/blender/blender /usr/local/bin/blender && \
     blender --version | head -1 | grep -qx "Blender ${BLENDER_VERSION}"
 
+# Fixed urllib3 and setuptools for the Python Blender bundles (see the file).
+COPY blender-python.txt /tmp/blender-python.txt
+RUN set -- /opt/blender/"${BLENDER_VERSION%.*}"/python/bin/python3.[0-9]* && \
+    test -x "$1" && \
+    "$1" -m pip install --no-cache-dir --no-deps --require-hashes -r /tmp/blender-python.txt && \
+    "$1" -c "import requests, urllib3; print('Blender Python urllib3', urllib3.__version__)" && \
+    rm /tmp/blender-python.txt
+
 # The MCP server and the Serverless handler, in their own venv. Hash-locked:
 # see requirements.in for how to re-lock.
 COPY requirements.txt /opt/runpod/blender/requirements.txt

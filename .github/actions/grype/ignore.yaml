@@ -395,3 +395,76 @@ ignore:
       name: dompurify
       type: npm
       location: "/app/node_modules/**"
+
+  # CPython 3.13.13 that Blender 5.3.1 bundles (/opt/blender/5.3/python), the
+  # Python every Blender process and add-on runs. Fixed in 3.13.14-3.13.18, but
+  # Blender links its own build and 5.3.1 is the latest release; replacing it
+  # is not supported. Scoped to 3.13.13 under /opt/blender, so the system and
+  # venv Pythons and any other version still fail. Review when Blender ships a
+  # release that bundles a newer Python.
+  - vulnerability: CVE-2026-115557
+    package:
+      name: python
+      version: "3.13.13"
+      type: binary
+      location: "/opt/blender/*/python/bin/python3.13"
+  - vulnerability: CVE-2026-11940
+    package:
+      name: python
+      version: "3.13.13"
+      type: binary
+      location: "/opt/blender/*/python/bin/python3.13"
+  - vulnerability: CVE-2026-11972
+    package:
+      name: python
+      version: "3.13.13"
+      type: binary
+      location: "/opt/blender/*/python/bin/python3.13"
+  - vulnerability: CVE-2026-15308
+    package:
+      name: python
+      version: "3.13.13"
+      type: binary
+      location: "/opt/blender/*/python/bin/python3.13"
+  - vulnerability: CVE-2026-19445
+    package:
+      name: python
+      version: "3.13.13"
+      type: binary
+      location: "/opt/blender/*/python/bin/python3.13"
+  - vulnerability: CVE-2026-19553
+    package:
+      name: python
+      version: "3.13.13"
+      type: binary
+      location: "/opt/blender/*/python/bin/python3.13"
+  - vulnerability: CVE-2026-4786
+    package:
+      name: python
+      version: "3.13.13"
+      type: binary
+      location: "/opt/blender/*/python/bin/python3.13"
+  - vulnerability: CVE-2026-6100
+    package:
+      name: python
+      version: "3.13.13"
+      type: binary
+      location: "/opt/blender/*/python/bin/python3.13"
+  - vulnerability: CVE-2026-7210
+    package:
+      name: python
+      version: "3.13.13"
+      type: binary
+      location: "/opt/blender/*/python/bin/python3.13"
+  - vulnerability: CVE-2026-82049
+    package:
+      name: python
+      version: "3.13.13"
+      type: binary
+      location: "/opt/blender/*/python/bin/python3.13"
+  - vulnerability: CVE-2026-9669
+    package:
+      name: python
+      version: "3.13.13"
+      type: binary
+      location: "/opt/blender/*/python/bin/python3.13"
