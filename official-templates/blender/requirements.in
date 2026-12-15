@@ -1,0 +1,16 @@
+# The MCP server and the Serverless handler, in their own venv
+# (/opt/runpod/blender/venv) so their pins never touch base's Jupyter or the
+# Python that Blender bundles.
+#
+# mcp-for-blender also ships the Blender add-on (blender_mcp/bundled/addon.py),
+# which the Dockerfile copies into Blender, so the add-on and the server always
+# come from the same release.
+#
+# Re-lock after any change, hash-pinned for the image's platform:
+#   uv pip compile requirements.in --generate-hashes --python-version 3.12 \
+#     --python-platform x86_64-manylinux_2_28 --no-header -o requirements.txt
+# then restore the header of requirements.txt.
+mcp-for-blender==2.6.4
+runpod==2.5.0
+# rp_upload needs it to send renders to a bucket when BUCKET_ENDPOINT_URL is set.
+boto3
