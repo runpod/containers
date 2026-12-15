@@ -45,13 +45,16 @@ ARG DCGM_PACKAGE=datacenter-gpu-manager-4-cuda12
 # here, not in base, because only cluster images run Slurm, and adding it to
 # base (with libhwloc-plugins, libxnvctrl0) broke autoresearch cuda1290's
 # torch.compile with CUBLAS_STATUS_INVALID_VALUE.
-RUN apt-get update --yes && \
+RUN printf 'Package: datacenter-gpu-manager-4-* libdcgm* dcgmi nv-hostengine\nPin: version %s\nPin-Priority: 1001\n' \
+        "${DCGM_APT_VERSION}" > /etc/apt/preferences.d/dcgm && \
+    apt-get update --yes && \
     apt-get install --yes --no-install-recommends \
         libibverbs1 ibverbs-providers rdma-core ibverbs-utils infiniband-diags perftest \
         supervisor \
         libpmix2t64 \
         "${DCGM_PACKAGE}=${DCGM_APT_VERSION}" \
         "datacenter-gpu-manager-4-core=${DCGM_APT_VERSION}" && \
+    rm /etc/apt/preferences.d/dcgm && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
