@@ -1068,6 +1068,17 @@ scene.cycles.samples = 16
 prefs = bpy.context.preferences.addons["cycles"].preferences
 print("cycles device:", prefs.compute_device_type, scene.cycles.device)
 if (prefs.compute_device_type, scene.cycles.device) != ("OPTIX", "GPU"):
+    # Cycles drops CUDA and OptiX silently when cuInit fails, so show whether
+    # the driver itself works here (999 with nvidia-smi fine = host fault).
+    import ctypes, os, _cycles
+    try:
+        cu_init = ctypes.CDLL("libcuda.so.1").cuInit(0)
+    except OSError as err:
+        cu_init = err
+    print("cuInit:", cu_init)
+    print("cycles device types (cuda, optix, hip, metal, oneapi, hiprt):",
+          _cycles.get_device_types())
+    print("/dev/nvidia-uvm present:", os.path.exists("/dev/nvidia-uvm"))
     sys.exit("Cycles is not set to OptiX on the GPU: runpod_gpu.py did not pick it, "
              "or the driver mounted no OptiX")
 scene.render.filepath = "/tmp/blender-smoke-cycles.png"

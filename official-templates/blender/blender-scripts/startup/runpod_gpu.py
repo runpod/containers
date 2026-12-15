@@ -16,6 +16,7 @@ one and `blender -b` alike.
 """
 
 import os
+import sys
 
 import bpy
 from bpy.app.handlers import persistent
@@ -48,7 +49,19 @@ def configure_devices() -> str | None:
                 d.use = d.type == device_type
             return device_type
     prefs.compute_device_type = "NONE"
+    _warn_cpu_once()
     return "CPU"
+
+
+_warned = False
+
+
+def _warn_cpu_once():
+    global _warned
+    if not _warned:
+        _warned = True
+        print("runpod_gpu: no OptiX or CUDA device found, Cycles renders on the CPU",
+              file=sys.stderr)
 
 
 def use_gpu(scenes) -> str | None:
