@@ -2,12 +2,14 @@
 
 # Each release is built for every CUDA variant and tagged with its version, so
 # they ship side by side. manager_version must match the release's own
-# manager_requirements.txt; the build checks it.
+# manager_requirements.txt; the build checks it, and applies
+# manager-patches/<manager_version>/, which must exist.
 variable "COMFYUI_VERSIONS" {
   default = [
     { version = "v0.44.0", manager_version = "4.2.2" },
     { version = "v0.45.0", manager_version = "4.2.2" },
-    { version = "v0.46.0", manager_version = "4.2.2" }
+    { version = "v0.46.0", manager_version = "4.2.2" },
+    { version = "v0.48.0", manager_version = "4.6" }
   ]
 }
 variable "KJNODES_SHA" {

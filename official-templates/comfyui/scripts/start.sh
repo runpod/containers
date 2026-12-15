@@ -359,8 +359,8 @@ build_comfy_args() {
 # in depth: Manager decides "local mode" from --listen (the launch address,
 # not the client's IP), and with ComfyUI on 127.0.0.1 behind the proxy every
 # loopback-gated install is open unless config.ini closes it. Under
-# --listen 0.0.0.0 they were closed whatever the config said. In the pinned
-# Manager (MANAGER_VERSION) loopback gates exactly three things, and all
+# --listen 0.0.0.0 they were closed whatever the config said. In the shipped
+# Managers (MANAGER_VERSION) loopback gates exactly three things, and all
 # three are written on every start:
 #   security_level = normal      high-risk installs stay refused
 #   allow_git_url_install = False
@@ -370,9 +370,11 @@ build_comfy_args() {
 # through a uv that is not there. Manager's own default is already False.
 # Manager reads them once at startup, so an edit to config.ini while
 # ComfyUI runs is overwritten here before it can take effect.
-# Newer Manager releases add allow_flagged_nodepack_install, ORed with
-# loopback, which no config value can close; the Dockerfile fails the build
-# if the pinned Manager gains it, so a bump has to decide about it.
+# Manager 4.5+ also lets a loopback listener install Registry-flagged node
+# versions; no config value closes that, so the image patches it out
+# (manager-patches/ in the Dockerfile). allow_flagged_nodepack_install = False
+# is pinned with the rest, leaving Manager's per-pack nodepack-whitelist.list
+# as the way to allow one deliberately. Older Managers ignore the key.
 # The new config is written; a legacy one (user/default/ComfyUI-Manager) is
 # pinned too when it exists, since Manager migrates it into the new path.
 pin_manager_security() {
@@ -393,12 +395,13 @@ for path in targets:
     config["default"]["security_level"] = "normal"
     config["default"]["allow_git_url_install"] = "False"
     config["default"]["allow_pip_install"] = "False"
+    config["default"]["allow_flagged_nodepack_install"] = "False"
     config["default"]["use_uv"] = "False"
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path + ".tmp", "w") as f:
         config.write(f)
     os.replace(path + ".tmp", path)
-print("ComfyUI-Manager: security_level=normal, git URL and pip installs off, uv off")
+print("ComfyUI-Manager: security_level=normal, git URL, pip and flagged-pack installs off, uv off")
 PY
 }
 
