@@ -207,6 +207,14 @@ inputs:
       only.
     required: false
     default: "false"
+  test-blender:
+    description: |
+      'true' to emit `test_blender: true`: boot with a test BLENDER_MCP_TOKEN,
+      render on OptiX and EEVEE, call the MCP endpoint (auth, tool list, a
+      rendered `look`), and run the Serverless handler. For runpod/blender
+      only.
+    required: false
+    default: "false"
   test-dcgm-exporter:
     description: |
       'true' to emit `test_dcgm_exporter: true`: scrape the in-pod
@@ -567,6 +575,7 @@ runs:
         TEST_PYTHON_PATH: ${{ inputs.test-python-path }}
         TEST_AUTORESEARCH: ${{ inputs.test-autoresearch }}
         TEST_BURN: ${{ inputs.test-burn }}
+        TEST_BLENDER: ${{ inputs.test-blender }}
         TEST_DCGM_EXPORTER: ${{ inputs.test-dcgm-exporter }}
         TEST_RAY: ${{ inputs.test-ray }}
         CHECK_ALL_GPU: ${{ inputs.check-all-gpu }}
@@ -643,6 +652,9 @@ runs:
         fi
         if [[ "${TEST_BURN,,}" == "true" ]]; then
           EXTRA_ARGS+=(--test-burn)
+        fi
+        if [[ "${TEST_BLENDER,,}" == "true" ]]; then
+          EXTRA_ARGS+=(--test-blender)
         fi
         if [[ "${TEST_DCGM_EXPORTER,,}" == "true" ]]; then
           EXTRA_ARGS+=(--test-dcgm-exporter)

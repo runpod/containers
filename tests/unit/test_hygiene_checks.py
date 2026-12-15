@@ -196,6 +196,7 @@ class CommandShapeTests(unittest.TestCase):
             "python_path": checks.python_path_check_command(),
             "autoresearch": checks.autoresearch_check_command(),
             "burn": checks.burn_check_command(),
+            "blender": checks.blender_check_command(),
             "dcgm_exporter": checks.dcgm_exporter_check_command(),
             "ray": checks.ray_check_command(),
         }
@@ -254,6 +255,34 @@ class CommandShapeTests(unittest.TestCase):
         # Pinned to the image's EGL ICD, so the toolkit's GLX ICD cannot mask it.
         self.assertIn(
             "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/nvidia_egl_icd.json", command,
+        )
+
+    def test_blender_check_covers_what_the_image_adds(self):
+        command = checks.blender_check_command(token="t0ken")
+        self.assertIn("libnvoptix.so.1", command)
+        self.assertIn("blender -b --python-exit-code 1 --python /tmp/blender_smoke_render.py", command)
+        # The device is asserted, never set, so the image's own choice is tested.
+        self.assertIn('("OPTIX", "GPU")', command)
+        self.assertNotIn("compute_device_type =", command)
+        # EEVEE must draw on the GPU, not a software renderer.
+        self.assertIn('"nvidia" not in renderer.lower()', command)
+        # The MCP call uses the pod's token and a Host that is not localhost.
+        self.assertIn("/tmp/blender_smoke_mcp.py t0ken", command)
+        self.assertIn('HOST = "smoke-8000.proxy.runpod.net"', command)
+        self.assertIn("expected 401", command)
+        self.assertIn('"look"', command)
+        self.assertIn("/tmp/blender_smoke_handler.py", command)
+        # Both engines and an uploaded .blend go through the handler.
+        self.assertIn('run("cycles"', command)
+        self.assertIn('"engine": "BLENDER_EEVEE"', command)
+        self.assertIn('run("blend_base64"', command)
+        self.assertIn('"OPTIX")', command)
+        # The worker is started the way a Serverless endpoint starts it.
+        self.assertIn("BLENDER_MODE=serverless /opt/runpod/blender/start.sh --test_input", command)
+
+    def test_blender_check_defaults_to_the_pod_token(self):
+        self.assertIn(
+            checks.config.BLENDER_TEST_MCP_TOKEN, checks.blender_check_command(),
         )
 
     def test_dcgm_check_requires_the_dashboard_labels(self):

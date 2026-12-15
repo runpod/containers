@@ -406,6 +406,7 @@ Field reference:
 | `test_dcgm_exporter` | `true` / `false` — scrapes the in-pod dcgm-exporter on `:9400` (retrying for up to ~2 minutes while DCGM starts) and requires `DCGM_FI_DEV_GPU_UTIL` and `DCGM_FI_DEV_FB_USED` with a non-empty `hostname` label, the series the Grafana dashboards build their Node dropdowns from. For `runpod/pytorch-cluster`, which runs the exporter on every pod. Default: `false`. |
 | `test_ray` | `true` / `false` — starts a one-node Ray head in the pod, asserts Ray sees at least one GPU, runs a `num_gpus=1` task doing a torch CUDA matmul, checks `ray_` metrics on `:20217/metrics`, then stops Ray. For `runpod/ray-cluster`, whose own launch needs a multi-node cluster; multi-node formation is not exercised in CI. Default: `false`. |
 | `test_burn` | `true` / `false` — for `runpod/burn`. Requires `vulkaninfo --summary` to list an NVIDIA device, runs the prebuilt `/opt/burn-starter` binary and requires both `cuda: OK` and `vulkan: OK` (the same matmul on each backend, compared with the CPU), and requires a `rust` kernel in `jupyter kernelspec list`. The binary runs directly rather than through `cargo run`, so a stale build fingerprint cannot turn the check into a rebuild. Default: `false`. |
+| `test_blender` | `true` / `false` — for `runpod/blender`. Boots the pod with a test `BLENDER_MCP_TOKEN`. Requires the driver's `libnvoptix.so.1` to be mounted; in `blender -b`, requires Cycles to be set to OptiX on the GPU without the check setting it (the image's `runpod_gpu.py` must pick it) and EEVEE's renderer to name the NVIDIA GPU. Then calls the MCP endpoint on `:8000` with a Host that is not localhost, as the Runpod proxy sends: 401 without the token, a session with it, exactly the allowed tools, and an image back from `look`. Then calls the Serverless handler in-process: a scripted Cycles job (two frames on OptiX), an EEVEE job and an uploaded `.blend`, and requires an empty job to be refused. Last, runs `start.sh` with `BLENDER_MODE=serverless` and one job through the SDK's `--test_input`, which must complete. Default: `false`. |
 | `test_python_path` | `true` / `false` — `/usr/lib/python3/dist-packages` (apt's `python3-*` modules) must be on `sys.path` for the system `/usr/bin/python3` and for no other `python3.X` in the image, and `python3` must resolve to the same version as `python`. Interpreters are enumerated, not listed. For `runpod/base`. Default: `false`. |
 
 The `base_cpu` group is special: the manifest needs ONLY an `images:`
@@ -733,7 +734,7 @@ groups don't silently skip the check:
 
 <a id="hygiene-checks"></a>
 
-Eight opt-in checks that look at how an image is **assembled** rather than at
+Nine opt-in checks that look at how an image is **assembled** rather than at
 whether it boots. They exist because the failures they catch are invisible to
 every other step: the pod starts, the GPU works, and the defect only surfaces
 for a user weeks later, or in the next scan.
@@ -748,6 +749,7 @@ for a user weeks later, or in the next scan.
 | certifi bundle | `test_python_tls` (+ `python_tls_venv`) | the same revoked root still trusted by `pip` and `requests`, which never read the system store |
 | dcgm-exporter | `test_dcgm_exporter` | the exporter binary failing against the image's libdcgm, or a label renamed upstream, either of which leaves the Grafana dashboards empty |
 | Burn | `test_burn` | the CUDA backend not finding nvrtc, the Vulkan loader not finding the NVIDIA driver through the EGL ICD the image adds, or the evcxr Jupyter kernel missing |
+| Blender | `test_blender` | OptiX libraries not mounted, Cycles left on the CPU, EEVEE on a software renderer, the MCP endpoint refusing proxied requests or listing tools it should not, or the Serverless handler or worker start failing |
 
 Two things are deliberate about this design.
 

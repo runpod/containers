@@ -98,6 +98,7 @@ def render_yaml(groups: dict) -> str:
             "cluster_nodes",
             "cluster_gpus_per_node",
             "test_burn",
+            "test_blender",
             "test_dcgm_exporter",
             "test_ray",
         ):
@@ -183,6 +184,7 @@ def build_groups(
     test_python_path: bool = False,
     test_autoresearch: bool = False,
     test_burn: bool = False,
+    test_blender: bool = False,
     test_dcgm_exporter: bool = False,
     test_ray: bool = False,
     check_all_gpu: bool = False,
@@ -313,6 +315,8 @@ def build_groups(
             body["test_autoresearch"] = True
         if test_burn:
             body["test_burn"] = True
+        if test_blender:
+            body["test_blender"] = True
         if test_dcgm_exporter:
             body["test_dcgm_exporter"] = True
         if test_ray:
@@ -620,6 +624,15 @@ def main() -> int:
         ),
     )
     ap.add_argument(
+        "--test-blender",
+        action="store_true",
+        help=(
+            "Emit `test_blender: true`: render on OptiX and EEVEE, call the "
+            "MCP endpoint with the test token, and run the Serverless "
+            "handler. For runpod/blender only."
+        ),
+    )
+    ap.add_argument(
         "--test-dcgm-exporter",
         action="store_true",
         help=(
@@ -780,6 +793,7 @@ def main() -> int:
         test_python_path=args.test_python_path,
         test_autoresearch=args.test_autoresearch,
         test_burn=args.test_burn,
+        test_blender=args.test_blender,
         test_dcgm_exporter=args.test_dcgm_exporter,
         test_ray=args.test_ray,
         check_all_gpu=args.check_all_gpu,
