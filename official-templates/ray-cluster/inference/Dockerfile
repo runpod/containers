@@ -65,6 +65,14 @@ RUN perl -0pi -e 's/(?:^    #[^\n]*\n)?^    server \{\n(?:(?!^    \}\n).)*?proxy
     conf=$(nginx -T 2> /dev/null) && \
     { ! grep -Eq 'proxy_pass +https?://[^;]*:8000\b' <<< "$conf" || { echo "nginx still proxies to vLLM's port 8000"; exit 1; }; }
 
+# The settings a deploy must see, so the template lists them: a default model,
+# and the two a user fills in. The empty ones are "not set" to start.sh, which
+# refuses an empty LITELLM_MASTER_KEY (no key, no vLLM) and ignores an empty
+# HF_TOKEN. An empty MODEL_REPO still skips vLLM, as before.
+ENV MODEL_REPO=Qwen/Qwen3-0.6B \
+    HF_TOKEN= \
+    LITELLM_MASTER_KEY=
+
 # 4000 the OpenAI-compatible API on the head: LiteLLM, in front of vLLM.
 #      Every route except LiteLLM's health checks needs LITELLM_MASTER_KEY,
 #      which must be set, at least 16 characters, and differ from the pod's other secrets. Map this one in the Runpod template. vLLM

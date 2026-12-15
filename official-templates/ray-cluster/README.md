@@ -54,9 +54,9 @@ Configuration, all environment variables:
 
 | Variable | Default | Effect |
 |---|---|---|
-| `MODEL_REPO` | none | Hugging Face model to serve, such as `Qwen/Qwen3-235B-A22B`; also the model name clients send. Unset: the head logs that it is skipping vLLM and stays up for interactive use. A value starting with `-` is refused. |
-| `HF_TOKEN` | none | Token for gated or private models; vLLM reads it from the environment. |
-| `LITELLM_MASTER_KEY` | none, required | The API key: the bearer token required on every route on 4000 except LiteLLM's health checks (`/health/liveliness`, `/health/readiness`), `/metrics` included. This is the key to give API clients. Unset, shorter than 16 characters, or the same as the Ray token, `JUPYTER_PASSWORD`, `RAY_DASHBOARD_PASSWORD` or `GRAFANA_PASSWORD`, the head logs an error and starts neither vLLM nor LiteLLM. `none` turns authentication off. |
+| `MODEL_REPO` | `Qwen/Qwen3-0.6B` | Hugging Face model to serve, such as `Qwen/Qwen3-235B-A22B`; also the model name clients send. Unset or empty: the head logs that it is skipping vLLM and stays up for interactive use. A value starting with `-` is refused. |
+| `HF_TOKEN` | empty | Token for gated or private models; vLLM reads it from the environment. |
+| `LITELLM_MASTER_KEY` | empty, required | The API key: the bearer token required on every route on 4000 except LiteLLM's health checks (`/health/liveliness`, `/health/readiness`), `/metrics` included. This is the key to give API clients. Unset, shorter than 16 characters, or the same as the Ray token, `JUPYTER_PASSWORD`, `RAY_DASHBOARD_PASSWORD` or `GRAFANA_PASSWORD`, the head logs an error and starts neither vLLM nor LiteLLM. `none` turns authentication off. |
 | `MAX_MODEL_LENGTH` | vLLM's | Passed as `--max-model-len`. |
 | `VLLM_EXTRA_ARGS` | none | Appended to `vllm serve`, after the derived parallelism, so it can override it. Split like a shell command line, so quote a value with spaces (`--speculative-config '{"method": "ngram"}'`); nothing in it is expanded or run. `--host` and `--port` are always `127.0.0.1` and `8000`; a `--served-model-name` is the model's name on the API too (its first name, if it has several); `--api-key` (or `--api_key`, or an abbreviation vLLM accepts, such as `--api-k`) is refused (LiteLLM can't send it), and so is `--config` (its file could set the options above without the head seeing them; put them in `VLLM_EXTRA_ARGS`). |
 
