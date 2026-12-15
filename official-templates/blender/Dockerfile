@@ -34,8 +34,7 @@ RUN if [ "${TARGETARCH:-amd64}" != "amd64" ]; then \
     mkdir -p /opt/blender && \
     tar -xJf /tmp/blender.tar.xz -C /opt/blender --strip-components=1 && \
     rm /tmp/blender.tar.xz && \
-    ln -s /opt/blender/blender /usr/local/bin/blender && \
-    blender --version | head -1 | grep -qx "Blender ${BLENDER_VERSION}"
+    /opt/blender/blender --version | head -1 | grep -qx "Blender ${BLENDER_VERSION}"
 
 # Fixed urllib3 and setuptools for the Python Blender bundles (see the file).
 COPY blender-python.txt /tmp/blender-python.txt
@@ -62,18 +61,21 @@ COPY --chmod=0644 scripts/runpod_blender_auth.py scripts/runpod_blender_mcp.py \
     scripts/runpod_blender_job.py scripts/handler.py scripts/render_job.py \
     /opt/runpod/blender/
 COPY --chmod=0755 scripts/start.sh /opt/runpod/blender/start.sh
+COPY --chmod=0755 scripts/blender /usr/local/bin/blender
 
 # The add-on comes out of the same mcp-for-blender wheel as the server, so the
 # two always match. Then fail the build here, not in a Pod, if an upgrade broke
 # the server wrapper (a tool it allows is gone, an SDK hook moved) or the
-# add-on no longer loads in this Blender.
+# add-on or runpod_gpu no longer loads in this Blender, also without the
+# image's ENV, as over non-interactive SSH (see scripts/blender).
 RUN addon="$(/opt/runpod/blender/venv/bin/python -c 'import blender_mcp, pathlib; print(pathlib.Path(blender_mcp.__file__).parent / "bundled/addon.py")')" && \
     mkdir -p "${BLENDER_SYSTEM_SCRIPTS}/addons" && \
     install -m 0644 "$addon" "${BLENDER_SYSTEM_SCRIPTS}/addons/blender_mcp.py" && \
     PYTHONPATH=/opt/runpod/blender /opt/runpod/blender/venv/bin/python \
         /opt/runpod/blender/runpod_blender_mcp.py --check && \
-    blender -b --factory-startup --addons blender_mcp --python-exit-code 1 --python-expr \
-        'import addon_utils, sys; loaded = addon_utils.check("blender_mcp")[1]; print("blender_mcp loaded:", loaded); sys.exit(0 if loaded else 1)'
+    env -u BLENDER_SYSTEM_SCRIPTS -u DISABLE_TELEMETRY \
+        blender -b --factory-startup --addons blender_mcp --python-exit-code 1 --python-expr \
+        'import addon_utils, sys, runpod_gpu; loaded = addon_utils.check("blender_mcp")[1]; print("blender_mcp loaded:", loaded); sys.exit(0 if loaded else 1)'
 
 EXPOSE 8000
 

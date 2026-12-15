@@ -1,0 +1,9 @@
+#!/bin/sh
+# /usr/local/bin/blender. The image's ENV reaches processes start.sh launches,
+# but not commands run over non-interactive SSH (`ssh pod 'blender -b ...'`),
+# which never read /etc/rp_environment. Without these, Blender loads neither
+# runpod_gpu.py (Cycles stays on the CPU) nor the MCP add-on.
+: "${BLENDER_SYSTEM_SCRIPTS:=/opt/runpod/blender/blender-scripts}"
+: "${DISABLE_TELEMETRY:=true}"
+export BLENDER_SYSTEM_SCRIPTS DISABLE_TELEMETRY
+exec /opt/blender/blender "$@"
