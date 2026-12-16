@@ -3,7 +3,8 @@ temporary directory: every program it starts is a stub that records how it was
 called.
 
 Covers the mode switch (Pod vs Serverless), the token gate in front of the MCP
-endpoint, the stale Xvfb lock, and the hand-over to runpod/base's /start.sh.
+endpoint, the stale Xvfb lock, the restart backoff and log cap, and the
+hand-over to runpod/base's /start.sh.
 """
 
 import os
@@ -64,6 +65,14 @@ class StartScript(unittest.TestCase):
             self.assertEqual(len(pattern.findall(text)), 1, f"start.sh: no single {name}= line")
             text = pattern.sub(f"{name}={value}", text)
         self.script = root / "start.sh"
+        self.script.write_text(text)
+
+    def set_vars(self, **values):
+        text = self.script.read_text()
+        for name, value in values.items():
+            pattern = re.compile(rf"^{name}=.*$", re.MULTILINE)
+            self.assertEqual(len(pattern.findall(text)), 1, f"start.sh: no single {name}= line")
+            text = pattern.sub(f"{name}={value}", text)
         self.script.write_text(text)
 
     def stub(self, path, extra=""):
@@ -170,6 +179,41 @@ class StartScript(unittest.TestCase):
         self.assertFalse((self.x11 / ".X99-lock").exists())
         self.assertFalse((self.x11 / ".X11-unix/X99").exists())
 
+    def run_crash_loop(self, restarts):
+        """Run start.sh with a Blender that exits at once, until it has been
+        started `restarts` times. Returns the path of its log."""
+        self.stub(self.bin_dir / "blender", extra='echo "blender output"; exit 1')
+        proc = subprocess.Popen(
+            ["bash", str(self.script)],
+            env={"PATH": f"{self.bin_dir}:{os.environ['PATH']}", "HOME": self.tmp.name},
+            start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
+        )
+        try:
+            deadline = time.monotonic() + 20
+            while sum(c.startswith("blender") for c in self.read_calls()) < restarts:
+                self.assertLess(time.monotonic(), deadline, f"blender not started {restarts} times")
+                time.sleep(0.1)
+            time.sleep(0.3)
+        finally:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=10)
+        return Path(self.tmp.name) / "log/blender.log"
+
+    def test_a_crash_loop_backs_off_to_the_max_delay(self):
+        self.set_vars(RESTART_MIN_DELAY=1, RESTART_MAX_DELAY=2)
+        log = self.run_crash_loop(4)
+        delays = re.findall(r"restarting in (\d+)s", log.read_text())
+        self.assertEqual(delays[:3], ["1", "2", "2"])
+
+    def test_an_oversized_log_is_moved_aside_before_a_restart(self):
+        self.set_vars(LOG_MAX_BYTES=10)
+        log = Path(self.tmp.name) / "log/blender.log"
+        log.parent.mkdir()
+        log.write_text("an old, oversized log\n")
+        self.run_crash_loop(1)
+        self.assertIn("an old, oversized log", log.with_suffix(".log.1").read_text())
+        self.assertIn("blender output", log.read_text())
+        self.assertNotIn("an old, oversized log", log.read_text())
 
 if __name__ == "__main__":
     unittest.main()

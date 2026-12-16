@@ -337,6 +337,9 @@ COMFYUI_MANAGER_QUEUE_TIMEOUT = int(os.environ.get("COMFYUI_MANAGER_QUEUE_TIMEOU
 # its MCP endpoint does not start without, and calls the endpoint with it. Not a
 # secret: it guards a throwaway pod for a few minutes.
 BLENDER_TEST_MCP_TOKEN = "smoke-blender-mcp-token"
+# Where the frames the Blender check rendered are kept, one directory per pod,
+# pass or fail. Empty: they are not fetched.
+BLENDER_SAVE_DIR = os.environ.get("BLENDER_SAVE_DIR", "")
 
 # runpod/vllm-openai: `test_vllm` boots the image with VLLM_API_KEY and a
 # small model as the start command, exposes VLLM_PORT as <port>/http, and

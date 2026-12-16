@@ -5,6 +5,7 @@ import asyncio
 import base64
 import importlib.util
 import os
+import socket
 import sys
 import unittest
 from pathlib import Path
@@ -62,12 +63,23 @@ def request(app, path, *, method="POST", auth=None, kind="http", root_path=""):
     return None, events
 
 
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 class AuthMiddleware(unittest.TestCase):
     def setUp(self):
         self.module = load("runpod_blender_auth")
         self.inner = Recorder()
+        # Stands in for the add-on's socket inside Blender.
+        self.addon = socket.socket()
+        self.addon.bind(("127.0.0.1", 0))
+        self.addon.listen(8)
+        self.addCleanup(self.addon.close)
         with mock.patch.dict(os.environ, {"BLENDER_MCP_TOKEN": TOKEN}, clear=True):
-            self.app = self.module.BearerAuth(self.inner)
+            self.app = self.module.BearerAuth(self.inner, addon_address=self.addon.getsockname())
 
     def assert_closed(self, path, **kw):
         before = len(self.inner.calls)
@@ -122,6 +134,21 @@ class AuthMiddleware(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(events[1]["body"], b'{"status": "ok"}')
         self.assertEqual(self.inner.calls, [])
+
+    def test_health_is_503_while_blender_does_not_answer(self):
+        with mock.patch.dict(os.environ, {"BLENDER_MCP_TOKEN": TOKEN}, clear=True):
+            app = self.module.BearerAuth(self.inner, addon_address=("127.0.0.1", free_port()))
+        status, events = request(app, "/health", method="GET")
+        self.assertEqual(status, 503)
+        self.assertIn(b'"starting"', events[1]["body"])
+        self.assertEqual(self.inner.calls, [])
+
+    def test_health_probes_the_mcp_servers_blender_address(self):
+        env = {"BLENDER_MCP_TOKEN": TOKEN, "BLENDER_HOST": "10.0.0.5", "BLENDER_PORT": "9999"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(self.module.BearerAuth(Recorder()).addon_address, ("10.0.0.5", 9999))
+        with mock.patch.dict(os.environ, {"BLENDER_MCP_TOKEN": TOKEN}, clear=True):
+            self.assertEqual(self.module.BearerAuth(Recorder()).addon_address, ("localhost", 9876))
 
     def test_health_match_is_exact(self):
         for path in ("/health/", "/healthz", "/health/x", "//health"):

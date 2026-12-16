@@ -18,11 +18,13 @@ from __future__ import annotations
 import base64
 import gzip
 import http.cookiejar
+import io
 import json
 import os
 import re
 import shlex
 import subprocess
+import tarfile
 import threading
 import time
 import urllib.error
@@ -1052,6 +1054,9 @@ def burn_check_command() -> str:
     )
 
 
+# Every frame the Blender check renders lands here, for blender_collect_command.
+BLENDER_SMOKE_OUT = "/tmp/blender-smoke-out"
+
 # Runs inside `blender -b`. The Cycles device is read BEFORE rendering and the
 # script never sets it, so a pass means the image's runpod_gpu.py chose OptiX
 # on its own. EEVEE's renderer name is the GPU it really drew with.
@@ -1081,10 +1086,10 @@ if (prefs.compute_device_type, scene.cycles.device) != ("OPTIX", "GPU"):
     print("/dev/nvidia-uvm present:", os.path.exists("/dev/nvidia-uvm"))
     sys.exit("Cycles is not set to OptiX on the GPU: runpod_gpu.py did not pick it, "
              "or the driver mounted no OptiX")
-scene.render.filepath = "/tmp/blender-smoke-cycles.png"
+scene.render.filepath = "/tmp/blender-smoke-out/render-cycles.png"
 bpy.ops.render.render(write_still=True)
 scene.render.engine = "BLENDER_EEVEE"
-scene.render.filepath = "/tmp/blender-smoke-eevee.png"
+scene.render.filepath = "/tmp/blender-smoke-out/render-eevee.png"
 bpy.ops.render.render(write_still=True)
 renderer = gpu.platform.renderer_get()
 print("eevee:", gpu.platform.backend_type_get(), renderer)
@@ -1099,6 +1104,7 @@ print("blender renders ok")
 # localhost-only check off. `look` goes all the way into Blender and back with
 # a rendered image, which is what a model gets.
 _BLENDER_MCP_PROGRAM = """\
+import base64
 import json
 import sys
 import time
@@ -1171,6 +1177,9 @@ while True:
         sys.exit(f"look returned no image: {json.dumps(result)[:500]}")
     time.sleep(5)
 print("look:", images[0]["mimeType"], len(images[0]["data"]), "base64 chars")
+ext = images[0]["mimeType"].rpartition("/")[2]
+with open(f"/tmp/blender-smoke-out/mcp-look.{ext}", "wb") as f:
+    f.write(base64.b64decode(images[0]["data"]))
 print("blender mcp ok")
 """
 
@@ -1179,6 +1188,7 @@ print("blender mcp ok")
 # with no input, which must be refused.
 _BLENDER_HANDLER_PROGRAM = """\
 import base64
+import struct
 import subprocess
 import sys
 
@@ -1187,6 +1197,9 @@ from handler import handler
 
 PNG = b"\\x89PNG\\r\\n\\x1a\\n"
 MONKEY = "import bpy\\nbpy.ops.mesh.primitive_monkey_add()"
+# At Blender's PNG settings a flat 320x240 frame is ~2.4 KB and these renders
+# are 40-70 KB, so a frame under this is blank.
+MIN_FRAME_BYTES = 10000
 
 
 def run(name, job, frames, engine, device):
@@ -1194,9 +1207,19 @@ def run(name, job, frames, engine, device):
     print(name, {k: v for k, v in result.items() if k != "images"})
     if "error" in result:
         sys.exit(f"{name} job failed: {result}")
-    heads = [base64.b64decode(i["data"])[:8] for i in result["images"]]
-    if len(heads) != frames or any(h != PNG for h in heads):
-        sys.exit(f"{name} job did not return {frames} PNG frame(s)")
+    if len(result["images"]) != frames:
+        sys.exit(f"{name} job returned {len(result['images'])} frame(s), expected {frames}")
+    for i, image in enumerate(result["images"]):
+        data = base64.b64decode(image["data"])
+        with open(f"/tmp/blender-smoke-out/handler-{name}-{i}.png", "wb") as f:
+            f.write(data)
+        if data[:8] != PNG:
+            sys.exit(f"{name} job frame {i} is not a PNG")
+        size = list(struct.unpack(">II", data[16:24]))
+        if size != job["resolution"]:
+            sys.exit(f"{name} job frame {i} is {size[0]}x{size[1]}, asked for {job['resolution']}")
+        if len(data) < MIN_FRAME_BYTES:
+            sys.exit(f"{name} job frame {i} is {len(data)} bytes: a blank frame?")
     if (result["engine"], result["device"]) != (engine, device):
         sys.exit(f"{name} job rendered with {result['engine']} on {result['device']}, "
                  f"expected {engine} on {device}")
@@ -1251,6 +1274,7 @@ def blender_check_command(token: str = config.BLENDER_TEST_MCP_TOKEN) -> str:
     venv_python = "/opt/runpod/blender/venv/bin/python"
     return (
         "set -eo pipefail\n"
+        f"rm -rf {BLENDER_SMOKE_OUT} && mkdir -p {BLENDER_SMOKE_OUT}\n"
         "test -e /usr/lib/x86_64-linux-gnu/libnvoptix.so.1 "
         "|| { echo 'no libnvoptix.so.1: the driver graphics libraries are not mounted' >&2; exit 1; }\n"
         f"cat > /tmp/blender_smoke_render.py <<'PY'\n{_BLENDER_RENDER_PROGRAM}PY\n"
@@ -1265,6 +1289,46 @@ def blender_check_command(token: str = config.BLENDER_TEST_MCP_TOKEN) -> str:
         "| grep -E 'completed successfully|failed with error'\n"
         "echo 'blender ok'"
     )
+
+
+_FRAMES_BEGIN = "BLENDER-FRAMES-BEGIN"
+_FRAMES_END = "BLENDER-FRAMES-END"
+
+
+def blender_collect_command() -> str:
+    """Print every frame the Blender check rendered as one base64 tarball
+    between markers, so it can be told apart from anything else SSH prints."""
+    parent, name = os.path.split(BLENDER_SMOKE_OUT)
+    return (
+        f"echo {_FRAMES_BEGIN}; "
+        f"tar -cz -C {parent} {name} | base64 | tr -d '\\n'; "
+        f"echo; echo {_FRAMES_END}"
+    )
+
+
+def save_blender_frames(output: str, save_dir: str) -> list[str]:
+    """Unpack what blender_collect_command printed into save_dir. Returns the
+    files written; nothing if the output holds no frames."""
+    match = re.search(
+        rf"{_FRAMES_BEGIN}\s*(\S*)\s*{_FRAMES_END}", output or "",
+    )
+    if not match or not match.group(1):
+        return []
+    archive = tarfile.open(fileobj=io.BytesIO(base64.b64decode(match.group(1))), mode="r:gz")
+    os.makedirs(save_dir, exist_ok=True)
+    written = []
+    with archive:
+        for member in archive.getmembers():
+            if not member.isfile():
+                continue
+            name = os.path.basename(member.name)
+            source = archive.extractfile(member)
+            if not name or source is None:
+                continue
+            with open(os.path.join(save_dir, name), "wb") as f:
+                f.write(source.read())
+            written.append(name)
+    return sorted(written)
 
 
 # Series the Grafana dashboards resolve their template variables from

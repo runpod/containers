@@ -13,8 +13,11 @@ Two functions, both called from `test_images.py:main`:
 
 from __future__ import annotations
 
+import binascii
 import fnmatch
+import os
 import re
+import tarfile
 import threading
 import time
 from typing import Optional
@@ -25,6 +28,7 @@ from .checks import (
     SshEndpoint,
     autoresearch_check_command,
     blender_check_command,
+    blender_collect_command,
     burn_check_command,
     ray_check_command,
     ca_certs_check_command,
@@ -48,6 +52,7 @@ from .checks import (
     run_port_check,
     run_port_proxy_check,
     run_simple_check,
+    save_blender_frames,
     scan_pod_logs_for_errors,
     ssh_probe,
     uv_check_command,
@@ -544,6 +549,8 @@ def _run_hygiene_steps(
         ok, output = run_simple_check(endpoint, command, timeout=timeout)
         for line in (output or "").splitlines():
             log(f"  {line}", indent=2)
+        if label == "Blender" and config.BLENDER_SAVE_DIR:
+            _save_blender_frames(endpoint, pod_id)
         if not ok:
             log(f"{label} check FAILED", indent=2)
             _record_step(label, ("FAIL", ""))
@@ -552,6 +559,20 @@ def _run_hygiene_steps(
         _record_step(label, None)
         log(f"{label} check passed", indent=2)
     return None
+
+
+def _save_blender_frames(endpoint: SshEndpoint, pod_id: str) -> None:
+    """Fetch what the Blender check rendered, whether it passed or not: a
+    failure is when the frames are wanted. The base64 tarball goes to disk,
+    not to the log, and nothing here can fail the check."""
+    save_dir = os.path.join(config.BLENDER_SAVE_DIR, pod_id)
+    _, output = run_simple_check(endpoint, blender_collect_command(), timeout=120)
+    try:
+        saved = save_blender_frames(output, save_dir)
+    except (binascii.Error, tarfile.TarError, OSError) as exc:
+        log(f"could not save the Blender frames: {exc}", indent=2)
+        return
+    log(f"saved {len(saved)} Blender frame(s) to {save_dir}: {', '.join(saved) or '-'}", indent=2)
 
 
 def _run_jupyter_steps(

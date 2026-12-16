@@ -26,7 +26,7 @@ Built on our base image, which provides SSH and JupyterLab. There is no Blender 
 
 The model gets `get_scene_info`, `execute_blender_code`, `look` (an image of the viewport or a quick render through the camera), `search_assets` and `import_asset`. Asset sources are off until you enable them in the add-on's preferences. Tools that call paid third-party services are not served, and telemetry is off. For a full-quality render, ask the model to render with `execute_blender_code` into `/workspace`, then download the file from JupyterLab. Attach a network volume at `/workspace` to keep renders and `.blend` files: without one, `/workspace` is lost when the Pod restarts or stops.
 
-Blender runs on a virtual display (Xvfb), because the add-on does not work in `blender -b`. If a script crashes Blender, it restarts within seconds. Logs are in `/var/log/blender/`.
+Blender runs on a virtual display (Xvfb), because the add-on does not work in `blender -b`. If a script crashes Blender, it restarts within seconds. `/health` on port 8000 returns 200 once Blender answers, 503 while it starts. Logs are in `/var/log/blender/`.
 
 ### Use it as a Serverless worker
 
@@ -42,7 +42,9 @@ On a Serverless endpoint the image starts the render handler instead. Elsewhere,
 - `engine`: `CYCLES` or `BLENDER_EEVEE` (default: the `.blend`'s engine, else `CYCLES`). `format`: `PNG` (default), `JPEG` or `OPEN_EXR`.
 - `samples`, `resolution`, `frames`: override the scene's settings.
 
-A job needs `script`, `blend_url` or `blend_base64`. The response has `images`, one per frame, with `data` base64-encoded. Responses have a size limit, so for large or many frames set `BUCKET_ENDPOINT_URL`, `BUCKET_ACCESS_KEY_ID` and `BUCKET_SECRET_ACCESS_KEY`, and `data` becomes a bucket URL.
+A job needs `script`, `blend_url` or `blend_base64`. The response has `images`, one per frame, with `data` base64-encoded. Responses have a size limit, so for large or many frames set `BUCKET_ENDPOINT_URL`, `BUCKET_ACCESS_KEY_ID` and `BUCKET_SECRET_ACCESS_KEY`, and `data` becomes a bucket URL. These URLs are presigned and expire after 7 days.
+
+Anyone who can submit jobs can run any Python in the worker, so keep the endpoint's API key secret.
 
 ### Environment variables
 

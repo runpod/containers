@@ -21,6 +21,13 @@ X11_TMP=/tmp
 DISPLAY_NUM=99
 # Same floor as runpod_blender_auth.MIN_TOKEN_LENGTH.
 MIN_TOKEN_LENGTH=16
+# A program that keeps failing at start is retried ever more slowly, and its log
+# is moved aside once it is this big, so a crash loop cannot fill the disk.
+RESTART_MIN_DELAY=5
+RESTART_MAX_DELAY=60
+# A run at least this long was a real start: the next restart is quick again.
+RESTART_RESET_SECONDS=60
+LOG_MAX_BYTES=10485760
 
 mode=${BLENDER_MODE:-}
 if [[ -z $mode ]]; then
@@ -45,11 +52,21 @@ esac
 keep_running() {
     local name=$1
     shift
+    local log="${LOG_DIR}/${name}.log"
     (
+        delay=$RESTART_MIN_DELAY
         while true; do
-            "$@" >>"${LOG_DIR}/${name}.log" 2>&1 || true
-            echo "$(date -u +%FT%TZ) ${name} exited, restarting in 5s" >>"${LOG_DIR}/${name}.log"
-            sleep 5
+            if [[ -f $log && $(wc -c <"$log") -gt $LOG_MAX_BYTES ]]; then
+                mv -f "$log" "${log}.1"
+            fi
+            started=$SECONDS
+            "$@" >>"$log" 2>&1 || true
+            if ((SECONDS - started >= RESTART_RESET_SECONDS)); then
+                delay=$RESTART_MIN_DELAY
+            fi
+            echo "$(date -u +%FT%TZ) ${name} exited, restarting in ${delay}s" >>"$log"
+            sleep "$delay"
+            delay=$((delay * 2 > RESTART_MAX_DELAY ? RESTART_MAX_DELAY : delay * 2))
         done
     ) &
 }

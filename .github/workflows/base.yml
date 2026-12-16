@@ -688,6 +688,8 @@ jobs:
           min-ca-certs-version: "20260816"
           test-python-tls: true
           test-blender: true
+          save-blender-images: true
+          blender-images-artifact-name: blender-images-${{ github.run_id }}
           test-ports: |
             8000/health
           min-vram-gb: "8"

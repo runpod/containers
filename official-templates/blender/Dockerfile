@@ -53,9 +53,13 @@ RUN python3.12 -m venv /opt/runpod/blender/venv && \
 
 # Every Blender process loads add-ons and startup scripts from here as well as
 # its own: runpod_gpu.py puts Cycles on the GPU, and blender_mcp is the add-on
-# the MCP server talks to. Telemetry is off for both the add-on and the server.
+# the MCP server talks to. Telemetry is off for both the add-on and the server,
+# and so is the add-on's check for a newer addon.py on GitHub main, which a UI
+# Blender (the Pod's, on Xvfb) runs at every start and which would offer to
+# replace the pinned add-on with it.
 ENV BLENDER_SYSTEM_SCRIPTS=/opt/runpod/blender/blender-scripts \
-    DISABLE_TELEMETRY=true
+    DISABLE_TELEMETRY=true \
+    BLENDERMCP_NO_UPDATE_CHECK=1
 COPY blender-scripts /opt/runpod/blender/blender-scripts
 COPY --chmod=0644 scripts/runpod_blender_auth.py scripts/runpod_blender_mcp.py \
     scripts/runpod_blender_job.py scripts/handler.py scripts/render_job.py \
@@ -65,17 +69,19 @@ COPY --chmod=0755 scripts/blender /usr/local/bin/blender
 
 # The add-on comes out of the same mcp-for-blender wheel as the server, so the
 # two always match. Then fail the build here, not in a Pod, if an upgrade broke
-# the server wrapper (a tool it allows is gone, an SDK hook moved) or the
-# add-on or runpod_gpu no longer loads in this Blender, also without the
-# image's ENV, as over non-interactive SSH (see scripts/blender).
+# the server wrapper (a tool it allows is gone, an SDK hook moved), renamed the
+# add-on's update-check switch, or the add-on or runpod_gpu no longer loads in
+# this Blender, also without the image's ENV, as over non-interactive SSH (see
+# scripts/blender).
 RUN addon="$(/opt/runpod/blender/venv/bin/python -c 'import blender_mcp, pathlib; print(pathlib.Path(blender_mcp.__file__).parent / "bundled/addon.py")')" && \
+    grep -q '^ADDON_UPDATE_CHECK_ENV = "BLENDERMCP_NO_UPDATE_CHECK"$' "$addon" && \
     mkdir -p "${BLENDER_SYSTEM_SCRIPTS}/addons" && \
     install -m 0644 "$addon" "${BLENDER_SYSTEM_SCRIPTS}/addons/blender_mcp.py" && \
     PYTHONPATH=/opt/runpod/blender /opt/runpod/blender/venv/bin/python \
         /opt/runpod/blender/runpod_blender_mcp.py --check && \
-    env -u BLENDER_SYSTEM_SCRIPTS -u DISABLE_TELEMETRY \
+    env -u BLENDER_SYSTEM_SCRIPTS -u DISABLE_TELEMETRY -u BLENDERMCP_NO_UPDATE_CHECK \
         blender -b --factory-startup --addons blender_mcp --python-exit-code 1 --python-expr \
-        'import addon_utils, sys, runpod_gpu; loaded = addon_utils.check("blender_mcp")[1]; print("blender_mcp loaded:", loaded); sys.exit(0 if loaded else 1)'
+        'import addon_utils, os, sys, runpod_gpu; loaded = addon_utils.check("blender_mcp")[1]; quiet = os.environ.get("BLENDERMCP_NO_UPDATE_CHECK") == "1"; print("blender_mcp loaded:", loaded, "update check off:", quiet); sys.exit(0 if loaded and quiet else 1)'
 
 EXPOSE 8000
 
