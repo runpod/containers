@@ -13,7 +13,17 @@
          logging.debug(
              "[ComfyUI-Manager] Installing node: id=%s, version=%s, channel=%s, mode=%s",
              node_id,
-@@ -1829,6 +1835,8 @@ async def queue_start(request):
+@@ -924,6 +930,9 @@ async def task_worker():
+         return {"msg": f"An error occurred while updating '{node_name}'."}
+ 
+     async def do_update_comfyui(params: UpdateComfyUIParams) -> str:
++        # Runpod image: refused in the worker too: queue/task and the legacy
++        # batch queue an update without going through the routes that 403.
++        return "Updating ComfyUI is disabled on this image"
+         try:
+             repo_path = os.path.dirname(folder_paths.__file__)
+ 
+@@ -1829,6 +1838,8 @@ async def queue_start(request):
  @routes.post("/v2/manager/queue/update_comfyui")
  async def update_comfyui(request):
      """Queue a ComfyUI update based on the configured update policy."""
@@ -22,7 +32,7 @@
      rejection = security_utils.reject_simple_form_post(request)
      if rejection is not None:
          return rejection
-@@ -1880,6 +1888,8 @@ async def comfyui_versions(request):
+@@ -1880,6 +1891,8 @@ async def comfyui_versions(request):
  
  @routes.post("/v2/comfyui_manager/comfyui_switch_version")
  async def comfyui_switch_version(request):
@@ -80,7 +90,17 @@
  
 --- a/legacy/manager_server.py
 +++ b/legacy/manager_server.py
-@@ -1450,6 +1450,11 @@ async def _install_custom_node(json_data):
+@@ -538,6 +538,9 @@ async def task_worker():
+         return {'msg':f"An error occurred while updating '{node_name}'."}
+ 
+     async def do_update_comfyui(is_stable) -> str:
++        # Runpod image: refused in the worker too: queue/task and the legacy
++        # batch queue an update without going through the routes that 403.
++        return "Updating ComfyUI is disabled on this image"
+         try:
+             repo_path = os.path.dirname(folder_paths.__file__)
+             latest_tag = None
+@@ -1450,6 +1453,11 @@ async def _install_custom_node(json_data):
      git_url = None
  
      selected_version = json_data.get('selected_version')
@@ -92,7 +112,7 @@
      if json_data['version'] != 'unknown' and selected_version != 'unknown':
          if skip_post_install:
              if cnr_id in core.unified_manager.nightly_inactive_nodes or cnr_id in core.unified_manager.cnr_inactive_nodes:
-@@ -1621,6 +1626,8 @@ async def _update_custom_node(json_data):
+@@ -1621,6 +1629,8 @@ async def _update_custom_node(json_data):
  
  @routes.post("/v2/manager/queue/update_comfyui")
  async def update_comfyui(request):
@@ -101,7 +121,7 @@
      rejection = manager_security.reject_simple_form_post(request)
      if rejection is not None:
          return rejection
-@@ -1642,6 +1649,8 @@ async def comfyui_versions(request):
+@@ -1642,6 +1652,8 @@ async def comfyui_versions(request):
  
  @routes.post("/v2/comfyui_manager/comfyui_switch_version")
  async def comfyui_switch_version(request):

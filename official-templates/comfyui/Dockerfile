@@ -152,8 +152,9 @@ RUN MANAGER_UTIL="$(python3.12 -c 'import importlib.util, os; print(os.path.join
 # Runpod fixes to Manager itself. Manager is a pip package, not part of the
 # ComfyUI tree, so its patches live apart from patches/, one directory per
 # MANAGER_VERSION, and are applied to the installed package: the 403s on
-# update_comfyui and comfyui_switch_version keep the image's pinned ComfyUI
-# version, the ones on share and on the routes that read a stored credential
+# update_comfyui and comfyui_switch_version, and the same refusal in the task
+# worker that queue/task and the legacy batch reach directly, keep the image's
+# pinned ComfyUI version, the ones on share and on the routes that read a stored credential
 # keep Manager from handing those back over HTTP, and the '@' check refuses a
 # node spec that would resolve to a target the caller did not name.
 # Every one lands twice. __init__.py imports either glob/ or legacy/ depending
