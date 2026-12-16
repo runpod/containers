@@ -39,6 +39,9 @@ def main() -> None:
     if job.get("resolution"):
         scene.render.resolution_x, scene.render.resolution_y = job["resolution"]
         scene.render.resolution_percentage = 100
+    # A .blend saved for video or multilayer EXR output offers only that format
+    # until media_type is IMAGE; frames are always written as still images.
+    scene.render.image_settings.media_type = "IMAGE"
     scene.render.image_settings.file_format = job["format"]
 
     if job["engine"] == "CYCLES":

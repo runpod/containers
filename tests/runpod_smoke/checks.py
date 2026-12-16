@@ -1208,7 +1208,11 @@ run("eevee", {"script": MONKEY, "engine": "BLENDER_EEVEE",
 subprocess.run(
     ["blender", "-b", "--factory-startup", "--python-exit-code", "1",
      "--python-expr",
-     "import bpy; bpy.ops.wm.save_as_mainfile(filepath='/tmp/blender_smoke.blend')"],
+     # Saved for video output, as animation files often are: the job must
+     # still write its frames as stills.
+     "import bpy; im = bpy.context.scene.render.image_settings; "
+     "im.media_type = 'VIDEO'; im.file_format = 'FFMPEG'; "
+     "bpy.ops.wm.save_as_mainfile(filepath='/tmp/blender_smoke.blend')"],
     check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 with open("/tmp/blender_smoke.blend", "rb") as f:
     blend = base64.b64encode(f.read()).decode()

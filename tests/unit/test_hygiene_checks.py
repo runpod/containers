@@ -276,6 +276,8 @@ class CommandShapeTests(unittest.TestCase):
         self.assertIn('run("cycles"', command)
         self.assertIn('"engine": "BLENDER_EEVEE"', command)
         self.assertIn('run("blend_base64"', command)
+        # The uploaded .blend is saved for video output, which once broke jobs.
+        self.assertIn("im.media_type = 'VIDEO'", command)
         self.assertIn('"OPTIX")', command)
         # The worker is started the way a Serverless endpoint starts it.
         self.assertIn("BLENDER_MODE=serverless /opt/runpod/blender/start.sh --test_input", command)
