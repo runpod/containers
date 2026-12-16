@@ -18,11 +18,13 @@ from __future__ import annotations
 import base64
 import gzip
 import http.cookiejar
+import io
 import json
 import os
 import re
 import shlex
 import subprocess
+import tarfile
 import threading
 import time
 import urllib.error
@@ -1050,6 +1052,333 @@ def burn_check_command() -> str:
         "|| { echo 'no rust kernel in jupyter kernelspec list' >&2; exit 1; }; "
         "echo 'burn starter ok'"
     )
+
+
+# Every frame the Blender check renders lands here, for blender_collect_command.
+BLENDER_SMOKE_OUT = "/tmp/blender-smoke-out"
+
+# Runs inside `blender -b`. The Cycles device is read BEFORE rendering and the
+# script never sets it, so a pass means the image's runpod_gpu.py chose OptiX
+# on its own. EEVEE's renderer name is the GPU it really drew with.
+_BLENDER_RENDER_PROGRAM = """\
+import sys
+import bpy
+import gpu
+
+scene = bpy.context.scene
+scene.render.resolution_x, scene.render.resolution_y = 320, 240
+scene.render.resolution_percentage = 100
+scene.render.engine = "CYCLES"
+scene.cycles.samples = 16
+prefs = bpy.context.preferences.addons["cycles"].preferences
+print("cycles device:", prefs.compute_device_type, scene.cycles.device)
+if (prefs.compute_device_type, scene.cycles.device) != ("OPTIX", "GPU"):
+    # Cycles drops CUDA and OptiX silently when cuInit fails, so show whether
+    # the driver itself works here (999 with nvidia-smi fine = host fault).
+    import ctypes, os, _cycles
+    try:
+        cu_init = ctypes.CDLL("libcuda.so.1").cuInit(0)
+    except OSError as err:
+        cu_init = err
+    print("cuInit:", cu_init)
+    print("cycles device types (cuda, optix, hip, metal, oneapi, hiprt):",
+          _cycles.get_device_types())
+    print("/dev/nvidia-uvm present:", os.path.exists("/dev/nvidia-uvm"))
+    sys.exit("Cycles is not set to OptiX on the GPU: runpod_gpu.py did not pick it, "
+             "or the driver mounted no OptiX")
+scene.render.filepath = "/tmp/blender-smoke-out/render-cycles.png"
+bpy.ops.render.render(write_still=True)
+scene.render.engine = "BLENDER_EEVEE"
+scene.render.filepath = "/tmp/blender-smoke-out/render-eevee.png"
+bpy.ops.render.render(write_still=True)
+renderer = gpu.platform.renderer_get()
+print("eevee:", gpu.platform.backend_type_get(), renderer)
+if "nvidia" not in renderer.lower():
+    sys.exit(f"EEVEE did not render on the NVIDIA GPU: {renderer}")
+print("blender renders ok")
+"""
+
+# Runs with the image's venv Python against the MCP endpoint start.sh started.
+# Every request carries a Host that is not localhost, as one through the Runpod
+# proxy does: the MCP SDK refuses those unless the wrapper turned its
+# localhost-only check off. `look` goes all the way into Blender and back with
+# a rendered image, which is what a model gets.
+_BLENDER_MCP_PROGRAM = """\
+import base64
+import json
+import sys
+import time
+import urllib.error
+import urllib.request
+
+TOKEN = sys.argv[1]
+BASE = "http://127.0.0.1:8000"
+HOST = "smoke-8000.proxy.runpod.net"
+EXPECTED = ["execute_blender_code", "get_scene_info", "import_asset", "look", "search_assets"]
+
+
+def call(path, body=None, token=TOKEN, sid=None):
+    headers = {"Host": HOST, "Content-Type": "application/json",
+               "Accept": "application/json, text/event-stream"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    if sid:
+        headers["mcp-session-id"] = sid
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(BASE + path, data, headers, method="POST" if data else "GET")
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            raw = resp.read().decode()
+            sid = resp.headers.get("mcp-session-id") or sid
+            status = resp.status
+    except urllib.error.HTTPError as err:
+        return err.code, None, None
+    msgs = [json.loads(l[5:]) for l in raw.splitlines() if l.startswith("data:")]
+    return status, sid, msgs[-1] if msgs else (json.loads(raw) if raw.strip() else None)
+
+
+deadline = time.monotonic() + 180
+while True:
+    try:
+        if call("/health", token=None)[0] == 200:
+            break
+    except OSError:
+        pass
+    if time.monotonic() > deadline:
+        sys.exit("MCP endpoint on :8000 never answered /health")
+    time.sleep(3)
+
+INIT = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+    "protocolVersion": "2025-06-18", "capabilities": {},
+    "clientInfo": {"name": "smoke", "version": "0"}}}
+status = call("/mcp", INIT, token=None)[0]
+if status != 401:
+    sys.exit(f"MCP endpoint answered {status} without a token, expected 401")
+status, sid, _ = call("/mcp", INIT)
+if status != 200 or not sid:
+    sys.exit(f"MCP initialize with the token and a proxy Host: HTTP {status}")
+call("/mcp", {"jsonrpc": "2.0", "method": "notifications/initialized"}, sid=sid)
+_, _, msg = call("/mcp", {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, sid=sid)
+tools = sorted(t["name"] for t in msg["result"]["tools"])
+print("tools:", tools)
+if tools != EXPECTED:
+    sys.exit(f"MCP tools are {tools}, expected {EXPECTED}")
+
+# The add-on starts with Blender's UI, which can still be loading.
+LOOK = {"name": "look", "arguments": {"mode": "camera", "shading": "rendered", "max_size": 256}}
+deadline = time.monotonic() + 180
+while True:
+    _, _, msg = call("/mcp", {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": LOOK}, sid=sid)
+    result = msg["result"]
+    images = [c for c in result["content"] if c["type"] == "image"]
+    if images and not result.get("isError"):
+        break
+    if time.monotonic() > deadline:
+        sys.exit(f"look returned no image: {json.dumps(result)[:500]}")
+    time.sleep(5)
+print("look:", images[0]["mimeType"], len(images[0]["data"]), "base64 chars")
+ext = images[0]["mimeType"].rpartition("/")[2]
+with open(f"/tmp/blender-smoke-out/mcp-look.{ext}", "wb") as f:
+    f.write(base64.b64decode(images[0]["data"]))
+
+# A Pod's Blender has no sidebar to tick Poly Haven in, so start.sh turns it on.
+# Only the switch is checked: a Poly Haven outage gives another answer.
+SEARCH = {"name": "search_assets", "arguments": {"source": "polyhaven", "query": "rock", "limit": 1}}
+_, _, msg = call("/mcp", {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": SEARCH}, sid=sid)
+text = " ".join(c.get("text", "") for c in msg["result"]["content"])
+print("search_assets:", text[:160])
+if "switched off" in text:
+    sys.exit(f"Poly Haven is switched off in the Pod's Blender: {text[:300]}")
+print("blender mcp ok")
+"""
+
+# The Serverless handler, called in-process: a scripted Cycles job, an EEVEE
+# job and an uploaded .blend each render in their own `blender -b`, then a job
+# with no input, which must be refused.
+_BLENDER_HANDLER_PROGRAM = """\
+import base64
+import struct
+import subprocess
+import sys
+
+sys.path.insert(0, "/opt/runpod/blender")
+from handler import handler
+
+PNG = b"\\x89PNG\\r\\n\\x1a\\n"
+# The default cube goes first: a monkey at the origin sits inside it, and a
+# script that did nothing would render nearly the same frame.
+MONKEY = ("import bpy\\n"
+          "for o in [o for o in bpy.data.objects if o.type == 'MESH']: bpy.data.objects.remove(o)\\n"
+          "bpy.ops.mesh.primitive_monkey_add()")
+# At Blender's PNG settings a flat 320x240 frame is ~2.4 KB and these renders
+# are 40-70 KB, so a frame under this is blank.
+MIN_FRAME_BYTES = 10000
+
+
+def run(name, job, frames, engine, device):
+    result = handler({"id": f"smoke-{name}", "input": job})
+    print(name, {k: v for k, v in result.items() if k != "images"})
+    if "error" in result:
+        sys.exit(f"{name} job failed: {result}")
+    if len(result["images"]) != frames:
+        sys.exit(f"{name} job returned {len(result['images'])} frame(s), expected {frames}")
+    for i, image in enumerate(result["images"]):
+        data = base64.b64decode(image["data"])
+        with open(f"/tmp/blender-smoke-out/handler-{name}-{i}.png", "wb") as f:
+            f.write(data)
+        if data[:8] != PNG:
+            sys.exit(f"{name} job frame {i} is not a PNG")
+        size = list(struct.unpack(">II", data[16:24]))
+        if size != job["resolution"]:
+            sys.exit(f"{name} job frame {i} is {size[0]}x{size[1]}, asked for {job['resolution']}")
+        if len(data) < MIN_FRAME_BYTES:
+            sys.exit(f"{name} job frame {i} is {len(data)} bytes: a blank frame?")
+    if (result["engine"], result["device"]) != (engine, device):
+        sys.exit(f"{name} job rendered with {result['engine']} on {result['device']}, "
+                 f"expected {engine} on {device}")
+
+
+run("cycles", {"script": MONKEY, "resolution": [320, 240], "samples": 8,
+               "frames": [1, 2]}, 2, "CYCLES", "OPTIX")
+run("eevee", {"script": MONKEY, "engine": "BLENDER_EEVEE",
+              "resolution": [320, 240], "samples": 4}, 1, "BLENDER_EEVEE", "GPU")
+subprocess.run(
+    ["blender", "-b", "--factory-startup", "--python-exit-code", "1",
+     "--python-expr",
+     # Saved for EEVEE and video output: a job without an engine keeps the
+     # .blend's, and must still write its frames as stills.
+     "import bpy; scene = bpy.context.scene; scene.render.engine = 'BLENDER_EEVEE'; "
+     "im = scene.render.image_settings; im.media_type = 'VIDEO'; im.file_format = 'FFMPEG'; "
+     "bpy.ops.wm.save_as_mainfile(filepath='/tmp/blender_smoke.blend')"],
+    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+with open("/tmp/blender_smoke.blend", "rb") as f:
+    blend = base64.b64encode(f.read()).decode()
+run("blend_base64", {"blend_base64": blend, "resolution": [320, 240],
+                     "samples": 8, "frames": [1]}, 1, "BLENDER_EEVEE", "GPU")
+refused = handler({"id": "smoke-empty", "input": {}})
+if "error" not in refused:
+    sys.exit(f"an empty job was not refused: {refused}")
+print("blender handler ok")
+"""
+
+# What a Serverless worker runs: start.sh in serverless mode, handed one job
+# through the SDK's local test mode, which exits 1 if the job returns an error.
+_BLENDER_SERVERLESS_TEST_INPUT = json.dumps({"input": {
+    "script": "import bpy\nbpy.ops.mesh.primitive_monkey_add()",
+    "resolution": [64, 48], "samples": 4,
+}})
+
+
+# The container toolkit mounts the driver's OptiX, Vulkan and EGL libraries only
+# for the `graphics` capability. When they are missing, show what the host
+# mounted and what PID 1 asked for (SSH sessions do not inherit its env).
+_DRIVER_MOUNT_DIAG = (
+    "echo '--- driver ---'; "
+    "nvidia-smi --query-gpu=name,driver_version --format=csv,noheader || true; "
+    "echo \"--- PID 1 $(tr '\\0' '\\n' </proc/1/environ | grep '^NVIDIA_DRIVER_CAPABILITIES=')\"; "
+    "echo '--- NVIDIA libraries mounted ---'; "
+    "ls /usr/lib/x86_64-linux-gnu | grep -E '^lib(nv|nvidia|GLX_nvidia|EGL_nvidia|cuda)' || echo none; "
+    "ls /usr/share/vulkan/icd.d /etc/vulkan/icd.d 2>/dev/null || true"
+)
+
+# When the MCP step fails, the Blender start.sh runs with its UI on Xvfb is the
+# usual suspect, and its logs exist only on the pod. The add-on logs four lines
+# per /health probe; those are dropped so the tail shows Blender's own output.
+_BLENDER_POD_DIAG = (
+    "echo '--- driver ---'; "
+    "nvidia-smi --query-gpu=name,driver_version --format=csv,noheader || true; "
+    # Seconds alive: a Blender that keeps restarting is always young.
+    "echo '--- Blender and X server processes (pid, seconds alive, command) ---'; "
+    "ps -eo pid,etimes,args | grep -E '[/]opt/blender/blender|[X]vfb' || echo none; "
+    "for f in /var/log/blender/*.log; do "
+    "echo \"--- $f (last 60 lines) ---\"; "
+    "grep -vE 'Connected to client|Client handler (started|stopped)|Client disconnected' \"$f\" "
+    "| tail -n 60; "
+    "done"
+)
+
+
+def blender_check_command(token: str = config.BLENDER_TEST_MCP_TOKEN) -> str:
+    """Check what the Blender image adds on top of runpod/base:
+
+    - the toolkit mounted the driver's OptiX library (the `graphics`
+      capability the image requests);
+    - `blender -b` puts Cycles on OptiX by itself and EEVEE draws on the
+      NVIDIA GPU, not a software renderer;
+    - the MCP endpoint start.sh runs refuses a request without the token,
+      accepts one with a proxy Host, lists exactly the allowed tools, and
+      `look` returns an image rendered by the Blender running the add-on;
+    - the Serverless handler renders a Cycles job on OptiX, an EEVEE job and
+      an uploaded .blend, and refuses an empty job;
+    - start.sh in serverless mode runs the worker and completes a job.
+
+    `token` must be the BLENDER_MCP_TOKEN the pod was created with."""
+    venv_python = "/opt/runpod/blender/venv/bin/python"
+    return (
+        "set -eo pipefail\n"
+        f"rm -rf {BLENDER_SMOKE_OUT} && mkdir -p {BLENDER_SMOKE_OUT}\n"
+        "test -e /usr/lib/x86_64-linux-gnu/libnvoptix.so.1 "
+        f"|| {{ echo 'no libnvoptix.so.1: the driver graphics libraries are not mounted' >&2; "
+        f"{_DRIVER_MOUNT_DIAG}; exit 1; }}\n"
+        f"cat > /tmp/blender_smoke_render.py <<'PY'\n{_BLENDER_RENDER_PROGRAM}PY\n"
+        "blender -b --python-exit-code 1 --python /tmp/blender_smoke_render.py 2>&1 "
+        "| grep -v 'HIPEW initialization failed'\n"
+        f"cat > /tmp/blender_smoke_mcp.py <<'PY'\n{_BLENDER_MCP_PROGRAM}PY\n"
+        f"{venv_python} /tmp/blender_smoke_mcp.py {shlex.quote(token)} "
+        f"|| {{ {_BLENDER_POD_DIAG}; exit 1; }}\n"
+        # Tool-call arguments (code included) stay out of mcp.log, and Blender
+        # starts without libwayland's error.
+        "! grep -q 'Sending command' /var/log/blender/mcp.log "
+        "|| { echo 'mcp.log records tool-call arguments' >&2; exit 1; }\n"
+        "! grep -q 'XDG_RUNTIME_DIR is invalid' /var/log/blender/blender.log "
+        "|| { echo 'blender.log starts with the Wayland XDG_RUNTIME_DIR error' >&2; exit 1; }\n"
+        f"cat > /tmp/blender_smoke_handler.py <<'PY'\n{_BLENDER_HANDLER_PROGRAM}PY\n"
+        f"{venv_python} /tmp/blender_smoke_handler.py\n"
+        "BLENDER_MODE=serverless /opt/runpod/blender/start.sh "
+        f"--test_input {shlex.quote(_BLENDER_SERVERLESS_TEST_INPUT)} 2>&1 "
+        "| grep -E 'completed successfully|failed with error'\n"
+        "echo 'blender ok'"
+    )
+
+
+_FRAMES_BEGIN = "BLENDER-FRAMES-BEGIN"
+_FRAMES_END = "BLENDER-FRAMES-END"
+
+
+def blender_collect_command() -> str:
+    """Print every frame the Blender check rendered as one base64 tarball
+    between markers, so it can be told apart from anything else SSH prints."""
+    parent, name = os.path.split(BLENDER_SMOKE_OUT)
+    return (
+        f"echo {_FRAMES_BEGIN}; "
+        f"tar -cz -C {parent} {name} | base64 | tr -d '\\n'; "
+        f"echo; echo {_FRAMES_END}"
+    )
+
+
+def save_blender_frames(output: str, save_dir: str) -> list[str]:
+    """Unpack what blender_collect_command printed into save_dir. Returns the
+    files written; nothing if the output holds no frames."""
+    match = re.search(
+        rf"{_FRAMES_BEGIN}\s*(\S*)\s*{_FRAMES_END}", output or "",
+    )
+    if not match or not match.group(1):
+        return []
+    archive = tarfile.open(fileobj=io.BytesIO(base64.b64decode(match.group(1))), mode="r:gz")
+    os.makedirs(save_dir, exist_ok=True)
+    written = []
+    with archive:
+        for member in archive.getmembers():
+            if not member.isfile():
+                continue
+            name = os.path.basename(member.name)
+            source = archive.extractfile(member)
+            if not name or source is None:
+                continue
+            with open(os.path.join(save_dir, name), "wb") as f:
+                f.write(source.read())
+            written.append(name)
+    return sorted(written)
 
 
 # Series the Grafana dashboards resolve their template variables from

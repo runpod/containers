@@ -7,11 +7,13 @@
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import yaml  # noqa: E402
 
+import grype_ignore_audit  # noqa: E402
 from grype_ignore_audit import (  # noqa: E402
     added_rules,
     agent_text,
@@ -351,6 +353,22 @@ check("agent text round-trips through the body", agent_text(t["body"]), agent)
 check("no agent text in a prune-only body", agent_text(text(prune(SAMPLE, {OPENSSL}), [])["body"]),
       {"summary": "", "body": ""})
 check("bump without deletions", text(SAMPLE, ["base"], agent)["title"], "fix: base tar 1.35")
+
+# A run's jobs are paged in small pages: GitHub answers 502 for large ones.
+pages = '{"name":"Build / build-base","conclusion":"success"}\n' \
+        '{"name":"Build / build-pytorch (cu128)","conclusion":"failure"}\n'
+with mock.patch.object(grype_ignore_audit, "gh_json", return_value=[]), \
+        mock.patch.object(grype_ignore_audit.subprocess, "check_output", return_value=pages) as out:
+    builds = grype_ignore_audit.DevelopBuilds("o/r")
+    jobs = builds.jobs(7)
+    builds.jobs(7)
+argv = out.call_args.args[0]
+check("jobs come from paginated gh api", argv[:3], ["gh", "api", "--paginate"])
+check("jobs page size is small", f"runs/7/jobs?per_page={grype_ignore_audit.JOBS_PAGE_SIZE}" in argv[-1]
+      and grype_ignore_audit.JOBS_PAGE_SIZE <= 30, True)
+check("jobs are read once per run", out.call_count, 1)
+check("paged jobs feed family_built", (family_built(jobs, "base"), family_built(jobs, "pytorch")),
+      (True, False))
 
 if failures:
     print(f"\n{failures} failure(s)")

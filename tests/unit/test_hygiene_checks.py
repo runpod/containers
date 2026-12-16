@@ -7,17 +7,23 @@ quoting, and that the pip-check allow-list gates pass/fail the way the
 manifest promises.
 """
 
+import base64
+import io
+import os
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import sys
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from runpod_smoke import checks, config  # noqa: E402
+from runpod_smoke import runner  # noqa: E402
 from runpod_smoke.runner import _hygiene_checks  # noqa: E402
 
 
@@ -196,6 +202,7 @@ class CommandShapeTests(unittest.TestCase):
             "python_path": checks.python_path_check_command(),
             "autoresearch": checks.autoresearch_check_command(),
             "burn": checks.burn_check_command(),
+            "blender": checks.blender_check_command(),
             "dcgm_exporter": checks.dcgm_exporter_check_command(),
             "ray": checks.ray_check_command(),
         }
@@ -254,6 +261,56 @@ class CommandShapeTests(unittest.TestCase):
         # Pinned to the image's EGL ICD, so the toolkit's GLX ICD cannot mask it.
         self.assertIn(
             "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/nvidia_egl_icd.json", command,
+        )
+
+    def test_blender_check_covers_what_the_image_adds(self):
+        command = checks.blender_check_command(token="t0ken")
+        self.assertIn("libnvoptix.so.1", command)
+        # Missing graphics libraries show what the host mounted instead.
+        self.assertIn("NVIDIA_DRIVER_CAPABILITIES", command)
+        self.assertIn("blender -b --python-exit-code 1 --python /tmp/blender_smoke_render.py", command)
+        # The device is asserted, never set, so the image's own choice is tested.
+        self.assertIn('("OPTIX", "GPU")', command)
+        self.assertNotIn("compute_device_type =", command)
+        # EEVEE must draw on the GPU, not a software renderer.
+        self.assertIn('"nvidia" not in renderer.lower()', command)
+        # The MCP call uses the pod's token and a Host that is not localhost.
+        self.assertIn("/tmp/blender_smoke_mcp.py t0ken", command)
+        # A failed MCP step shows Blender's own logs, which exist only on the pod.
+        self.assertIn("for f in /var/log/blender/*.log", command)
+        # Poly Haven is on, code stays out of mcp.log, no Wayland error at start.
+        self.assertIn('"source": "polyhaven"', command)
+        self.assertIn("! grep -q 'Sending command' /var/log/blender/mcp.log", command)
+        self.assertIn("! grep -q 'XDG_RUNTIME_DIR is invalid'", command)
+        self.assertIn('HOST = "smoke-8000.proxy.runpod.net"', command)
+        self.assertIn("expected 401", command)
+        self.assertIn('"look"', command)
+        self.assertIn("/tmp/blender_smoke_handler.py", command)
+        # Both engines and an uploaded .blend go through the handler.
+        self.assertIn('run("cycles"', command)
+        self.assertIn('"engine": "BLENDER_EEVEE"', command)
+        self.assertIn('run("blend_base64"', command)
+        # The uploaded .blend is saved for video output, which once broke jobs,
+        # and for EEVEE, which a job without an engine must keep.
+        self.assertIn("im.media_type = 'VIDEO'", command)
+        self.assertIn('1, "BLENDER_EEVEE", "GPU")', command)
+        self.assertIn('"OPTIX")', command)
+        # The worker is started the way a Serverless endpoint starts it.
+        self.assertIn("BLENDER_MODE=serverless /opt/runpod/blender/start.sh --test_input", command)
+
+    def test_blender_check_starts_from_an_empty_frame_dir(self):
+        command = checks.blender_check_command(token="t0ken")
+        out = checks.BLENDER_SMOKE_OUT
+        self.assertIn(f"rm -rf {out} && mkdir -p {out}", command)
+        for name in ("render-cycles.png", "render-eevee.png", "mcp-look.", "handler-{name}-{i}.png"):
+            self.assertIn(f"{out}/{name}", command)
+        # Frames are checked for the size asked for and against being blank.
+        self.assertIn('size != job["resolution"]', command)
+        self.assertIn("len(data) < MIN_FRAME_BYTES", command)
+
+    def test_blender_check_defaults_to_the_pod_token(self):
+        self.assertIn(
+            checks.config.BLENDER_TEST_MCP_TOKEN, checks.blender_check_command(),
         )
 
     def test_dcgm_check_requires_the_dashboard_labels(self):
@@ -478,6 +535,74 @@ class PipCheckGatingTests(unittest.TestCase):
         # quietly match everything.
         code, _ = _run_pip_program((".*",), self.CONFLICTS, 1)
         self.assertEqual(code, 1)
+
+
+class BlenderFrames(unittest.TestCase):
+    """The frames the Blender check rendered come back as base64 between
+    markers and are unpacked on the runner, never logged."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+
+    @staticmethod
+    def _tarball(files: dict) -> str:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            for name, data in files.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        return base64.b64encode(buf.getvalue()).decode()
+
+    def test_collect_command_round_trip(self):
+        out = self.tmp / "blender-smoke-out"
+        out.mkdir()
+        (out / "render-cycles.png").write_bytes(b"cycles")
+        (out / "handler-eevee-0.png").write_bytes(b"eevee")
+        with mock.patch.object(checks, "BLENDER_SMOKE_OUT", str(out)):
+            command = checks.blender_collect_command()
+        # COPYFILE_DISABLE: macOS tar would add ._* metadata files; the pod's GNU tar does not.
+        proc = subprocess.run(["bash", "-c", command], capture_output=True, text=True, check=True,
+                              env={**os.environ, "COPYFILE_DISABLE": "1"})
+        saved = checks.save_blender_frames(f"ssh banner\n{proc.stdout}", str(self.tmp / "saved"))
+        self.assertEqual(saved, ["handler-eevee-0.png", "render-cycles.png"])
+        self.assertEqual((self.tmp / "saved/render-cycles.png").read_bytes(), b"cycles")
+
+    def test_member_paths_cannot_leave_the_save_dir(self):
+        payload = self._tarball({"blender-smoke-out/../../evil.png": b"x"})
+        output = f"{checks._FRAMES_BEGIN}\n{payload}\n{checks._FRAMES_END}"
+        saved = checks.save_blender_frames(output, str(self.tmp / "saved"))
+        self.assertEqual(saved, ["evil.png"])
+        self.assertTrue((self.tmp / "saved/evil.png").exists())
+        self.assertFalse((self.tmp / "evil.png").exists())
+
+    def test_no_frames_saves_nothing(self):
+        for output in ("", "tar: blender-smoke-out: No such file",
+                       f"{checks._FRAMES_BEGIN}\n\n{checks._FRAMES_END}"):
+            self.assertEqual(checks.save_blender_frames(output, str(self.tmp / "s")), [])
+
+    def test_runner_logs_names_not_base64(self):
+        payload = self._tarball({"blender-smoke-out/look.png": b"png" * 1000})
+        output = f"{checks._FRAMES_BEGIN}\n{payload}\n{checks._FRAMES_END}"
+        lines = []
+        with mock.patch.object(runner, "run_simple_check", return_value=(True, output)), \
+                mock.patch.object(runner, "log", lambda msg, **_: lines.append(msg)), \
+                mock.patch.object(config, "BLENDER_SAVE_DIR", str(self.tmp)):
+            runner._save_blender_frames(None, "pod123")
+        self.assertTrue((self.tmp / "pod123/look.png").exists())
+        self.assertEqual(len(lines), 1)
+        self.assertIn("look.png", lines[0])
+        self.assertNotIn(payload[:40], lines[0])
+
+    def test_a_broken_tarball_does_not_fail_the_check(self):
+        output = f"{checks._FRAMES_BEGIN}\nbm90IGEgdGFyYmFsbA==\n{checks._FRAMES_END}"
+        lines = []
+        with mock.patch.object(runner, "run_simple_check", return_value=(True, output)), \
+                mock.patch.object(runner, "log", lambda msg, **_: lines.append(msg)), \
+                mock.patch.object(config, "BLENDER_SAVE_DIR", str(self.tmp)):
+            runner._save_blender_frames(None, "pod123")
+        self.assertIn("could not save the Blender frames", lines[0])
 
 
 if __name__ == "__main__":
