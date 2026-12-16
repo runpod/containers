@@ -650,6 +650,11 @@ def git(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", *args], capture_output=True, text=True)
 
 
+# Jobs per page when listing a run's jobs. Pages of 70+ jobs of a large build
+# run get HTTP 502 from GitHub; 30 and below came back whole.
+JOBS_PAGE_SIZE = 20
+
+
 class DevelopBuilds:
     """Develop push runs of the build workflow, newest first, read lazily."""
 
@@ -664,7 +669,13 @@ class DevelopBuilds:
 
     def jobs(self, run: int) -> list[dict]:
         if run not in self._jobs:
-            self._jobs[run] = gh_json("run", "view", str(run), "--json", "jobs")["jobs"]
+            # Not `gh run view --json jobs`, which asks for 100 jobs a page.
+            out = subprocess.check_output(
+                ["gh", "api", "--paginate", "--jq", ".jobs[] | {name, conclusion}",
+                 f"repos/{self.repo}/actions/runs/{run}/jobs?per_page={JOBS_PAGE_SIZE}"],
+                text=True,
+            )
+            self._jobs[run] = [json.loads(line) for line in out.splitlines() if line]
         return self._jobs[run]
 
     def artifacts(self, run: int) -> list[dict]:
