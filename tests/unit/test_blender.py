@@ -212,7 +212,15 @@ class JobInput(unittest.TestCase):
         parsed = self.job.parse_job({"blend_url": "https://example.com/a.blend"})
         self.assertEqual(parsed["blend_url"], "https://example.com/a.blend")
 
+    def test_blend_keeps_its_engine_unless_given(self):
+        for source in ({"blend_url": "https://example.com/a.blend"}, {"blend_base64": "QQ=="}):
+            self.assertIsNone(self.job.parse_job(source)["engine"])
+            parsed = self.job.parse_job({**source, "engine": "CYCLES"})
+            self.assertEqual(parsed["engine"], "CYCLES")
+
     def test_engine_and_format(self):
+        self.assert_rejected({"blend_url": "https://example.com/a.blend", "engine": None},
+                             "engine must be")
         self.assert_rejected({"script": "x", "engine": "WORKBENCH"}, "engine must be")
         self.assert_rejected({"script": "x", "format": "TIFF"}, "format must be")
 

@@ -9,7 +9,8 @@ Input (every field optional, but a job needs `script`, `blend_url` or
                  change the scene. `bpy` is already imported.
   blend_url      http(s) URL of a .blend file to open first.
   blend_base64   the .blend file itself, base64-encoded. Not with blend_url.
-  engine         CYCLES (default) or BLENDER_EEVEE.
+  engine         CYCLES or BLENDER_EEVEE. Default: the .blend's engine if it is
+                 one of those, else CYCLES (always CYCLES for script-only jobs).
   samples        render samples, 1-65536. Default: the scene's.
   resolution     [width, height], each 1-16384. Default: the scene's.
   frames         frame numbers to render, at most MAX_FRAMES. Default: the
@@ -79,9 +80,14 @@ def parse_job(job_input) -> dict:
     if script is None and blend_url is None and blend_bytes is None:
         raise JobInputError("nothing to render: give script, blend_url or blend_base64")
 
-    engine = job_input.get("engine", "CYCLES")
-    if engine not in ENGINES:
-        raise JobInputError(f"engine must be one of {', '.join(ENGINES)}")
+    if "engine" in job_input:
+        engine = job_input["engine"]
+        if engine not in ENGINES:
+            raise JobInputError(f"engine must be one of {', '.join(ENGINES)}")
+    elif blend_url is None and blend_bytes is None:
+        engine = "CYCLES"
+    else:
+        engine = None
 
     fmt = job_input.get("format", "PNG")
     if fmt not in FORMATS:

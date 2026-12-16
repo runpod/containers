@@ -39,7 +39,7 @@ On a Serverless endpoint the image starts the render handler instead. Elsewhere,
 
 - `script`: Python to run in Blender before rendering (`bpy` is imported).
 - `blend_url` or `blend_base64`: a `.blend` file to open first.
-- `engine`: `CYCLES` (default) or `BLENDER_EEVEE`. `format`: `PNG` (default), `JPEG` or `OPEN_EXR`.
+- `engine`: `CYCLES` or `BLENDER_EEVEE` (default: the `.blend`'s engine, else `CYCLES`). `format`: `PNG` (default), `JPEG` or `OPEN_EXR`.
 - `samples`, `resolution`, `frames`: override the scene's settings.
 
 A job needs `script`, `blend_url` or `blend_base64`. The response has `images`, one per frame, with `data` base64-encoded. Responses have a size limit, so for large or many frames set `BUCKET_ENDPOINT_URL`, `BUCKET_ACCESS_KEY_ID` and `BUCKET_SECRET_ACCESS_KEY`, and `data` becomes a bucket URL.

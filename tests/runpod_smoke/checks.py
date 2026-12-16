@@ -1189,7 +1189,7 @@ PNG = b"\\x89PNG\\r\\n\\x1a\\n"
 MONKEY = "import bpy\\nbpy.ops.mesh.primitive_monkey_add()"
 
 
-def run(name, job, frames, device):
+def run(name, job, frames, engine, device):
     result = handler({"id": f"smoke-{name}", "input": job})
     print(name, {k: v for k, v in result.items() if k != "images"})
     if "error" in result:
@@ -1197,27 +1197,28 @@ def run(name, job, frames, device):
     heads = [base64.b64decode(i["data"])[:8] for i in result["images"]]
     if len(heads) != frames or any(h != PNG for h in heads):
         sys.exit(f"{name} job did not return {frames} PNG frame(s)")
-    if result["device"] != device:
-        sys.exit(f"{name} job rendered on {result['device']}, expected {device}")
+    if (result["engine"], result["device"]) != (engine, device):
+        sys.exit(f"{name} job rendered with {result['engine']} on {result['device']}, "
+                 f"expected {engine} on {device}")
 
 
 run("cycles", {"script": MONKEY, "resolution": [320, 240], "samples": 8,
-               "frames": [1, 2]}, 2, "OPTIX")
+               "frames": [1, 2]}, 2, "CYCLES", "OPTIX")
 run("eevee", {"script": MONKEY, "engine": "BLENDER_EEVEE",
-              "resolution": [320, 240], "samples": 4}, 1, "GPU")
+              "resolution": [320, 240], "samples": 4}, 1, "BLENDER_EEVEE", "GPU")
 subprocess.run(
     ["blender", "-b", "--factory-startup", "--python-exit-code", "1",
      "--python-expr",
-     # Saved for video output, as animation files often are: the job must
-     # still write its frames as stills.
-     "import bpy; im = bpy.context.scene.render.image_settings; "
-     "im.media_type = 'VIDEO'; im.file_format = 'FFMPEG'; "
+     # Saved for EEVEE and video output: a job without an engine keeps the
+     # .blend's, and must still write its frames as stills.
+     "import bpy; scene = bpy.context.scene; scene.render.engine = 'BLENDER_EEVEE'; "
+     "im = scene.render.image_settings; im.media_type = 'VIDEO'; im.file_format = 'FFMPEG'; "
      "bpy.ops.wm.save_as_mainfile(filepath='/tmp/blender_smoke.blend')"],
     check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 with open("/tmp/blender_smoke.blend", "rb") as f:
     blend = base64.b64encode(f.read()).decode()
 run("blend_base64", {"blend_base64": blend, "resolution": [320, 240],
-                     "samples": 8, "frames": [1]}, 1, "OPTIX")
+                     "samples": 8, "frames": [1]}, 1, "BLENDER_EEVEE", "GPU")
 refused = handler({"id": "smoke-empty", "input": {}})
 if "error" not in refused:
     sys.exit(f"an empty job was not refused: {refused}")
