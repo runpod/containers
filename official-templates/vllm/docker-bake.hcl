@@ -2,11 +2,11 @@
 # from `docker buildx imagetools inspect vllm/vllm-openai:<version>`.
 
 variable "VLLM_VERSION" {
-  default = "v0.34.0"
+  default = "v0.35.0"
 }
 
 variable "VLLM_DIGEST" {
-  default = "sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1"
+  default = "sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56"
 }
 
 group "default" {
