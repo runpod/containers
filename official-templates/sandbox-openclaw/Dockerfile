@@ -40,12 +40,13 @@ RUN apt-get update --yes && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
-# Upstream's Node 24.22.1 carries HIGH advisories fixed in 24.22.3. Only the
-# binary is swapped for the official build of the same line; upstream's npm and
-# corepack stay. A newer upstream Node is kept, so a later OpenClaw bump never
-# downgrades it. Drop this once an upstream release ships Node >= 24.22.3.
-ARG NODE_VERSION=24.22.3
-ARG NODE_SHA256=061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2
+# Upstream's Node 24.22.1 carries HIGH advisories fixed in 24.22.3; we pin the
+# latest 24 LTS (itself a security release). Only the binary is swapped for the
+# official build of the same line; upstream's npm and corepack stay. A newer
+# upstream Node is kept, so a later OpenClaw bump never downgrades it. Drop this
+# once an upstream release ships Node >= 24.24.0.
+ARG NODE_VERSION=24.24.0
+ARG NODE_SHA256=dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937
 RUN have="$(node --version)" && have="${have#v}" && \
     if [ "$(printf '%s\n' "${NODE_VERSION}" "${have}" | sort -V | head -n 1)" = "${NODE_VERSION}" ]; then \
         echo "upstream Node ${have} >= ${NODE_VERSION}, keeping it"; \
