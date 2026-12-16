@@ -1196,7 +1196,11 @@ sys.path.insert(0, "/opt/runpod/blender")
 from handler import handler
 
 PNG = b"\\x89PNG\\r\\n\\x1a\\n"
-MONKEY = "import bpy\\nbpy.ops.mesh.primitive_monkey_add()"
+# The default cube goes first: a monkey at the origin sits inside it, and a
+# script that did nothing would render nearly the same frame.
+MONKEY = ("import bpy\\n"
+          "for o in [o for o in bpy.data.objects if o.type == 'MESH']: bpy.data.objects.remove(o)\\n"
+          "bpy.ops.mesh.primitive_monkey_add()")
 # At Blender's PNG settings a flat 320x240 frame is ~2.4 KB and these renders
 # are 40-70 KB, so a frame under this is blank.
 MIN_FRAME_BYTES = 10000
