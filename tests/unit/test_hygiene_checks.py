@@ -266,6 +266,8 @@ class CommandShapeTests(unittest.TestCase):
     def test_blender_check_covers_what_the_image_adds(self):
         command = checks.blender_check_command(token="t0ken")
         self.assertIn("libnvoptix.so.1", command)
+        # Missing graphics libraries show what the host mounted instead.
+        self.assertIn("NVIDIA_DRIVER_CAPABILITIES", command)
         self.assertIn("blender -b --python-exit-code 1 --python /tmp/blender_smoke_render.py", command)
         # The device is asserted, never set, so the image's own choice is tested.
         self.assertIn('("OPTIX", "GPU")', command)

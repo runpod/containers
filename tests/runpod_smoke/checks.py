@@ -1269,6 +1269,18 @@ _BLENDER_SERVERLESS_TEST_INPUT = json.dumps({"input": {
 }})
 
 
+# The container toolkit mounts the driver's OptiX, Vulkan and EGL libraries only
+# for the `graphics` capability. When they are missing, show what the host
+# mounted and what PID 1 asked for (SSH sessions do not inherit its env).
+_DRIVER_MOUNT_DIAG = (
+    "echo '--- driver ---'; "
+    "nvidia-smi --query-gpu=name,driver_version --format=csv,noheader || true; "
+    "echo \"--- PID 1 $(tr '\\0' '\\n' </proc/1/environ | grep '^NVIDIA_DRIVER_CAPABILITIES=')\"; "
+    "echo '--- NVIDIA libraries mounted ---'; "
+    "ls /usr/lib/x86_64-linux-gnu | grep -E '^lib(nv|nvidia|GLX_nvidia|EGL_nvidia|cuda)' || echo none; "
+    "ls /usr/share/vulkan/icd.d /etc/vulkan/icd.d 2>/dev/null || true"
+)
+
 # When the MCP step fails, the Blender start.sh runs with its UI on Xvfb is the
 # usual suspect, and its logs exist only on the pod. The add-on logs four lines
 # per /health probe; those are dropped so the tail shows Blender's own output.
@@ -1306,7 +1318,8 @@ def blender_check_command(token: str = config.BLENDER_TEST_MCP_TOKEN) -> str:
         "set -eo pipefail\n"
         f"rm -rf {BLENDER_SMOKE_OUT} && mkdir -p {BLENDER_SMOKE_OUT}\n"
         "test -e /usr/lib/x86_64-linux-gnu/libnvoptix.so.1 "
-        "|| { echo 'no libnvoptix.so.1: the driver graphics libraries are not mounted' >&2; exit 1; }\n"
+        f"|| {{ echo 'no libnvoptix.so.1: the driver graphics libraries are not mounted' >&2; "
+        f"{_DRIVER_MOUNT_DIAG}; exit 1; }}\n"
         f"cat > /tmp/blender_smoke_render.py <<'PY'\n{_BLENDER_RENDER_PROGRAM}PY\n"
         "blender -b --python-exit-code 1 --python /tmp/blender_smoke_render.py 2>&1 "
         "| grep -v 'HIPEW initialization failed'\n"
