@@ -149,31 +149,33 @@ RUN MANAGER_UTIL="$(python3.12 -c 'import importlib.util, os; print(os.path.join
     sed -i 's/timeout=5)/timeout=30)/g' "$MANAGER_UTIL" && \
     python3.12 -m compileall -q "$MANAGER_UTIL"
 
-# ComfyUI listens on loopback behind the password proxy, and Manager loosens
-# its install gates on a loopback --listen. start.sh pins the config values
-# that close the gates in this Manager (see pin_manager_security). Newer
-# Manager releases add allow_flagged_nodepack_install, ORed with loopback, so
-# no config value closes it: fail here so a Manager bump decides about it.
-RUN MANAGER_PKG="$(python3.12 -c 'import importlib.util, os; print(os.path.dirname(importlib.util.find_spec("comfyui_manager").origin))')" && \
-    if grep -rq 'allow_flagged_nodepack_install' "$MANAGER_PKG" --include='*.py'; then \
-        echo "ComfyUI-Manager gained allow_flagged_nodepack_install; review pin_manager_security in start.sh" >&2; exit 1; \
-    fi
-
 # Runpod fixes to Manager itself. Manager is a pip package, not part of the
-# ComfyUI tree, so its patches live apart from patches/ and are applied to the
-# installed package: the 403s on update_comfyui and comfyui_switch_version keep
-# the image's pinned ComfyUI version, the ones on share and on the four routes
-# that read a stored credential (openart, matrix, youml, comfyworkflows) keep
-# Manager from handing those back over HTTP, and the '@' check refuses a node
-# spec that would resolve to a target the caller did not name.
+# ComfyUI tree, so its patches live apart from patches/, one directory per
+# MANAGER_VERSION, and are applied to the installed package: the 403s on
+# update_comfyui and comfyui_switch_version, and the same refusal in the task
+# worker that queue/task and the legacy batch reach directly, keep the image's
+# pinned ComfyUI version, the ones on share and on the routes that read a stored credential
+# keep Manager from handing those back over HTTP, and the '@' check refuses a
+# node spec that would resolve to a target the caller did not name.
 # Every one lands twice. __init__.py imports either glob/ or legacy/ depending
 # on --enable-manager-legacy-ui, which this template documents, and the two
 # carry the same routes; patching only glob/ would leave the legacy UI open.
 # git apply refuses a patch whose context has moved, so a MANAGER_VERSION bump
-# that touches this code fails the build instead of shipping without the fixes.
+# that touches this code fails the build instead of shipping without the fixes,
+# and a MANAGER_VERSION with no directory fails on the missing patch.
+#
+# ComfyUI listens on loopback behind the password proxy, and Manager loosens
+# its gates on a loopback --listen. start.sh pins the config values that close
+# them (see pin_manager_security), but from 4.5 a loopback listener alone also
+# allows Registry-flagged node versions, which no config value closes; the 4.6
+# patch removes that bypass. The check after it fails the build if any caller
+# of is_loopback_listener is left, so a Manager bump has to decide about it.
 COPY manager-patches/ /tmp/manager-patches/
 RUN MANAGER_PKG="$(python3.12 -c 'import importlib.util, os; print(os.path.dirname(importlib.util.find_spec("comfyui_manager").origin))')" && \
-    git -C "$MANAGER_PKG" apply --verbose -p1 /tmp/manager-patches/*.patch && \
+    git -C "$MANAGER_PKG" apply --verbose -p1 /tmp/manager-patches/"${MANAGER_VERSION}"/*.patch && \
+    if grep -rnP --include='*.py' '(?<!def )is_loopback_listener\(' "$MANAGER_PKG"; then \
+        echo "ComfyUI-Manager still lets a loopback listener through; review manager-patches/${MANAGER_VERSION}" >&2; exit 1; \
+    fi && \
     python3.12 -m compileall -q "$MANAGER_PKG"
 
 # SageAttention needs a compile per torch + CUDA pair, so it comes as a pinned

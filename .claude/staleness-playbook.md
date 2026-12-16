@@ -200,10 +200,11 @@ ComfyUI release pins in its own `manager_requirements.txt` (the build asserts th
 two agree). Read it from the release, do not guess, and do not reuse the
 neighbouring entry's value.
 
-`manager-patches/comfyui-manager.patch` applies to Manager 4.2.2 only, and does
-not apply to 4.5. Add a release only if its `manager_version` is one that
-`COMFYUI_VERSIONS` already uses. For a newer one, change no files for it and
-write in the notes that the release needs the Manager patch ported first.
+`manager-patches/` holds one directory per Manager version (`4.2.2/`, `4.6/`),
+and the build applies `manager-patches/<manager_version>/`. Add a release only
+if its `manager_version` already has a directory there. For any other one,
+change no files for it and write in the notes that the release needs the
+Manager patch ported first.
 
 Shared pins (one each, across all ComfyUI versions), 12-char short SHAs:
 - `KJNODES_SHA`: latest default-branch commit of `kijai/ComfyUI-KJNodes`.
