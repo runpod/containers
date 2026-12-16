@@ -276,6 +276,10 @@ class CommandShapeTests(unittest.TestCase):
         self.assertIn("/tmp/blender_smoke_mcp.py t0ken", command)
         # A failed MCP step shows Blender's own logs, which exist only on the pod.
         self.assertIn("for f in /var/log/blender/*.log", command)
+        # Poly Haven is on, code stays out of mcp.log, no Wayland error at start.
+        self.assertIn('"source": "polyhaven"', command)
+        self.assertIn("! grep -q 'Sending command' /var/log/blender/mcp.log", command)
+        self.assertIn("! grep -q 'XDG_RUNTIME_DIR is invalid'", command)
         self.assertIn('HOST = "smoke-8000.proxy.runpod.net"', command)
         self.assertIn("expected 401", command)
         self.assertIn('"look"', command)

@@ -1180,6 +1180,15 @@ print("look:", images[0]["mimeType"], len(images[0]["data"]), "base64 chars")
 ext = images[0]["mimeType"].rpartition("/")[2]
 with open(f"/tmp/blender-smoke-out/mcp-look.{ext}", "wb") as f:
     f.write(base64.b64decode(images[0]["data"]))
+
+# A Pod's Blender has no sidebar to tick Poly Haven in, so start.sh turns it on.
+# Only the switch is checked: a Poly Haven outage gives another answer.
+SEARCH = {"name": "search_assets", "arguments": {"source": "polyhaven", "query": "rock", "limit": 1}}
+_, _, msg = call("/mcp", {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": SEARCH}, sid=sid)
+text = " ".join(c.get("text", "") for c in msg["result"]["content"])
+print("search_assets:", text[:160])
+if "switched off" in text:
+    sys.exit(f"Poly Haven is switched off in the Pod's Blender: {text[:300]}")
 print("blender mcp ok")
 """
 
@@ -1304,6 +1313,12 @@ def blender_check_command(token: str = config.BLENDER_TEST_MCP_TOKEN) -> str:
         f"cat > /tmp/blender_smoke_mcp.py <<'PY'\n{_BLENDER_MCP_PROGRAM}PY\n"
         f"{venv_python} /tmp/blender_smoke_mcp.py {shlex.quote(token)} "
         f"|| {{ {_BLENDER_POD_DIAG}; exit 1; }}\n"
+        # Tool-call arguments (code included) stay out of mcp.log, and Blender
+        # starts without libwayland's error.
+        "! grep -q 'Sending command' /var/log/blender/mcp.log "
+        "|| { echo 'mcp.log records tool-call arguments' >&2; exit 1; }\n"
+        "! grep -q 'XDG_RUNTIME_DIR is invalid' /var/log/blender/blender.log "
+        "|| { echo 'blender.log starts with the Wayland XDG_RUNTIME_DIR error' >&2; exit 1; }\n"
         f"cat > /tmp/blender_smoke_handler.py <<'PY'\n{_BLENDER_HANDLER_PROGRAM}PY\n"
         f"{venv_python} /tmp/blender_smoke_handler.py\n"
         "BLENDER_MODE=serverless /opt/runpod/blender/start.sh "

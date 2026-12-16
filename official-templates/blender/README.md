@@ -24,7 +24,7 @@ Built on our base image, which provides SSH and JupyterLab. There is no Blender 
 
 4. Ask for a scene, for example: *"Build a low-poly island at sunset and render it through the camera."*
 
-The model gets `get_scene_info`, `execute_blender_code`, `look` (an image of the viewport or a quick render through the camera), `search_assets` and `import_asset`. Asset sources are off until you enable them in the add-on's preferences. Tools that call paid third-party services are not served, and telemetry is off. For a full-quality render, ask the model to render with `execute_blender_code` into `/workspace`, then download the file from JupyterLab. Attach a network volume at `/workspace` to keep renders and `.blend` files: without one, `/workspace` is lost when the Pod restarts or stops.
+The model gets `get_scene_info`, `execute_blender_code`, `look` (an image of the viewport or a quick render through the camera), `search_assets` and `import_asset`. Assets come from Poly Haven (free, CC0); sources that need an API key are off. Tools that call paid third-party services are not served, and telemetry is off. For a full-quality render, ask the model to render with `execute_blender_code` into `/workspace`, then download the file from JupyterLab. Attach a network volume at `/workspace` to keep renders and `.blend` files: without one, `/workspace` is lost when the Pod restarts or stops.
 
 Blender runs on a virtual display (Xvfb), because the add-on does not work in `blender -b`. If a script crashes Blender, it restarts within seconds. `/health` on port 8000 returns 200 once Blender answers, 503 while it starts. Logs are in `/var/log/blender/`.
 
@@ -52,6 +52,7 @@ Anyone who can submit jobs can run any Python in the worker, so keep the endpoin
 |---|---|---|
 | `BLENDER_MCP_TOKEN` | (none) | Required for the MCP endpoint, 16+ characters. |
 | `BLENDER_MCP_PORT` | `8000` | Port of the MCP endpoint. |
+| `BLENDER_MCP_POLYHAVEN` | `1` | `0` turns Poly Haven assets off. |
 | `BLENDER_CYCLES_DEVICE` | auto | `OPTIX`, `CUDA` or `CPU`. |
 | `BLENDER_MODE` | auto | `pod` or `serverless`. |
 | `BLENDER_JOB_TIMEOUT` | `3600` | Serverless: seconds per job. |

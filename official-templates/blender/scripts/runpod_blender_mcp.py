@@ -16,12 +16,16 @@ Changes from upstream's own entry point (blender_mcp.server:main):
     server through the visitor's browser; such a page cannot attach an
     Authorization header, so the bearer token on every request covers it.
   - No update check and no context log.
+  - The server's own log and the SDK's request log are kept to warnings: at
+    INFO they record every tool call's arguments, the full source of any code
+    sent to execute_blender_code included.
 
 `--check` verifies all of the above against the installed packages without
 serving anything, so the image build fails when an upgrade breaks it.
 """
 
 import asyncio
+import logging
 import os
 import sys
 
@@ -42,6 +46,9 @@ ALLOWED_TOOLS = frozenset(
     }
 )
 
+# Loggers that write tool-call arguments at INFO.
+QUIET_LOGGERS = ("BlenderMCPServer", "mcp.server.lowlevel.server")
+
 PORT_ENV = "BLENDER_MCP_PORT"
 DEFAULT_PORT = 8000
 
@@ -58,6 +65,9 @@ def build_server():
         )
     for name in sorted(names - ALLOWED_TOOLS):
         mcp.remove_tool(name)
+
+    for name in QUIET_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
 
     mcp.settings.transport_security = TransportSecuritySettings(
         enable_dns_rebinding_protection=False
@@ -82,6 +92,15 @@ def main(argv: list[str]) -> int:
                 "the Runpod proxy would be refused"
             )
         print("MCP Host check: off (the bearer token guards every request)")
+        # Fails if upstream renames the logger that records tool arguments.
+        import blender_mcp.server
+
+        if blender_mcp.server.logger.isEnabledFor(logging.INFO):
+            raise SystemExit(
+                f"blender_mcp logs at INFO through {blender_mcp.server.logger.name!r}: "
+                "tool-call code would reach mcp.log. Update QUIET_LOGGERS."
+            )
+        print("MCP tool-call logging: warnings only")
         BearerAuth(lambda *_: None, token="x" * 16)
         return 0
 

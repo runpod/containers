@@ -63,7 +63,7 @@ ENV BLENDER_SYSTEM_SCRIPTS=/opt/runpod/blender/blender-scripts \
 COPY blender-scripts /opt/runpod/blender/blender-scripts
 COPY --chmod=0644 scripts/runpod_blender_auth.py scripts/runpod_blender_mcp.py \
     scripts/runpod_blender_job.py scripts/handler.py scripts/render_job.py \
-    /opt/runpod/blender/
+    scripts/runpod_blender_addon.py /opt/runpod/blender/
 COPY --chmod=0755 scripts/start.sh /opt/runpod/blender/start.sh
 COPY --chmod=0755 scripts/blender /usr/local/bin/blender
 

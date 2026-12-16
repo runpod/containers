@@ -79,10 +79,16 @@ start_xvfb() {
 }
 
 mkdir -p "$LOG_DIR"
+# Blender tries Wayland before X11, and without a runtime dir libwayland prints
+# an error and a backtrace on every start that reads like a crash.
+XDG_RUNTIME_DIR="${X11_TMP}/runtime-${EUID}"
+export XDG_RUNTIME_DIR
+mkdir -p "$XDG_RUNTIME_DIR"
+chmod 0700 "$XDG_RUNTIME_DIR"
 
 keep_running xvfb start_xvfb
 export DISPLAY=":${DISPLAY_NUM}"
-keep_running blender "$BLENDER_BIN" --addons blender_mcp
+keep_running blender "$BLENDER_BIN" --python "$BLENDER_HOME/runpod_blender_addon.py"
 
 port=${BLENDER_MCP_PORT:-8000}
 token=${BLENDER_MCP_TOKEN:-}

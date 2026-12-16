@@ -134,7 +134,7 @@ class StartScript(unittest.TestCase):
         _, _, calls = self.run_start({}, "--flag", wait_for="base_start")
         self.assertIn("base_start --flag", calls)
         self.assertTrue(any(c.startswith("Xvfb :99 ") for c in calls), calls)
-        self.assertIn("blender --addons blender_mcp", calls)
+        self.assertIn(f"blender --python {Path(self.tmp.name) / 'home/runpod_blender_addon.py'}", calls)
         self.assertFalse(any("runpod_blender_mcp.py" in c for c in calls), calls)
 
     def test_pod_with_short_token_does_not_start_mcp(self):
@@ -170,6 +170,14 @@ class StartScript(unittest.TestCase):
             out = proc.communicate(timeout=10)[0]
             self.assertIn(expected, out, token)
             self.calls.unlink()
+
+    def test_blender_gets_a_private_runtime_dir_and_the_addon_script(self):
+        self.stub(self.bin_dir / "blender", extra=f'echo "blender-xdg $XDG_RUNTIME_DIR" >> "{self.calls}"')
+        _, _, calls = self.run_start({}, wait_for="blender-xdg")
+        xdg = Path(next(c for c in calls if c.startswith("blender-xdg")).split(" ", 1)[1])
+        self.assertEqual(xdg.parent, self.x11)
+        self.assertEqual(xdg.stat().st_mode & 0o777, 0o700)
+        self.assertIn(f"blender --python {Path(self.tmp.name) / 'home/runpod_blender_addon.py'}", calls)
 
     def test_stale_xvfb_lock_is_cleared_before_xvfb_starts(self):
         (self.x11 / ".X99-lock").write_text("12345\n")
