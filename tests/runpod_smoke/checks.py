@@ -1260,6 +1260,23 @@ _BLENDER_SERVERLESS_TEST_INPUT = json.dumps({"input": {
 }})
 
 
+# When the MCP step fails, the Blender start.sh runs with its UI on Xvfb is the
+# usual suspect, and its logs exist only on the pod. The add-on logs four lines
+# per /health probe; those are dropped so the tail shows Blender's own output.
+_BLENDER_POD_DIAG = (
+    "echo '--- driver ---'; "
+    "nvidia-smi --query-gpu=name,driver_version --format=csv,noheader || true; "
+    # Seconds alive: a Blender that keeps restarting is always young.
+    "echo '--- Blender and X server processes (pid, seconds alive, command) ---'; "
+    "ps -eo pid,etimes,args | grep -E '[/]opt/blender/blender|[X]vfb' || echo none; "
+    "for f in /var/log/blender/*.log; do "
+    "echo \"--- $f (last 60 lines) ---\"; "
+    "grep -vE 'Connected to client|Client handler (started|stopped)|Client disconnected' \"$f\" "
+    "| tail -n 60; "
+    "done"
+)
+
+
 def blender_check_command(token: str = config.BLENDER_TEST_MCP_TOKEN) -> str:
     """Check what the Blender image adds on top of runpod/base:
 
@@ -1285,7 +1302,8 @@ def blender_check_command(token: str = config.BLENDER_TEST_MCP_TOKEN) -> str:
         "blender -b --python-exit-code 1 --python /tmp/blender_smoke_render.py 2>&1 "
         "| grep -v 'HIPEW initialization failed'\n"
         f"cat > /tmp/blender_smoke_mcp.py <<'PY'\n{_BLENDER_MCP_PROGRAM}PY\n"
-        f"{venv_python} /tmp/blender_smoke_mcp.py {shlex.quote(token)}\n"
+        f"{venv_python} /tmp/blender_smoke_mcp.py {shlex.quote(token)} "
+        f"|| {{ {_BLENDER_POD_DIAG}; exit 1; }}\n"
         f"cat > /tmp/blender_smoke_handler.py <<'PY'\n{_BLENDER_HANDLER_PROGRAM}PY\n"
         f"{venv_python} /tmp/blender_smoke_handler.py\n"
         "BLENDER_MODE=serverless /opt/runpod/blender/start.sh "

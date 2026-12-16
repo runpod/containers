@@ -274,6 +274,8 @@ class CommandShapeTests(unittest.TestCase):
         self.assertIn('"nvidia" not in renderer.lower()', command)
         # The MCP call uses the pod's token and a Host that is not localhost.
         self.assertIn("/tmp/blender_smoke_mcp.py t0ken", command)
+        # A failed MCP step shows Blender's own logs, which exist only on the pod.
+        self.assertIn("for f in /var/log/blender/*.log", command)
         self.assertIn('HOST = "smoke-8000.proxy.runpod.net"', command)
         self.assertIn("expected 401", command)
         self.assertIn('"look"', command)
