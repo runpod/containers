@@ -6,9 +6,9 @@
 
 ARG BASE_IMAGE=non-existing
 
-ARG DCGM_VERSION=4.6.1
+ARG DCGM_VERSION=4.8.0
 ARG DCGM_APT_VERSION=1:${DCGM_VERSION}-1
-ARG DCGM_EXPORTER_VERSION=4.8.4
+ARG DCGM_EXPORTER_VERSION=4.10.0
 
 # dcgm-exporter binary source. We lift only the exporter binary + default
 # counter CSVs from NVIDIA's pinned image; the DCGM runtime it links against
@@ -45,13 +45,16 @@ ARG DCGM_PACKAGE=datacenter-gpu-manager-4-cuda12
 # here, not in base, because only cluster images run Slurm, and adding it to
 # base (with libhwloc-plugins, libxnvctrl0) broke autoresearch cuda1290's
 # torch.compile with CUBLAS_STATUS_INVALID_VALUE.
-RUN apt-get update --yes && \
+RUN printf 'Package: datacenter-gpu-manager-4-* libdcgm* dcgmi nv-hostengine\nPin: version %s\nPin-Priority: 1001\n' \
+        "${DCGM_APT_VERSION}" > /etc/apt/preferences.d/dcgm && \
+    apt-get update --yes && \
     apt-get install --yes --no-install-recommends \
         libibverbs1 ibverbs-providers rdma-core ibverbs-utils infiniband-diags perftest \
         supervisor \
         libpmix2t64 \
         "${DCGM_PACKAGE}=${DCGM_APT_VERSION}" \
         "datacenter-gpu-manager-4-core=${DCGM_APT_VERSION}" && \
+    rm /etc/apt/preferences.d/dcgm && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
@@ -67,8 +70,8 @@ RUN curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/node_exporter.tar.gz \
     rm -rf /tmp/node_exporter*
 
 # Prometheus — scraper + query engine (pinned + SHA-256 verified).
-ARG PROMETHEUS_VERSION=3.16.0
-ARG PROMETHEUS_SHA256=68727009472a2c02e1ff7f062fd5b3e637285bffc8fc2d340c76fb449d6e0f34
+ARG PROMETHEUS_VERSION=3.17.0
+ARG PROMETHEUS_SHA256=9a73a05033c76ccec9dba2285eabdd897d347186908fa79417356f915fdb9427
 RUN curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/prometheus.tar.gz \
         "https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}/prometheus-${PROMETHEUS_VERSION}.linux-amd64.tar.gz" && \
     echo "${PROMETHEUS_SHA256}  /tmp/prometheus.tar.gz" | sha256sum -c - && \
@@ -79,9 +82,9 @@ RUN curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/prometheus.tar.gz \
     rm -rf /tmp/prometheus*
 
 # Grafana OSS — dashboards (pinned + SHA-256 verified).
-ARG GRAFANA_VERSION=13.3.2
-ARG GRAFANA_BUILD=44555861735
-ARG GRAFANA_SHA256=e6f06cf4ad96a4809294c2e78d3ebe6bc42a79bff36ffe35eefbe502fc19aa87
+ARG GRAFANA_VERSION=13.4.0
+ARG GRAFANA_BUILD=47910217634
+ARG GRAFANA_SHA256=536489fe267a1679697abd4b389223e0ed3a58a94837590ca4cf422ffe8c8d23
 RUN curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/grafana.tar.gz \
         "https://dl.grafana.com/grafana/release/${GRAFANA_VERSION}/grafana_${GRAFANA_VERSION}_${GRAFANA_BUILD}_linux_amd64.tar.gz" && \
     echo "${GRAFANA_SHA256}  /tmp/grafana.tar.gz" | sha256sum -c - && \

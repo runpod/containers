@@ -56,7 +56,7 @@ DCGM_FI_DEV_RETIRED_PENDING, gauge,   Pages flagged for retirement pending reboo
 # Throttling
 DCGM_FI_DEV_POWER_VIOLATION,      counter, Throttling duration due to power cap (in ns).
 DCGM_FI_DEV_THERMAL_VIOLATION,    counter, Throttling duration due to thermal limits (in ns).
-DCGM_FI_DEV_CLOCKS_EVENT_REASONS, gauge,   Bitmask of active clock throttle reasons.
+DCGM_EXP_CLOCK_EVENTS_COUNT,      gauge,   Clock events observed during the configured time window.
 
 # PCIe link state
 DCGM_FI_DEV_PCIE_LINK_GEN,   gauge, Current PCIe link generation.
