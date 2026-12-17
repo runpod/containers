@@ -14,7 +14,8 @@
 # it.
 #
 # Config: {"type": "route-mtu"} uses the MTU of the device that holds the node's IPv4 default
-# route. {"type": "route-mtu", "mtu": 1400} sets the MTU explicitly.
+# route. {"type": "route-mtu", "mtu": 1400} sets the MTU explicitly. When that MTU is not smaller
+# than the pod interface's, the plugin changes nothing.
 set -euo pipefail
 
 readonly SUPPORTED_VERSIONS='"0.4.0","1.0.0","1.1.0"'
@@ -79,7 +80,7 @@ uplink_mtu() {
 }
 
 cmd_add() {
-  local conf=$1 prev own mtu gw err re
+  local conf=$1 prev own mtu link gw err re
   [[ -n ${CNI_NETNS:-} && -n ${CNI_IFNAME:-} ]] || fail 4 "CNI_NETNS and CNI_IFNAME must be set"
   json_object "$conf" prevResult ||
     fail 7 "no prevResult: route-mtu must follow the main plugin in a conflist"
@@ -97,6 +98,18 @@ cmd_add() {
       mtu=$uplink
     fi
     ((mtu >= 576 && mtu <= 65535)) || fail 7 "MTU $mtu is out of range"
+
+    # Only lower the route MTU, never raise it: a route MTU above the link's would send packets
+    # the veth drops. sysfs follows the mount namespace, not the netns, so ask ip in the netns.
+    if ! link=$(nsenter --net="$CNI_NETNS" ip -o link show dev "$CNI_IFNAME" 2>&1); then
+      fail 11 "ip link show in $CNI_NETNS: $link"
+    fi
+    re=' mtu ([0-9]+)'
+    [[ $link =~ $re ]] || fail 11 "no MTU on $CNI_IFNAME in $CNI_NETNS"
+    if ((mtu >= BASH_REMATCH[1])); then
+      printf '%s\n' "$prev"
+      return 0
+    fi
 
     re='"gateway"[[:space:]]*:[[:space:]]*"([0-9]+(\.[0-9]+){3})"'
     [[ $prev =~ $re ]] || fail 7 "prevResult has a default route but no IPv4 gateway"

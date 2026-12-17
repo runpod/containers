@@ -2,7 +2,7 @@
 
 The plugin is run with bash, with a stub `nsenter` first on PATH that records its arguments
 instead of entering a network namespace. Every case passes "mtu" in the plugin's config, so
-the host's own default route plays no part.
+the host's own default route plays no part. The stub reports the pod link's MTU.
 """
 
 import json
@@ -16,7 +16,14 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PLUGIN = REPO_ROOT / "official-templates" / "k3s-node" / "route-mtu"
 
+# `ip -o link show` prints a link line with STUB_LINK_MTU (default 8950) and exits STUB_LINK_RC.
+# Any other command (the route change) is logged to STUB_LOG and exits STUB_RC.
 STUB = """#!/bin/sh
+if [ "$3" = -o ]; then
+  [ "${STUB_LINK_RC:-0}" = 0 ] || { echo "Cannot find device" >&2; exit "$STUB_LINK_RC"; }
+  echo "2: eth0@if7: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu ${STUB_LINK_MTU:-8950} qdisc noqueue"
+  exit 0
+fi
 printf '%s\\n' "$*" > "$STUB_LOG"
 [ -n "${STUB_STDERR:-}" ] && printf '%s\\n' "$STUB_STDERR" >&2
 exit "${STUB_RC:-0}"
@@ -97,6 +104,38 @@ CASES = [
         "command": "ADD",
         "stdin": conf(PREV_DEFAULT, mtu=575),
         "expected": {"rc": 1, "code": 7, "nsenter": None},
+    },
+    {
+        "description": "boundary: an MTU one below the link's is set",
+        "command": "ADD",
+        "stdin": conf(PREV_DEFAULT, mtu=1449),
+        "env": {"STUB_LINK_MTU": "1450"},
+        "expected": {
+            "rc": 0,
+            "stdout": PREV_DEFAULT,
+            "nsenter": "--net=/var/run/netns/test ip -4 route change default via 192.0.2.1 dev eth0 mtu 1449",
+        },
+    },
+    {
+        "description": "boundary: an MTU equal to the link's changes nothing",
+        "command": "ADD",
+        "stdin": conf(PREV_DEFAULT, mtu=1450),
+        "env": {"STUB_LINK_MTU": "1450"},
+        "expected": {"rc": 0, "stdout": PREV_DEFAULT, "nsenter": None},
+    },
+    {
+        "description": "an MTU above the link's is never set: the route is not raised",
+        "command": "ADD",
+        "stdin": conf(PREV_DEFAULT, mtu=1500),
+        "env": {"STUB_LINK_MTU": "1450"},
+        "expected": {"rc": 0, "stdout": PREV_DEFAULT, "nsenter": None},
+    },
+    {
+        "description": "a failing ip link show is reported",
+        "command": "ADD",
+        "stdin": conf(PREV_DEFAULT),
+        "env": {"STUB_LINK_RC": "1"},
+        "expected": {"rc": 1, "code": 11, "nsenter": None, "msg_contains": "Cannot find device"},
     },
     {
         "description": "a failing ip route change is reported with its stderr",

@@ -240,7 +240,27 @@ if [ "${1:-}" = agent ] && [ -n "${NODE_ADDR:-}" ]; then
   install -m 0755 /usr/local/lib/k3s-node/route-mtu "$cni_bin/route-mtu"
   node_net=$(ip -4 -o route show dev "$node_iface" proto kernel scope link)
   node_net=${node_net%%[[:space:]]*}
-  routes="{\"dst\":\"${K3S_NODE_SERVICE_CIDR:-10.43.0.0/16}\"}"
+  # K3S_NODE_SERVICE_CIDR matches the server's --service-cidr, which is comma-separated on a
+  # dual-stack cluster. Only its IPv4 CIDRs get a route: route-mtu changes only the IPv4 default
+  # route. A bad value stops here, not at every pod's CNI ADD.
+  routes=''
+  cidrs="${K3S_NODE_SERVICE_CIDR:-10.43.0.0/16},"
+  while [ -n "$cidrs" ]; do
+    cidr=${cidrs%%,*}
+    cidrs=${cidrs#*,}
+    case $cidr in
+      '' | *:*) ;;
+      *[!0-9./]* | */*/* | [!0-9]*/* | *[!0-9]) cidr_bad=1 ;;
+      */*) routes="$routes${routes:+,}{\"dst\":\"$cidr\"}" ;;
+      *) cidr_bad=1 ;;
+    esac
+    if [ -n "${cidr_bad:-}" ]; then
+      echo "k3s-node: K3S_NODE_SERVICE_CIDR has an invalid CIDR: '$cidr'" >&2; exit 1
+    fi
+  done
+  if [ -z "$routes" ]; then
+    echo "k3s-node: K3S_NODE_SERVICE_CIDR has no IPv4 CIDR: '$K3S_NODE_SERVICE_CIDR'" >&2; exit 1
+  fi
   if [ -n "$node_net" ]; then routes="$routes,{\"dst\":\"$node_net\"}"; fi
   # The k3s default conflist, plus the routes and route-mtu.
   printf '%s\n' '{"name":"cbr0","cniVersion":"1.0.0","plugins":[' \
