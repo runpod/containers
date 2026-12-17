@@ -20,6 +20,12 @@ let
   pkgsRocm = import nixpkgs {
     inherit system;
     config.rocmSupport = true;
+    overlays = [
+      (import ./rocm-overlay.nix [
+        "gfx942"
+        "gfx950"
+      ])
+    ];
   };
 
   mkImage =
