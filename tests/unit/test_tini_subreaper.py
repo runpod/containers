@@ -18,6 +18,7 @@ TEMPLATES = REPO_ROOT / "official-templates"
 POD_IMAGES = [
     "autoresearch",
     "base",
+    "blender",
     "burn",
     "comfyui",
     "filebrowser",

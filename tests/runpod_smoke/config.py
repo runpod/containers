@@ -333,6 +333,14 @@ COMFYUI_MANAGER_VERIFY_TIMEOUT = int(os.environ.get("COMFYUI_MANAGER_VERIFY_TIME
 # 30s was not enough for it and killed the run.
 COMFYUI_MANAGER_QUEUE_TIMEOUT = int(os.environ.get("COMFYUI_MANAGER_QUEUE_TIMEOUT", "240"))
 
+# runpod/blender: `test_blender` boots the image with BLENDER_MCP_TOKEN, which
+# its MCP endpoint does not start without, and calls the endpoint with it. Not a
+# secret: it guards a throwaway pod for a few minutes.
+BLENDER_TEST_MCP_TOKEN = "smoke-blender-mcp-token"
+# Where the frames the Blender check rendered are kept, one directory per pod,
+# pass or fail. Empty: they are not fetched.
+BLENDER_SAVE_DIR = os.environ.get("BLENDER_SAVE_DIR", "")
+
 # runpod/vllm-openai: `test_vllm` boots the image with VLLM_API_KEY and a
 # small model as the start command, exposes VLLM_PORT as <port>/http, and
 # checks the auth gate and one completion through the public proxy. The key
@@ -732,6 +740,7 @@ GROUP_CLUSTER_TYPES: dict[str, tuple[str, ...]] = {}
 #                             python3 is the same interpreter as python
 #   GROUP_TEST_AUTORESEARCH — autoresearch train.py runs end to end
 #   GROUP_TEST_BURN         — Burn starter runs on the CUDA and Vulkan backends
+#   GROUP_TEST_BLENDER      — Blender renders on the GPU; MCP and handler work
 #   GROUP_TEST_DCGM_EXPORTER — in-pod dcgm-exporter serves the dashboard labels
 #   GROUP_TEST_RAY          — a one-node Ray head runs a GPU task, serves metrics
 GROUP_TEST_PIP_CHECK: dict[str, bool] = {}
@@ -746,5 +755,6 @@ GROUP_TEST_VIRTUALENV: dict[str, bool] = {}
 GROUP_TEST_PYTHON_PATH: dict[str, bool] = {}
 GROUP_TEST_AUTORESEARCH: dict[str, bool] = {}
 GROUP_TEST_BURN: dict[str, bool] = {}
+GROUP_TEST_BLENDER: dict[str, bool] = {}
 GROUP_TEST_DCGM_EXPORTER: dict[str, bool] = {}
 GROUP_TEST_RAY: dict[str, bool] = {}

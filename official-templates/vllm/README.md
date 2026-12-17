@@ -45,6 +45,7 @@ With an empty start command vLLM is not started (it would exit with no model); t
 ### Notes
 
 - The vLLM version is in the image tag: `runpod/vllm-openai:<release>-vllm<vllm-version>`.
+- From vLLM v0.35.0 the image runs Python 3.14 on CUDA 13.2 and needs a host driver with CUDA 13.2 or newer. vLLM v0.35.0 removed `--mamba-cache-mode`, `--log-config-file`, `--disable-cascade-attn`, the `lm-format-enforcer` structured-output backend and the Mamba1, Jamba, DBRX, TeleChat2/3, TeleFLM and OpenPangu-VL models. A start command that uses any of them makes vLLM exit at startup: remove it, or keep the previous `-vllmv0.34.0` image.
 - SSH: the Pod's **Connect** button works with a key from your Runpod account (`PUBLIC_KEY`), password login is disabled. SSH sessions do not see the Pod's environment variables, so `VLLM_API_KEY` stays out of shells. There is no JupyterLab.
 - Models are cached in `HF_HOME=/workspace/.huggingface`, on the Pod volume, so a restart does not download them again.
 - Mooncake is removed, so the Mooncake KV-transfer connectors (multi-node disaggregated serving) are not available.

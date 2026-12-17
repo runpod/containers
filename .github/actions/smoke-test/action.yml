@@ -207,6 +207,14 @@ inputs:
       only.
     required: false
     default: "false"
+  test-blender:
+    description: |
+      'true' to emit `test_blender: true`: boot with a test BLENDER_MCP_TOKEN,
+      render on OptiX and EEVEE, call the MCP endpoint (auth, tool list, a
+      rendered `look`), and run the Serverless handler. For runpod/blender
+      only.
+    required: false
+    default: "false"
   test-dcgm-exporter:
     description: |
       'true' to emit `test_dcgm_exporter: true`: scrape the in-pod
@@ -256,6 +264,20 @@ inputs:
     default: "comfyui-generated-images"
   comfyui-images-retention-days:
     description: "Retention period for the generated ComfyUI images artifact."
+    required: false
+    default: "14"
+  save-blender-images:
+    description: |
+      Upload the frames the Blender check (test-blender) rendered, one folder
+      per pod, whether the check passed or failed.
+    required: false
+    default: "false"
+  blender-images-artifact-name:
+    description: "Artifact name used with save-blender-images."
+    required: false
+    default: "blender-rendered-images"
+  blender-images-retention-days:
+    description: "Retention period for the rendered Blender images artifact."
     required: false
     default: "14"
   upload-results-json:
@@ -567,6 +589,7 @@ runs:
         TEST_PYTHON_PATH: ${{ inputs.test-python-path }}
         TEST_AUTORESEARCH: ${{ inputs.test-autoresearch }}
         TEST_BURN: ${{ inputs.test-burn }}
+        TEST_BLENDER: ${{ inputs.test-blender }}
         TEST_DCGM_EXPORTER: ${{ inputs.test-dcgm-exporter }}
         TEST_RAY: ${{ inputs.test-ray }}
         CHECK_ALL_GPU: ${{ inputs.check-all-gpu }}
@@ -643,6 +666,9 @@ runs:
         fi
         if [[ "${TEST_BURN,,}" == "true" ]]; then
           EXTRA_ARGS+=(--test-burn)
+        fi
+        if [[ "${TEST_BLENDER,,}" == "true" ]]; then
+          EXTRA_ARGS+=(--test-blender)
         fi
         if [[ "${TEST_DCGM_EXPORTER,,}" == "true" ]]; then
           EXTRA_ARGS+=(--test-dcgm-exporter)
@@ -761,6 +787,7 @@ runs:
         # deadline for slow pulls (mainly multi-GB ROCm base images).
         CREATE_TIMEOUT: ${{ inputs.create-timeout }}
         SAVE_COMFYUI_IMAGES: ${{ inputs.save-comfyui-images }}
+        SAVE_BLENDER_IMAGES: ${{ inputs.save-blender-images }}
         # Empty → anonymous pulls. Non-empty and unknown to the account
         # → test_images.py exits before creating pods.
         REGISTRY_AUTH_NAME: ${{ inputs.registry-auth-name }}
@@ -772,6 +799,10 @@ runs:
         if [[ "${SAVE_COMFYUI_IMAGES,,}" == "true" ]]; then
           export COMFYUI_SAVE_DIR="${RUNNER_TEMP}/comfy-out"
           mkdir -p "${COMFYUI_SAVE_DIR}"
+        fi
+        if [[ "${SAVE_BLENDER_IMAGES,,}" == "true" ]]; then
+          export BLENDER_SAVE_DIR="${RUNNER_TEMP}/blender-out"
+          mkdir -p "${BLENDER_SAVE_DIR}"
         fi
         python3 "${GITHUB_WORKSPACE}/tests/test_images.py" "${MANIFEST_PATH}"
 
@@ -794,4 +825,13 @@ runs:
         name: ${{ inputs.comfyui-images-artifact-name }}
         path: ${{ runner.temp }}/comfy-out
         retention-days: ${{ inputs.comfyui-images-retention-days }}
+        if-no-files-found: ignore
+
+    - name: Upload rendered Blender images
+      if: ${{ always() && inputs.save-blender-images == 'true' }}
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: ${{ inputs.blender-images-artifact-name }}
+        path: ${{ runner.temp }}/blender-out
+        retention-days: ${{ inputs.blender-images-retention-days }}
         if-no-files-found: ignore
