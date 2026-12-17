@@ -318,6 +318,7 @@ class ManagerSecurity(Sandbox):
         self.assertEqual(section["security_level"], "normal")
         self.assertEqual(section["allow_git_url_install"], "False")
         self.assertEqual(section["allow_pip_install"], "False")
+        self.assertEqual(section["allow_flagged_nodepack_install"], "False")
 
     def test_fresh_volume_gets_a_pinned_config(self) -> None:
         self.pin()
@@ -328,7 +329,8 @@ class ManagerSecurity(Sandbox):
         path.parent.mkdir(parents=True)
         path.write_text(
             "[default]\nsecurity_level = weak\nallow_git_url_install = True\n"
-            "allow_pip_install = true\nchannel_url = https://example.invalid/%x\n"
+            "allow_pip_install = true\nallow_flagged_nodepack_install = True\n"
+            "channel_url = https://example.invalid/%x\n"
             "preview_method = auto\n")
         self.pin()
         self.assert_pinned(path)

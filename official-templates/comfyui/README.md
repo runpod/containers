@@ -14,11 +14,12 @@ runpod/comfyui:<release>-comfyui<comfyui version>-cuda<cuda version>
 
 | tag contains | ComfyUI |
 |---|---|
+| `-comfyuiv0.48.0` | 0.48.0 |
 | `-comfyuiv0.46.0` | 0.46.0 |
 | `-comfyuiv0.45.0` | 0.45.0 |
 | `-comfyuiv0.44.0` | 0.44.0 |
 
-All have the same custom nodes and PyTorch. Pick `v0.46.0` for a new pod; the older tags are for workflows and custom nodes that have
+All have the same custom nodes and PyTorch. Pick `v0.48.0` for a new pod; the older tags are for workflows and custom nodes that have
 not caught up yet.
 
 Don't update ComfyUI inside a running pod; redeploy on the tag you want. Your
@@ -139,8 +140,12 @@ ComfyUI listens only inside the pod; port 8188 is a proxy that checks
 `--listen` and `--port` in `comfyui_args.txt` are ignored with a warning.
 
 ComfyUI-Manager is set on every start to `security_level = normal`,
-`allow_git_url_install = False`, `allow_pip_install = False`: installing from
-the registry works; from a git URL or pip package name does not.
+`allow_git_url_install = False`, `allow_pip_install = False`,
+`allow_flagged_nodepack_install = False`: installing from the registry works;
+from a git URL or pip package name does not, and neither does a node version
+the registry has flagged. To allow one flagged pack on purpose, add its
+registry ID to `user/__manager/nodepack-whitelist.list` (ComfyUI v0.48.0 and
+later).
 
 ### FileBrowser (`8080`)
 

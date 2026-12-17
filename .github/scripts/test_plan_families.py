@@ -282,6 +282,7 @@ class GraphFile(unittest.TestCase):
             [
                 "autoresearch",
                 "base",
+                "blender",
                 "burn",
                 "filebrowser",
                 "pytorch",

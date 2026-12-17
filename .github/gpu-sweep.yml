@@ -74,6 +74,9 @@ families:
     checks: [test_ray]
     sample: torch-range
   autoresearch: {}
+  blender:
+    min_cuda: "12.8"
+    checks: [test_blender]
   burn:
     checks: [test_burn]
   comfyui:

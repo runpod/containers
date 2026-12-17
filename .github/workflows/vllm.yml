@@ -224,8 +224,9 @@ jobs:
           manufacturer: "NVIDIA"
           budget-usd-per-hour: "1.5"
           min-vram-gb: "24"
-          # The tag carries no CUDA marker; upstream vLLM is built on CUDA 13.0.
-          min-cuda-version: "13.0"
+          # Match NVIDIA_REQUIRE_CUDA of the pinned upstream image (cuda>=13.2
+          # in v0.35.0); the tag carries no CUDA marker.
+          min-cuda-version: "13.2"
           create-timeout: "1200"
           exclude-instances: "*MIG*"
           test-vllm: "true"

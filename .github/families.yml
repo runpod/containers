@@ -68,6 +68,14 @@ families:
     image_repo: runpod/autoresearch
     workflow: base
 
+  blender:
+    paths:
+      - official-templates/blender/**
+      - official-templates/shared/**
+    depends_on: [base]
+    image_repo: runpod/blender
+    workflow: base
+
   burn:
     paths:
       - official-templates/burn/**

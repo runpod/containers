@@ -190,6 +190,9 @@ jobs:
           create-timeout: "1200"
           upload-results-json: "true"
           results-artifact-name: gpu-sweep-raw-${{ github.run_id }}
+          # Frames from families that opt into test_blender, one folder per pod.
+          save-blender-images: "true"
+          blender-images-artifact-name: gpu-sweep-blender-images-${{ github.run_id }}
 
       # The harness deletes its own pods, including on SIGTERM. This catches
       # a runner killed outright. reap-pods.yml (hourly, smoketest-*) is the

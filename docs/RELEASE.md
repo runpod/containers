@@ -274,7 +274,7 @@ Image repositories: one per template family, listed in `.github/families.yml`
 | `.github/scripts/plan_families.py`               | Turns a diff (or each family's last tag) into the families to build, in dependency order. Also answers which workflows to call and which repos we publish to. |
 | `.github/workflows/release.yml`                  | **Orchestrator** ("Build and Release"). Owns all triggers, plans the families (`plan` job), calls only the build workflows it needs, and creates one `<family>-vX.Y.Z` tag + Release per family. |
 | `.github/actions/compute-version/action.yml`     | For one family: its next version, suffix, `previous-version`, and the `should-build` / `should-release` flags, from its own tag series + the commit type. |
-| `.github/workflows/base.yml`                     | **Reusable** (`workflow_call`). Covers base, pytorch, pytorch-cluster, ray-cluster, autoresearch, burn, filebrowser; builds the ones in the plan. |
+| `.github/workflows/base.yml`                     | **Reusable** (`workflow_call`). Covers base, pytorch, pytorch-cluster, ray-cluster, autoresearch, blender, burn, filebrowser; builds the ones in the plan. |
 | `.github/workflows/sandbox.yml`                  | **Reusable**. Covers sandbox-ubuntu, sandbox-openclaw, sandbox-harbor, sandbox-browser. |
 | `.github/workflows/rocm.yml`, `comfyui.yml`, `k3s-node.yml` | **Reusable**. One family each. |
 | `.github/actions/prepull-base-images/action.yml` | Pulls each target's `BASE_IMAGE` with crane into an OCI layout and hands bake an override file, because BuildKit's own pull of multi-GB bases intermittently fails mid-layer. Resolves the same bake files as the build step, so the parent variables live on the **job**, not on either step. |
@@ -550,6 +550,15 @@ either.
   `ANTHROPIC_API_KEY`, which is now the scraper's alone: the PR reviewer moved to
   `PR_REVIEW_ANTHROPIC_API_KEY`. Keep a spend limit on it, since this job runs
   unattended every week across every family.
+  The weekly Grype ignore audit (`.github/workflows/grype-ignore-audit.yml`)
+  shares that key and that split. It keeps one PR open,
+  `grype-ignore-audit/weekly`: a deterministic half deletes the rules in
+  `.github/actions/grype/ignore.yaml` that matched nothing, and an agent half
+  (`.claude/grype-ignore-playbook.md`) applies fixes that have become
+  available and deletes the rules they clear. Since it can carry model-written
+  changes, it is a draft opened with `GITHUB_TOKEN`: its runs wait as
+  "action required" until someone clicks "Approve and run workflows" on it,
+  pushes to it, or closes and reopens it.
 - **`RELEASE_PAT`:** `scheduled-release.yml` opens the release PR with this
   token. A PR opened with `GITHUB_TOKEN` would start no workflows: no rc
   builds, and the required `shellcheck`/`sonarqube` would sit on "Expected".

@@ -241,6 +241,9 @@ def create_pod(
     if group and config.GROUP_TEST_COMFYUI.get(group, False):
         env["COMFYUI_PASSWORD"] = config.COMFYUI_TEST_PASSWORD
         env["FILEBROWSER_PASSWORD"] = config.FILEBROWSER_TEST_PASSWORD
+    # runpod/blender does not start its MCP endpoint without a token.
+    if group and config.GROUP_TEST_BLENDER.get(group, False):
+        env["BLENDER_MCP_TOKEN"] = config.BLENDER_TEST_MCP_TOKEN
     # runpod/vllm-openai does not start vLLM without a key or a model.
     if group and config.GROUP_TEST_VLLM.get(group, False):
         env["VLLM_API_KEY"] = config.VLLM_TEST_API_KEY

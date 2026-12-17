@@ -5,7 +5,7 @@ You are running headless in GitHub Actions. Your job: find upstream releases we 
 not yet ship, and, where you can verify the build inputs exist, open a draft PR that
 adds them following the exact conventions already in the repo.
 
-Covered families: **pytorch**, **comfyui**, **autoresearch**, **burn**, **base**,
+Covered families: **pytorch**, **comfyui**, **autoresearch**, **blender**, **burn**, **base**,
 **pytorch-cluster**, **ray-cluster** (detection only), **filebrowser**,
 **k3s-node**, **vllm**, and the four sandboxes (**sandbox-ubuntu**,
 **sandbox-browser**, **sandbox-harbor**, **sandbox-openclaw**). That is the list of families in
@@ -200,10 +200,11 @@ ComfyUI release pins in its own `manager_requirements.txt` (the build asserts th
 two agree). Read it from the release, do not guess, and do not reuse the
 neighbouring entry's value.
 
-`manager-patches/comfyui-manager.patch` applies to Manager 4.2.2 only, and does
-not apply to 4.5. Add a release only if its `manager_version` is one that
-`COMFYUI_VERSIONS` already uses. For a newer one, change no files for it and
-write in the notes that the release needs the Manager patch ported first.
+`manager-patches/` holds one directory per Manager version (`4.2.2/`, `4.6/`),
+and the build applies `manager-patches/<manager_version>/`. Add a release only
+if its `manager_version` already has a directory there. For any other one,
+change no files for it and write in the notes that the release needs the
+Manager patch ported first.
 
 Shared pins (one each, across all ComfyUI versions), 12-char short SHAs:
 - `KJNODES_SHA`: latest default-branch commit of `kijai/ComfyUI-KJNodes`.
@@ -241,6 +242,37 @@ bake file:
 This is a plain pin bump (not an add-alongside): replace both values. If
 runpodctl is already current, do nothing. autoresearch has no version list in its
 README, so no README change.
+
+## blender
+
+Tracks **Blender** (official builds at `https://download.blender.org/release/`)
+and the Python packages in `official-templates/blender/requirements.in`.
+
+`BLENDER_VERSIONS` in `official-templates/blender/docker-bake.hcl` is a list of
+`{ version, sha256 }`, one image each. Add a new stable release **alongside**
+the existing entries, never replacing them.
+- `version`: as Blender writes it (`5.3.2`). Ignore alphas, betas and release
+  candidates.
+- `sha256`: of `blender-<version>-linux-x64.tar.xz`. Blender publishes it in
+  `https://download.blender.org/release/Blender<major.minor>/blender-<version>.sha256`;
+  confirm it with `sha256-url` on the tarball itself.
+- Add the version to "Available configurations" in the README, and if the
+  newest release changes, the version named under "What's included".
+- `blender-python.txt` upgrades urllib3 and setuptools inside Blender's
+  bundled Python for every version in the list. If the new release bundles
+  either one at or above that pin, note in `/tmp/scraper-notes.md` that the
+  pin should be dropped (it would otherwise downgrade it). If it bundles a
+  Python other than 3.13.13, note that the Blender entries in
+  `.github/actions/grype/ignore.yaml` should be reviewed.
+
+**mcp-for-blender** and **runpod** are **detection only, do not apply.**
+`requirements.txt` is hash-locked from `requirements.in` with `uv pip compile`,
+which you cannot run. Check PyPI (`https://pypi.org/pypi/<name>/json`,
+`info.version`) for a release newer than the `==` pin, and if there is one,
+write it into `/tmp/scraper-notes.md`, saying the lock needs regenerating by
+hand. For mcp-for-blender, also note that `ALLOWED_TOOLS` in
+`scripts/runpod_blender_mcp.py` must be reviewed against the new tool list.
+Change no files for them.
 
 ## burn
 
