@@ -78,9 +78,9 @@ A PR into `main` is rejected unless it comes from `develop`, `hotfix/*` or
   (`runpod/ubuntu` → `runpod/ubuntu-dev`); `plan_families.py --image-repos
   --include-dev` lists both sets.
 - The dev env logs in to Docker Hub through its own OIDC connection
-  (`DOCKERHUB_DEV_OIDC_CONNECTIONID`). Smoke tests run on the same RunPod
+  (`DOCKERHUB_DEV_OIDC_CONNECTIONID`). Smoke tests run on the same Runpod
   account as prod; their pods pull the private images with the registry
-  RunPod registry credential named by the repo variable
+  Runpod registry credential named by the repo variable
   `TESTING_REGISTRY_AUTH_NAME`, resolved by name on the testing account.
 - A family rebuilt in the same dev run is layered on its parent's `-dev`
   image (`runpod/base-dev:1.4.0-rc.12-…`). When the parent is **not** rebuilt,
@@ -568,7 +568,7 @@ either.
   run fails with an authentication error and no PR is opened.
 - **Variables:** `SCHEDULED_RELEASE_ENABLED` — `true` turns on the scheduled
   release PR; anything else pauses it.
-  `TESTING_REGISTRY_AUTH_NAME` — name of the RunPod registry
+  `TESTING_REGISTRY_AUTH_NAME` — name of the Runpod registry
   credential on the testing account (`TESTING_RUNPOD_API_KEY`) that can pull
   `runpod/*-dev`; today `runpod_dev_private_readonly`. Unset, dev smoke tests
   pull anonymously and fail with `unauthorized`; set to a name the account
