@@ -234,6 +234,41 @@ def _check_download_guards(base: str, emit: Callable[[str], None]) -> bool:
     return True
 
 
+# Civicomfy keeps its folder routes inside ComfyUI's model folders on its own;
+# this repo has no patch on it, so these requests are what notice a release
+# that stops doing that. A refused request creates nothing.
+_COMFYUI_CUSTOM_NODES = "/workspace/runpod-slim/ComfyUI/custom_nodes"
+# (name, path, JSON body or None for GET, expected status, marker in the error)
+_CIVICOMFY_GUARDS = (
+    ("listing a folder outside models/",
+     "/civitai/model_dirs?type=checkpoints&root=/tmp", None, 400, b"root not allowed"),
+    ("creating a folder in custom_nodes",
+     "/civitai/create_dir",
+     {"model_type": "checkpoints", "root": _COMFYUI_CUSTOM_NODES,
+      "new_dir": "runpod-smoke-guard"},
+     400, b"root not allowed"),
+)
+
+
+def _check_civicomfy_guards(base: str, emit: Callable[[str], None]) -> bool:
+    """Civicomfy refuses folders outside ComfyUI's model folders."""
+    for name, path, body, expected, marker in _CIVICOMFY_GUARDS:
+        data = json.dumps(body).encode() if body is not None else None
+        try:
+            code, reply = _request(base + path, data, timeout=30)
+        except OSError as exc:
+            emit(f"FAIL: Civicomfy guard '{name}' request errored: {exc}")
+            return False
+        if code != expected or marker not in reply.lower():
+            emit(
+                f"FAIL: Civicomfy guard '{name}' returned HTTP {code}, "
+                f"expected {expected}: {reply[:300]!r}"
+            )
+            return False
+        emit(f"OK: Civicomfy refuses {name} (HTTP {code})")
+    return True
+
+
 def _ensure_model(base: str, model: dict, emit: Callable[[str], None]) -> bool:
     directory = model.get("directory", "checkpoints")
     filename = model["filename"]
@@ -401,6 +436,8 @@ def run_comfyui_check(
         return False, "ComfyUI-RunpodDirect routes unavailable"
     if not _check_download_guards(base, emit):
         return False, "ComfyUI-RunpodDirect accepted a download it must refuse"
+    if not _check_civicomfy_guards(base, emit):
+        return False, "Civicomfy accepted a folder outside ComfyUI's model folders"
     for model in models:
         if not _ensure_model(base, model, emit):
             return False, f"model provisioning failed: {model.get('filename')}"
