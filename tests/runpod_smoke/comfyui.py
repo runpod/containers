@@ -65,17 +65,22 @@ def probe_comfyui_alive(
     return False, last_error
 
 
-# The public proxy answers 404 or 5xx for a moment while it (re)routes to the
-# pod, before the request reaches the pod's auth proxy. That says nothing about
-# the password, so such answers are asked again; none of these checks expects one.
+# While the public proxy (re)routes to the pod it answers 404 or 5xx, or drops
+# the connection, before the request reaches the pod's auth proxy. That says
+# nothing about the password, so it is asked again; none of these checks
+# expects such an answer. The last attempt's error reaches the caller.
 _PROXY_TRANSIENT = {404, 502, 503, 504}
 
 
 def _retry_proxy_transient(call: Callable[[], tuple], attempts: int = 3, delay: int = 5) -> tuple:
     for _ in range(attempts - 1):
-        result = call()
-        if result[0] not in _PROXY_TRANSIENT:
-            return result
+        try:
+            result = call()
+        except OSError:
+            pass
+        else:
+            if result[0] not in _PROXY_TRANSIENT:
+                return result
         time.sleep(delay)
     return call()
 

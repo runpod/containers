@@ -11,7 +11,6 @@ results, not a crash.
 import base64
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -169,6 +168,16 @@ class CommandsOverAnInteractiveProxy(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(out, "stage-1\ncheck timed out after 3s")
 
+    @unittest.skipIf(sys.platform == "darwin",
+                     "macOS drops typed-ahead input past 1024 characters; Linux, "
+                     "like the proxy, keeps a full 4095-character line")
+    def test_command_too_long_for_one_line_even_gzipped_runs(self):
+        """The Blender check: typed over several lines into a variable."""
+        noise = base64.b64encode(os.urandom(6000)).decode()
+        self.assertGreater(len(checks._pty_script(f"echo {noise}").splitlines()), 1)
+        r = self._run(checks.run_ssh, f"echo {noise} | wc -c; exit 3", 20)
+        self.assertEqual((r.returncode, r.stdout.strip()), (3, str(len(noise) + 1)))
+
     def test_typed_echo_is_not_mistaken_for_the_result(self):
         rc, out = checks._pty_result(
             'echo "__SMOKE_""BEGIN__"; bash -c "$(echo eA== | base64 -d)"; '
@@ -200,6 +209,16 @@ class DirectEndpointTimeout(unittest.TestCase):
         self.assertEqual(out, "stage-1\nstuck\ncheck timed out after 3s")
 
 
+class DroppedProxySession(unittest.TestCase):
+    def test_typed_chunks_are_not_reported_as_the_error(self):
+        noise = base64.b64encode(os.urandom(6000)).decode()
+        echo = checks._pty_script(f"echo {noise}").replace("\n", "\r\n")
+        with mock.patch.object(checks, "_run_pty",
+                               return_value=(255, echo + "Connection closed by remote host\r\n", "")):
+            r = checks.run_ssh(SshEndpoint(PROXY_HOST, 22, "tok", pty=True), "x", 5)
+        self.assertEqual((r.returncode, r.stderr), (255, "Connection closed by remote host"))
+
+
 class TypedLineLength(unittest.TestCase):
     def test_short_command_is_not_gzipped(self):
         """Images without gzip keep working for every check that fits."""
@@ -212,16 +231,6 @@ class TypedLineLength(unittest.TestCase):
         self.assertGreater(len(lines), 1)
         for line in lines:
             self.assertLessEqual(len(line) + 1, checks._PTY_MAX_LINE)
-
-    @unittest.skipUnless(shutil.which("bash") and shutil.which("gunzip"), "needs bash, gunzip")
-    def test_multi_line_script_runs_the_command(self):
-        noise = base64.b64encode(os.urandom(6000)).decode()
-        cmd = f"echo {noise} | wc -c; exit 3"
-        script = checks._pty_script(cmd)
-        r = subprocess.run(["bash"], input=script, capture_output=True, text=True, timeout=20)
-        rc, out = checks._pty_result(r.stdout)
-        self.assertEqual(rc, 3)
-        self.assertEqual(out.strip(), str(len(noise) + 1))
 
     def test_blender_check_can_be_typed(self):
         script = checks._pty_script(checks.blender_check_command())

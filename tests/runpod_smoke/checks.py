@@ -171,6 +171,11 @@ def _pty_script(remote_cmd: str) -> str:
     return "".join(typed) + line('"$SMOKE_B"', "base64 -d | gunzip")
 
 
+def _typed_by_us(line: str) -> bool:
+    """The terminal's echo of a line _pty_script typed."""
+    return "__SMOKE_" in line or "SMOKE_B=" in line
+
+
 def _pty_result(stdout: str) -> tuple[Optional[int], str]:
     """(exit status, output) from a PTY session; status is None when the
     command never finished (no RC marker), output is what it printed."""
@@ -197,7 +202,7 @@ def _partial_output(exc: subprocess.TimeoutExpired) -> str:
         out += "\n"
     _, body = _pty_result(out + err)
     return "\n".join(
-        line for line in body.splitlines() if "__SMOKE_" not in line
+        line for line in body.splitlines() if not _typed_by_us(line)
     ).strip()
 
 
@@ -271,7 +276,7 @@ def run_ssh(
         # minus the terminal's echo of what we typed.
         said = "\n".join(
             line for line in (stderr or out).splitlines()
-            if "__SMOKE_" not in line
+            if not _typed_by_us(line)
         )
         return subprocess.CompletedProcess(prefix, ssh_rc or 255, "", said.strip())
     return subprocess.CompletedProcess(prefix, rc, out, stderr if rc else "")

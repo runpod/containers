@@ -23,6 +23,11 @@ RUN apt-get update --yes && \
 # runpod/base 3.1.0 was built. Upgrade it from the live archive until a base
 # release carries the fix, then drop this layer.
 RUN . /etc/os-release && \
+    case "${VERSION_ID}" in \
+      24.04) floor="1:4.13+dfsg1-4ubuntu3.4" ;; \
+      26.04) floor="1:4.17.4-2ubuntu3.2" ;; \
+      *) echo "no shadow floor for ${VERSION_ID}" && exit 1 ;; \
+    esac && \
     printf 'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg snapshot=no] %s %s main universe\n' \
       http://archive.ubuntu.com/ubuntu "${VERSION_CODENAME}" \
       http://archive.ubuntu.com/ubuntu "${VERSION_CODENAME}-updates" \
@@ -31,9 +36,9 @@ RUN . /etc/os-release && \
     apt-get "${apt_fix[@]}" update && \
     apt-get "${apt_fix[@]}" install --yes --only-upgrade --no-install-recommends login passwd && \
     rm -rf /tmp/fixes.list /var/lib/apt/lists/* && \
-    for fix in login:1:4.13+dfsg1-4ubuntu3.4 passwd:1:4.13+dfsg1-4ubuntu3.4; do \
-      cur="$(dpkg-query -W -f='${Version}' "${fix%%:*}")"; \
-      if ! dpkg --compare-versions "$cur" ge "${fix#*:}"; then echo "${fix%%:*} $cur < ${fix#*:}"; exit 1; fi; \
+    for pkg in login passwd; do \
+      cur="$(dpkg-query -W -f='${Version}' "$pkg")"; \
+      if ! dpkg --compare-versions "$cur" ge "$floor"; then echo "$pkg $cur < $floor"; exit 1; fi; \
     done
 
 # The official Linux build, pinned by version and checksum, in /opt so a

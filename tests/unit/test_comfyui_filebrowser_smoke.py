@@ -88,11 +88,17 @@ class ComfyUIPasswordCheck(unittest.TestCase):
     proxy had just answered 401."""
 
     def run_check(self, statuses):
+        """statuses: HTTP codes, or exceptions to raise, in call order."""
         answers = iter(statuses)
-        request = mock.Mock(side_effect=lambda *a, **k: (next(answers, 401), b""))
-        with mock.patch.object(comfyui, "_request", request), \
-             mock.patch.object(comfyui, "_wrong_password_status",
-                               side_effect=lambda url: (next(answers, 401), b"")), \
+
+        def answer(*_args, **_kwargs):
+            status = next(answers, 401)
+            if isinstance(status, Exception):
+                raise status
+            return status, b""
+
+        with mock.patch.object(comfyui, "_request", side_effect=answer), \
+             mock.patch.object(comfyui, "_wrong_password_status", side_effect=answer), \
              mock.patch.object(comfyui.time, "sleep"):
             return comfyui.check_comfyui_refuses_anonymous("pod1")
 
@@ -110,6 +116,15 @@ class ComfyUIPasswordCheck(unittest.TestCase):
         ok, detail = self.run_check([401, 404, 404, 404])
         self.assertFalse(ok)
         self.assertIn("GET /, no password: HTTP 404 (expected 401)", detail)
+
+    def test_a_dropped_connection_that_clears_is_retried(self):
+        ok, detail = self.run_check([401, ConnectionResetError("reset"), TimeoutError("read")])
+        self.assertTrue(ok, detail)
+
+    def test_a_connection_error_that_stays_fails(self):
+        ok, detail = self.run_check([ConnectionResetError("reset")] * 3)
+        self.assertFalse(ok)
+        self.assertIn("POST /prompt, no password: ConnectionResetError: reset", detail)
 
     def test_an_open_comfyui_fails_without_retry(self):
         ok, detail = self.run_check([200])
