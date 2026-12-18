@@ -65,6 +65,7 @@ from .comfyui import (
     probe_comfyui_alive,
     run_comfyui_check,
     run_comfyui_manager_check,
+    CIVICOMFY_UNVERIFIED,
     MANAGER_UNVERIFIED,
 )
 from .instances import detect_cuda_version, resolve_gpu_id
@@ -697,6 +698,11 @@ def _run_comfyui_steps(
         )
         if ok:
             log("ComfyUI functional check passed", indent=2)
+        elif detail.startswith(CIVICOMFY_UNVERIFIED):
+            # Civitai stayed down or rate limited; that is not a verdict on
+            # the image, so let the next instance try.
+            log(f"ComfyUI functional check UNVERIFIED -- {detail}", indent=2)
+            return "UNVERIFIED", f"ComfyUI functional check: {detail[:160]}"
         else:
             log(f"ComfyUI functional check FAILED -- {detail}", indent=2)
             dump_pod_logs(pod_id, image)

@@ -281,24 +281,45 @@ _CIVICOMFY_SEARCHES = (
 )
 
 
-def _check_civicomfy_search(base: str, emit: Callable[[str], None]) -> bool:
-    """Civicomfy finds models on Civitai through the pod."""
+# Prefix on a detail string that means "Civitai never answered", so the runner
+# can report UNVERIFIED instead of blaming the image.
+CIVICOMFY_UNVERIFIED = "Civicomfy search UNVERIFIED"
+# Civicomfy answers 429 for a Civitai rate limit and 502 for a Civitai outage
+# or a Cloudflare challenge; 503/504 come from the pod proxy.
+_CIVITAI_TRANSIENT = (429, 502, 503, 504)
+_CIVICOMFY_SEARCH_ATTEMPTS = 4
+_CIVICOMFY_SEARCH_RETRY_SLEEP = 15
+
+
+def _check_civicomfy_search(
+    base: str, emit: Callable[[str], None],
+) -> tuple[str, str]:
+    """Civicomfy finds models on Civitai through the pod: PASS, FAIL or UNVERIFIED."""
     for name, path, body in _CIVICOMFY_SEARCHES:
         data = json.dumps(body).encode() if body is not None else None
-        try:
-            code, reply = _request(base + path, data, timeout=60)
-        except OSError as exc:
-            emit(f"FAIL: Civicomfy {name} request errored: {exc}")
-            return False
+        for attempt in range(1, _CIVICOMFY_SEARCH_ATTEMPTS + 1):
+            try:
+                code, reply = _request(base + path, data, timeout=60)
+                problem = f"HTTP {code}: {reply[:300]!r}"
+            except OSError as exc:
+                code, reply, problem = None, b"", f"request errored: {exc}"
+            if code is not None and code not in _CIVITAI_TRANSIENT:
+                break
+            emit(f"Civicomfy {name} attempt {attempt}/{_CIVICOMFY_SEARCH_ATTEMPTS}: {problem}")
+            if attempt < _CIVICOMFY_SEARCH_ATTEMPTS:
+                time.sleep(_CIVICOMFY_SEARCH_RETRY_SLEEP)
+        else:
+            emit(f"UNVERIFIED: Civicomfy {name} never got an answer from Civitai")
+            return "UNVERIFIED", f"{CIVICOMFY_UNVERIFIED}: {name} {problem}"
         try:
             items = json.loads(reply).get("items") if code == 200 else None
         except (ValueError, AttributeError):
             items = None
         if not isinstance(items, list) or not items:
-            emit(f"FAIL: Civicomfy {name} returned HTTP {code}: {reply[:300]!r}")
-            return False
+            emit(f"FAIL: Civicomfy {name} returned {problem}")
+            return "FAIL", f"Civicomfy {name} returned no models: {problem[:160]}"
         emit(f"OK: Civicomfy {name} found {len(items)} model(s) for 'flux'")
-    return True
+    return "PASS", ""
 
 
 def _ensure_model(base: str, model: dict, emit: Callable[[str], None]) -> bool:
@@ -470,8 +491,9 @@ def run_comfyui_check(
         return False, "ComfyUI-RunpodDirect accepted a download it must refuse"
     if not _check_civicomfy_guards(base, emit):
         return False, "Civicomfy accepted a folder outside ComfyUI's model folders"
-    if not _check_civicomfy_search(base, emit):
-        return False, "Civicomfy search returned no models from Civitai"
+    search, search_detail = _check_civicomfy_search(base, emit)
+    if search == "FAIL":
+        return False, search_detail
     for model in models:
         if not _ensure_model(base, model, emit):
             return False, f"model provisioning failed: {model.get('filename')}"
@@ -503,6 +525,10 @@ def run_comfyui_check(
         return False, "generation produced no image or errored"
     if not _validate_image(base, image, save_dir, tag, emit):
         return False, "output PNG failed validation"
+    if search == "UNVERIFIED":
+        # Generation still ran, so a Civitai outage doesn't hide an image bug.
+        emit("COMFYUI FUNCTIONAL CHECK OK except Civicomfy search (unverified)")
+        return False, search_detail
     emit("COMFYUI FUNCTIONAL CHECK OK")
     return True, "generated + validated PNG"
 
