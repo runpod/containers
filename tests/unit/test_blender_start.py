@@ -3,8 +3,8 @@ temporary directory: every program it starts is a stub that records how it was
 called.
 
 Covers the mode switch (Pod vs Serverless), the token gate in front of the MCP
-endpoint, the stale Xvfb lock, the restart backoff and log cap, and the
-hand-over to runpod/base's /start.sh.
+endpoint, the stale Xvfb lock, Xvfb's EGL vendor, the restart backoff and log
+cap, and the hand-over to runpod/base's /start.sh.
 """
 
 import os
@@ -43,10 +43,11 @@ class StartScript(unittest.TestCase):
         (home / "venv/bin").mkdir(parents=True)
         bin_dir.mkdir()
 
+        egl = f'echo "$(basename "$0") egl=${{__EGL_VENDOR_LIBRARY_FILENAMES:-}}" >> "{self.calls}"'
         self.stub(bin_dir / "Xvfb", extra=(
-            f'[ -e "{self.x11}/.X99-lock" ] && echo "Xvfb saw-lock" >> "{self.calls}"'
+            f'[ -e "{self.x11}/.X99-lock" ] && echo "Xvfb saw-lock" >> "{self.calls}"\n{egl}'
         ))
-        self.stub(bin_dir / "blender")
+        self.stub(bin_dir / "blender", extra=egl)
         # The venv's python runs the MCP wrapper in the background (stays up)
         # or the handler in Serverless mode (exits, as the test expects).
         self.stub(home / "venv/bin/python", extra='case "$*" in *handler.py*) exit 0;; esac')
@@ -136,6 +137,11 @@ class StartScript(unittest.TestCase):
         self.assertTrue(any(c.startswith("Xvfb :99 ") for c in calls), calls)
         self.assertIn(f"blender --python {Path(self.tmp.name) / 'home/runpod_blender_addon.py'}", calls)
         self.assertFalse(any("runpod_blender_mcp.py" in c for c in calls), calls)
+
+    def test_only_xvfb_is_pinned_to_mesa_egl(self):
+        _, _, calls = self.run_start({}, wait_for="blender egl=")
+        self.assertIn("Xvfb egl=/usr/share/glvnd/egl_vendor.d/50_mesa.json", calls)
+        self.assertIn("blender egl=", calls)
 
     def test_pod_with_short_token_does_not_start_mcp(self):
         _, _, calls = self.run_start({"BLENDER_MCP_TOKEN": "short-token"}, wait_for="base_start")

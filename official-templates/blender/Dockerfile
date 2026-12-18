@@ -10,11 +10,13 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics
 
 # The X11 client libraries Blender links against, and Xvfb, the virtual display
-# the MCP add-on's Blender runs on (see scripts/start.sh).
+# the MCP add-on's Blender runs on (see scripts/start.sh). libegl-mesa0 is the
+# EGL vendor start.sh pins Xvfb to.
 RUN apt-get update --yes && \
     apt-get install --yes --no-install-recommends \
         xvfb xauth libxi6 libxkbcommon0 libxkbcommon-x11-0 libsm6 libxrender1 \
-        libxxf86vm1 libxfixes3 libxrandr2 libgl1 libegl1 && \
+        libxxf86vm1 libxfixes3 libxrandr2 libgl1 libegl1 libegl-mesa0 && \
+    test -f /usr/share/glvnd/egl_vendor.d/50_mesa.json && \
     rm -rf /var/lib/apt/lists/*
 
 # The official Linux build, pinned by version and checksum, in /opt so a
