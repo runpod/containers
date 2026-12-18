@@ -229,8 +229,10 @@ LOG_API_TAIL_VERBOSE = int(os.environ.get("LOG_API_TAIL_VERBOSE", "5000"))
 # plugin and the pod is a cgroup v1 container with no slurmd cgroup to find;
 # slurmstepd hits the same layout when it launches a step. Jobs still run,
 # just without cgroup limits. slurmctld also compares slurm.conf hashes with
-# nodes whose copy the platform rendered on its own. That is the platform
-# config, not the image, so only those exact lines are dropped.
+# nodes whose copy the platform rendered on its own. The platform's slurm.conf
+# may also set JobAcctGatherType without AccountingStorageType, so slurmctld
+# logs "Job accounting information gathered, but not stored" at startup. That
+# is the platform config, not the image, so only those exact lines are dropped.
 # ComfyUI-Manager pages through the api.comfy.org node registry in the
 # background for minutes after boot, and logs an [ERROR] when a page comes back
 # empty or as an HTML error page from that service. Only that non-JSON reply is
@@ -246,7 +248,8 @@ LOG_ERROR_IGNORE = os.environ.get(
     r"|cgroup namespace '\w+' not mounted\. aborting\s*$"
     r"|Node \S+ appears to have a different slurm\.conf than the slurmctld"
     r"|Unable to register: Unable to contact slurm controller "
-    r"\(connect failure\)\s*$)"
+    r"\(connect failure\)\s*$"
+    r"|Job accounting information gathered, but not stored\s*$)"
     r"|\[ComfyUI-Manager\] An error occurred while fetching "
     r"'https://api\.comfy\.org/nodes\?[^']*': "
     r"Expecting value: line 1 column 1 \(char 0\)\s*$",
@@ -420,6 +423,18 @@ CLUSTER_MAX_NODE_PRICE = float(
 # How long createCluster may take to materialise every member pod in the
 # cluster record. Booting them is then bounded by CLUSTER_BOOT_TIMEOUT.
 CLUSTER_PODS_TIMEOUT = int(os.environ.get("CLUSTER_PODS_TIMEOUT", "300"))
+
+# A cluster created within seconds of deleting another one (MAX_PARALLEL
+# workers reuse their slot at once) can land on the same hosts before the
+# platform has torn down the old cluster network: node-N hostnames resolve
+# but every cross-node and node-0:9100 connection times out, so Prometheus
+# scrapes nothing and slurmd never registers. Seen 2/2 times on 2026-12-18
+# (US-MD-1, US-MO-1); clusters created minutes apart never hit it. createCluster
+# waits until this many seconds have passed since the run's last delete.
+# 0 disables.
+CLUSTER_RECREATE_COOLDOWN = int(
+    os.environ.get("CLUSTER_RECREATE_COOLDOWN", "300") or 0
+)
 
 # How long a member pod may take to answer SSH (image pull included). Longer
 # than CREATE_TIMEOUT because pytorch-cluster is a large image, cluster hosts

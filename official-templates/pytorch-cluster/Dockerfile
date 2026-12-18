@@ -50,10 +50,40 @@ RUN apt-get update --yes && \
         libibverbs1 ibverbs-providers rdma-core ibverbs-utils infiniband-diags perftest \
         supervisor \
         libpmix2t64 \
+        linux-tools-generic \
         "${DCGM_PACKAGE}=${DCGM_APT_VERSION}" \
         "datacenter-gpu-manager-4-core=${DCGM_APT_VERSION}" && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
+
+# GDRCopy user-space library (libgdrapi) and gdrcopy_* tools, built from source:
+# NVIDIA's apt packages depend on nvidia-dkms-kernel and would pull a driver
+# build stack into the image. The gdrdrv kernel module is the host's: without
+# /dev/gdrdrv, gdr_open() fails and NCCL/NVSHMEM run without GDRCopy.
+# `exes_install` also adds generic copybw/sanity/... symlinks; drop those.
+ARG GDRCOPY_VERSION=2.7
+ARG GDRCOPY_SHA256=806d6d3a3dabb966cb699ca6f9f035ab333a43ac8c24838f8589f0ad6b1ceae9
+RUN curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/gdrcopy.tar.gz \
+        "https://github.com/NVIDIA/gdrcopy/archive/refs/tags/v${GDRCOPY_VERSION}.tar.gz" && \
+    echo "${GDRCOPY_SHA256}  /tmp/gdrcopy.tar.gz" | sha256sum -c - && \
+    tar -xzf /tmp/gdrcopy.tar.gz -C /tmp && \
+    make -C "/tmp/gdrcopy-${GDRCOPY_VERSION}" -j"$(nproc)" \
+        prefix=/usr/local CUDA=/usr/local/cuda lib_install exes_install && \
+    rm -f /usr/local/bin/copybw /usr/local/bin/copylat /usr/local/bin/apiperf /usr/local/bin/sanity && \
+    ldconfig && \
+    rm -rf /tmp/gdrcopy* && \
+    ldconfig -p | grep 'libgdrapi.so.2 ' && \
+    command -v gdrcopy_copybw gdrcopy_sanity
+
+# perf (linux-tools-generic above). Ubuntu's /usr/bin/perf wrapper only runs
+# the build for the running kernel (`uname -r`, the host's), which a container
+# never matches, so put the packaged binary first on PATH. The perf_event_open
+# ABI is backward compatible across kernels; profiling still needs the host's
+# perf_event_paranoid and the container's seccomp/capabilities to allow it.
+RUN perf_bin=$(find /usr/lib/linux-tools -path '*-generic/perf' | sort -V | tail -n 1) && \
+    [[ -x "$perf_bin" ]] && \
+    ln -sf "$perf_bin" /usr/local/bin/perf && \
+    perf --version
 
 # node_exporter — system metrics (pinned + SHA-256 verified).
 ARG NODE_EXPORTER_VERSION=1.13.1
