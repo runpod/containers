@@ -145,8 +145,7 @@ _PTY_MAX_LINE = 4000
 
 def _pty_script(remote_cmd: str) -> str:
     """The keystrokes that run `remote_cmd` in an interactive shell."""
-    def line(payload: bytes, decode: str) -> str:
-        b64 = base64.b64encode(payload).decode()
+    def line(b64: str, decode: str) -> str:
         return (
             f'echo "__SMOKE_""BEGIN__"; '
             # An empty decode (no gunzip) must fail: `bash -c ""` exits 0.
@@ -156,16 +155,25 @@ def _pty_script(remote_cmd: str) -> str:
             f'echo "__SMOKE_""RC=$?__"; exit\n'
         )
 
-    script = line(remote_cmd.encode(), "base64 -d")
-    if len(script) > _PTY_MAX_LINE:
-        script = line(gzip.compress(remote_cmd.encode(), mtime=0),
-                      "base64 -d | gunzip")
-    if len(script) > _PTY_MAX_LINE:
-        raise ValueError(
-            f"command is {len(script)} characters typed even gzipped; a "
-            f"terminal line holds {_PTY_MAX_LINE}: shorten the check"
-        )
-    return script
+    script = line(base64.b64encode(remote_cmd.encode()).decode(), "base64 -d")
+    if len(script) <= _PTY_MAX_LINE:
+        return script
+    b64 = base64.b64encode(gzip.compress(remote_cmd.encode(), mtime=0)).decode()
+    script = line(b64, "base64 -d | gunzip")
+    if len(script) <= _PTY_MAX_LINE:
+        return script
+    # Too long for one line even gzipped (the Blender check): type the payload
+    # into a shell variable over several lines, since it is one shell session,
+    # and run it from there.
+    step = _PTY_MAX_LINE - len("SMOKE_B=${SMOKE_B}\n")
+    chunks = [b64[i:i + step] for i in range(0, len(b64), step)]
+    typed = [f"SMOKE_B={chunks[0]}\n"] + [f"SMOKE_B=${{SMOKE_B}}{c}\n" for c in chunks[1:]]
+    return "".join(typed) + line('"$SMOKE_B"', "base64 -d | gunzip")
+
+
+def _typed_by_us(line: str) -> bool:
+    """The terminal's echo of a line _pty_script typed."""
+    return "__SMOKE_" in line or "SMOKE_B=" in line
 
 
 def _pty_result(stdout: str) -> tuple[Optional[int], str]:
@@ -194,7 +202,7 @@ def _partial_output(exc: subprocess.TimeoutExpired) -> str:
         out += "\n"
     _, body = _pty_result(out + err)
     return "\n".join(
-        line for line in body.splitlines() if "__SMOKE_" not in line
+        line for line in body.splitlines() if not _typed_by_us(line)
     ).strip()
 
 
@@ -268,7 +276,7 @@ def run_ssh(
         # minus the terminal's echo of what we typed.
         said = "\n".join(
             line for line in (stderr or out).splitlines()
-            if "__SMOKE_" not in line
+            if not _typed_by_us(line)
         )
         return subprocess.CompletedProcess(prefix, ssh_rc or 255, "", said.strip())
     return subprocess.CompletedProcess(prefix, rc, out, stderr if rc else "")

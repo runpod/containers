@@ -182,6 +182,25 @@ Non-browser clients are not affected.
 If something else already holds port 8888, JupyterLab exits (see
 `/jupyter.log`) instead of moving to another port the proxy can't reach.
 
+### Civicomfy 2.0
+
+Civicomfy moved from 1.x to 2.0, a rewrite with a new interface (Discover,
+Library, Create, Gallery). Search works again: 1.x searched Civitai with a
+shared key that Civitai revoked, so its search found nothing.
+
+- **Civitai site.** 2.0 searches `civitai.red`, the full catalogue, by default;
+  1.x used `civitai.com`, the SFW site. Switch it in Civicomfy's **Settings**, or
+  set the `CIVITAI_HOST` environment variable to `civitai.com`.
+- **API key.** A key saved in the browser by 1.x moves to the pod the first time
+  you open Civicomfy 2.0, unless Civitai refuses it. You can also set
+  `CIVITAI_API_KEY`. 2.0 keeps the key, its settings and download history in
+  `ComfyUI/user/__civicomfy`, which survives image upgrades; 1.x history did
+  not, so it starts empty.
+- **Download folders.** Downloads go to ComfyUI's model folders. A folder can no
+  longer be typed in or chosen from the browser, and **Choose folder…** and
+  **Show in folder** don't work on a pod. To download elsewhere, add the folder
+  to `extra_model_paths.yaml` or set `CIVICOMFY_MODELS_DIR`.
+
 ## Pre-installed custom nodes
 
 - ComfyUI-KJNodes

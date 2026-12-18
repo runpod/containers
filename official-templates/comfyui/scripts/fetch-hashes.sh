@@ -14,7 +14,7 @@ set -euo pipefail
 # pins in manager_requirements.txt, so it moves with COMFYUI_VERSION.
 NODES="
 kijai/ComfyUI-KJNodes|KJNODES_SHA
-MoonGoblinDev/Civicomfy|CIVICOMFY_SHA
+MoonGoblinDev/Civicomfy|CIVICOMFY_SHA|release
 Madiator2011Work/ComfyUI-RunpodDirect|RUNPODDIRECT_SHA|release
 "
 
