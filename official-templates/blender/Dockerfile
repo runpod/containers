@@ -19,6 +19,23 @@ RUN apt-get update --yes && \
     test -f /usr/share/glvnd/egl_vendor.d/50_mesa.json && \
     rm -rf /var/lib/apt/lists/*
 
+# shadow (login, passwd; CVE-2026-150246, HIGH) is fixed in noble-security after
+# runpod/base 3.1.0 was built. Upgrade it from the live archive until a base
+# release carries the fix, then drop this layer.
+RUN . /etc/os-release && \
+    printf 'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg snapshot=no] %s %s main universe\n' \
+      http://archive.ubuntu.com/ubuntu "${VERSION_CODENAME}" \
+      http://archive.ubuntu.com/ubuntu "${VERSION_CODENAME}-updates" \
+      http://security.ubuntu.com/ubuntu "${VERSION_CODENAME}-security" > /tmp/fixes.list && \
+    apt_fix=(-o Dir::Etc::SourceList=/tmp/fixes.list -o Dir::Etc::SourceParts=-) && \
+    apt-get "${apt_fix[@]}" update && \
+    apt-get "${apt_fix[@]}" install --yes --only-upgrade --no-install-recommends login passwd && \
+    rm -rf /tmp/fixes.list /var/lib/apt/lists/* && \
+    for fix in login:1:4.13+dfsg1-4ubuntu3.4 passwd:1:4.13+dfsg1-4ubuntu3.4; do \
+      cur="$(dpkg-query -W -f='${Version}' "${fix%%:*}")"; \
+      if ! dpkg --compare-versions "$cur" ge "${fix#*:}"; then echo "${fix%%:*} $cur < ${fix#*:}"; exit 1; fi; \
+    done
+
 # The official Linux build, pinned by version and checksum, in /opt so a
 # network volume mounted over /workspace does not hide it. The checksum is for
 # the x86_64 tarball, the only platform the bake file builds (linux/amd64).
