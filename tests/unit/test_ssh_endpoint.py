@@ -11,6 +11,7 @@ results, not a crash.
 import base64
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -204,10 +205,28 @@ class TypedLineLength(unittest.TestCase):
         """Images without gzip keep working for every check that fits."""
         self.assertNotIn("gunzip", checks._pty_script("echo ok"))
 
-    def test_command_that_cannot_fit_is_refused(self):
+    def test_command_too_long_for_one_line_is_typed_over_several(self):
         noise = base64.b64encode(os.urandom(6000)).decode()
-        with self.assertRaises(ValueError):
-            checks._pty_script(f"echo {noise}")
+        script = checks._pty_script(f"echo {noise}")
+        lines = script.splitlines()
+        self.assertGreater(len(lines), 1)
+        for line in lines:
+            self.assertLessEqual(len(line) + 1, checks._PTY_MAX_LINE)
+
+    @unittest.skipUnless(shutil.which("bash") and shutil.which("gunzip"), "needs bash, gunzip")
+    def test_multi_line_script_runs_the_command(self):
+        noise = base64.b64encode(os.urandom(6000)).decode()
+        cmd = f"echo {noise} | wc -c; exit 3"
+        script = checks._pty_script(cmd)
+        r = subprocess.run(["bash"], input=script, capture_output=True, text=True, timeout=20)
+        rc, out = checks._pty_result(r.stdout)
+        self.assertEqual(rc, 3)
+        self.assertEqual(out.strip(), str(len(noise) + 1))
+
+    def test_blender_check_can_be_typed(self):
+        script = checks._pty_script(checks.blender_check_command())
+        for line in script.splitlines():
+            self.assertLessEqual(len(line) + 1, checks._PTY_MAX_LINE)
 
     def test_cluster_commands_fit_on_one_line(self):
         for cmd in (

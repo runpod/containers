@@ -145,8 +145,7 @@ _PTY_MAX_LINE = 4000
 
 def _pty_script(remote_cmd: str) -> str:
     """The keystrokes that run `remote_cmd` in an interactive shell."""
-    def line(payload: bytes, decode: str) -> str:
-        b64 = base64.b64encode(payload).decode()
+    def line(b64: str, decode: str) -> str:
         return (
             f'echo "__SMOKE_""BEGIN__"; '
             # An empty decode (no gunzip) must fail: `bash -c ""` exits 0.
@@ -156,16 +155,20 @@ def _pty_script(remote_cmd: str) -> str:
             f'echo "__SMOKE_""RC=$?__"; exit\n'
         )
 
-    script = line(remote_cmd.encode(), "base64 -d")
-    if len(script) > _PTY_MAX_LINE:
-        script = line(gzip.compress(remote_cmd.encode(), mtime=0),
-                      "base64 -d | gunzip")
-    if len(script) > _PTY_MAX_LINE:
-        raise ValueError(
-            f"command is {len(script)} characters typed even gzipped; a "
-            f"terminal line holds {_PTY_MAX_LINE}: shorten the check"
-        )
-    return script
+    script = line(base64.b64encode(remote_cmd.encode()).decode(), "base64 -d")
+    if len(script) <= _PTY_MAX_LINE:
+        return script
+    b64 = base64.b64encode(gzip.compress(remote_cmd.encode(), mtime=0)).decode()
+    script = line(b64, "base64 -d | gunzip")
+    if len(script) <= _PTY_MAX_LINE:
+        return script
+    # Too long for one line even gzipped (the Blender check): type the payload
+    # into a shell variable over several lines, since it is one shell session,
+    # and run it from there.
+    step = _PTY_MAX_LINE - len("SMOKE_B=${SMOKE_B}\n")
+    chunks = [b64[i:i + step] for i in range(0, len(b64), step)]
+    typed = [f"SMOKE_B={chunks[0]}\n"] + [f"SMOKE_B=${{SMOKE_B}}{c}\n" for c in chunks[1:]]
+    return "".join(typed) + line('"$SMOKE_B"', "base64 -d | gunzip")
 
 
 def _pty_result(stdout: str) -> tuple[Optional[int], str]:
