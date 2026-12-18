@@ -15,6 +15,11 @@ log() { echo "[cluster] $*"; }
 PROM_CONFIG=/etc/prometheus/prometheus.yml
 SUPERVISOR_CONF=/etc/supervisor/supervisord.conf
 
+# Supervisor expands this variable while reading the whole config, including on
+# worker nodes. Fall back when it is unset or empty so a missing Console value
+# cannot stop supervisord and the node exporters from starting.
+export PROMETHEUS_STORAGE_PATH="${PROMETHEUS_STORAGE_PATH:-/var/lib/prometheus}"
+
 # The control plane gives rank 0 the head role, so the rank decides it (not the
 # node-0 hostname), the rule ray-cluster's Ray entrypoint shares. A pod with no
 # NODE_RANK (not a cluster pod) is not a head.

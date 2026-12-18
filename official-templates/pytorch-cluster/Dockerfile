@@ -97,7 +97,9 @@ COPY --from=dcgm-exporter-src /etc/dcgm-exporter /etc/dcgm-exporter
 # dashboards). Sourced from runpod/ansible-host monitoring role.
 COPY config/dcgm/extended-counters.csv /etc/dcgm-exporter/extended-counters.csv
 
-# Monitoring config + supervisor programs + the start hook.
+# Monitoring config + supervisor programs + the start hook. The TSDB path is
+# an environment variable so it can point at a durable volume at pod creation.
+ENV PROMETHEUS_STORAGE_PATH=/var/lib/prometheus
 COPY config/supervisor/cluster.conf /etc/supervisor/conf.d/cluster.conf
 COPY config/grafana.ini /etc/grafana/grafana.ini
 COPY config/provisioning /etc/grafana/provisioning

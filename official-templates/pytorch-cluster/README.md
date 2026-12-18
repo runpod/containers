@@ -39,6 +39,24 @@ shipped here. On start, `post_start.sh`:
 Grafana is pre-provisioned with a Prometheus datasource pointing at
 `http://127.0.0.1:9090`, so the query traffic never leaves the head node.
 
+## Metrics storage
+
+Prometheus writes its time-series database (TSDB) to `/var/lib/prometheus` by
+default. To retain metrics when the head pod is replaced, set
+`PROMETHEUS_STORAGE_PATH` at pod creation to an absolute path on a durable
+volume, for example:
+
+```bash
+PROMETHEUS_STORAGE_PATH=/workspace/prometheus
+```
+
+Prometheus creates the directory if needed. Only the head uses this setting.
+Give each concurrently running cluster its own subdirectory: separate
+Prometheus processes must not share one TSDB directory. Changing the variable
+inside a running pod does not move the existing database; set it when creating
+the pod and reuse the same volume and path on its replacement. Grafana's own
+state and dashboards remain under `/var/lib/grafana`.
+
 ## Pre-baked dashboards
 
 Grafana auto-loads these dashboards (at the top level — no nested folder) from
