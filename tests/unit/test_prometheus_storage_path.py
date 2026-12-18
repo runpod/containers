@@ -17,6 +17,7 @@ STORAGE_ARGUMENT = '--storage.tsdb.path="%(ENV_PROMETHEUS_STORAGE_PATH)s"'
 class PrometheusStoragePath(unittest.TestCase):
     def setUp(self):
         self.dockerfile = (PYTORCH / "Dockerfile").read_text()
+        self.post_start = (PYTORCH / "post_start.sh").read_text()
         self.supervisor = (PYTORCH / "config/supervisor/cluster.conf").read_text()
         self.ray_dockerfile = (RAY / "Dockerfile").read_text()
 
@@ -25,6 +26,17 @@ class PrometheusStoragePath(unittest.TestCase):
             "ENV PROMETHEUS_STORAGE_PATH=/var/lib/prometheus", self.dockerfile,
             "Supervisor requires the variable to exist; the Dockerfile must "
             "supply the backward-compatible default",
+        )
+
+    def test_post_start_defaults_unset_or_empty_storage_path(self):
+        default = (
+            'export PROMETHEUS_STORAGE_PATH='
+            '"${PROMETHEUS_STORAGE_PATH:-/var/lib/prometheus}"'
+        )
+        self.assertIn(default, self.post_start)
+        self.assertLess(
+            self.post_start.index(default), self.post_start.index("supervisord -c"),
+            "The fallback must run before supervisord parses cluster.conf",
         )
 
     def test_supervisor_expands_the_runtime_storage_path(self):
