@@ -19,6 +19,7 @@ BASE_START=/start.sh
 LOG_DIR=/var/log/blender
 X11_TMP=/tmp
 DISPLAY_NUM=99
+MESA_EGL_VENDOR=/usr/share/glvnd/egl_vendor.d/50_mesa.json
 # Same floor as runpod_blender_auth.MIN_TOKEN_LENGTH.
 MIN_TOKEN_LENGTH=16
 # A program that keeps failing at start is retried ever more slowly, and its log
@@ -73,9 +74,13 @@ keep_running() {
 
 # A killed Xvfb leaves its lock and socket behind, and the next one refuses to
 # start on a display it thinks is taken, so clear them before every start.
+# Xvfb gets Mesa's EGL only: on GPUs without a display engine (A100, H100, B200)
+# NVIDIA's EGL, which the `graphics` capability mounts, segfaults in Xvfb's GLX
+# setup, and Xvfb renders in software anyway. Blender keeps NVIDIA's.
 start_xvfb() {
     rm -f "${X11_TMP}/.X${DISPLAY_NUM}-lock" "${X11_TMP}/.X11-unix/X${DISPLAY_NUM}"
-    Xvfb ":${DISPLAY_NUM}" -screen 0 1920x1080x24 -nolisten tcp
+    __EGL_VENDOR_LIBRARY_FILENAMES="$MESA_EGL_VENDOR" \
+        Xvfb ":${DISPLAY_NUM}" -screen 0 1920x1080x24 -nolisten tcp
 }
 
 mkdir -p "$LOG_DIR"

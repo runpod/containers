@@ -65,6 +65,37 @@ def probe_comfyui_alive(
     return False, last_error
 
 
+# While the public proxy (re)routes to the pod it answers 404 or 5xx, or drops
+# the connection, before the request reaches the pod's auth proxy. That says
+# nothing about the password, so it is asked again; none of these checks
+# expects such an answer. The last attempt's error reaches the caller.
+_PROXY_TRANSIENT = {404, 502, 503, 504}
+
+
+def _retry_proxy_transient(call: Callable[[], tuple], attempts: int = 3, delay: int = 5) -> tuple:
+    for _ in range(attempts - 1):
+        try:
+            result = call()
+        except OSError:
+            pass
+        else:
+            if result[0] not in _PROXY_TRANSIENT:
+                return result
+        time.sleep(delay)
+    return call()
+
+
+def _wrong_password_status(url: str) -> tuple[int, bytes]:
+    request = urllib.request.Request(
+        url, headers={"User-Agent": _UA, "Authorization": "Bearer not-the-password"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return response.status, b""
+    except urllib.error.HTTPError as exc:
+        return exc.code, b""
+
+
 def check_comfyui_refuses_anonymous(pod_id: str) -> tuple[bool, str]:
     """Through the public proxy, nothing may reach ComfyUI without the
     password: queueing a workflow, reading the UI, or a wrong password."""
@@ -77,21 +108,16 @@ def check_comfyui_refuses_anonymous(pod_id: str) -> tuple[bool, str]:
     lines = []
     for label, url, data in probes:
         try:
-            code, _ = _request(url, data, timeout=20, authenticated=False)
+            code, _ = _retry_proxy_transient(
+                lambda: _request(url, data, timeout=20, authenticated=False)
+            )
         except OSError as exc:
             return False, f"{label}: {type(exc).__name__}: {exc}"
         lines.append(f"{label}: HTTP {code}")
         if code != 401:
             return False, "; ".join(lines) + " (expected 401)"
-    wrong = urllib.request.Request(
-        base + "/system_stats",
-        headers={"User-Agent": _UA, "Authorization": "Bearer not-the-password"},
-    )
     try:
-        with urllib.request.urlopen(wrong, timeout=20) as response:
-            code = response.status
-    except urllib.error.HTTPError as exc:
-        code = exc.code
+        code, _ = _retry_proxy_transient(lambda: _wrong_password_status(base + "/system_stats"))
     except OSError as exc:
         return False, f"wrong password: {type(exc).__name__}: {exc}"
     lines.append(f"GET /system_stats, wrong password: HTTP {code}")
@@ -138,7 +164,9 @@ def check_filebrowser_requires_password(pod_id: str) -> tuple[bool, str]:
     cookies: list[str] = []
     for label, url, method, headers, expected in probes:
         try:
-            code, cookies = _filebrowser_request(url, method, headers)
+            code, cookies = _retry_proxy_transient(
+                lambda: _filebrowser_request(url, method, headers)
+            )
         except OSError as exc:
             return False, f"{label}: {type(exc).__name__}: {exc}"
         lines.append(f"{label}: HTTP {code}")
@@ -148,7 +176,9 @@ def check_filebrowser_requires_password(pod_id: str) -> tuple[bool, str]:
         return False, "; ".join(lines) + " (login set no session cookie)"
     session = "; ".join(cookie.split(";", 1)[0] for cookie in cookies)
     try:
-        code, _ = _filebrowser_request(listing, headers={"Cookie": session})
+        code, _ = _retry_proxy_transient(
+            lambda: _filebrowser_request(listing, headers={"Cookie": session})
+        )
     except OSError as exc:
         return False, f"GET /api/resources, session: {type(exc).__name__}: {exc}"
     lines.append(f"GET /api/resources, session: HTTP {code}")

@@ -28,6 +28,8 @@ The model gets `get_scene_info`, `execute_blender_code`, `look` (an image of the
 
 Blender runs on a virtual display (Xvfb), because the add-on does not work in `blender -b`. If a script crashes Blender, it restarts within seconds. `/health` on port 8000 returns 200 once Blender answers, 503 while it starts. Logs are in `/var/log/blender/`.
 
+The first Cycles render with OptiX on a new Pod takes a few minutes, because Blender builds its GPU kernels first. Until it finishes, Blender answers nothing else, so MCP calls and `/health` wait or time out. Renders after that start at once. The kernels are not kept when the Pod restarts.
+
 ### Use it as a Serverless worker
 
 On a Serverless endpoint the image starts the render handler instead. Elsewhere, set `BLENDER_MODE=serverless`. Each job renders in a fresh `blender -b` process:
@@ -41,6 +43,8 @@ On a Serverless endpoint the image starts the render handler instead. Elsewhere,
 - `blend_url` or `blend_base64`: a `.blend` file to open first.
 - `engine`: `CYCLES` or `BLENDER_EEVEE` (default: the `.blend`'s engine, else `CYCLES`). `format`: `PNG` (default), `JPEG` or `OPEN_EXR`.
 - `samples`, `resolution`, `frames`: override the scene's settings.
+
+A new worker's first Cycles job with OptiX takes a few minutes longer, while Blender builds its GPU kernels.
 
 A job needs `script`, `blend_url` or `blend_base64`. The response has `images`, one per frame, with `data` base64-encoded. Responses have a size limit, so for large or many frames set `BUCKET_ENDPOINT_URL`, `BUCKET_ACCESS_KEY_ID` and `BUCKET_SECRET_ACCESS_KEY`, and `data` becomes a bucket URL. These URLs are presigned and expire after 7 days.
 

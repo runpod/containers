@@ -168,6 +168,16 @@ class CommandsOverAnInteractiveProxy(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(out, "stage-1\ncheck timed out after 3s")
 
+    @unittest.skipIf(sys.platform == "darwin",
+                     "macOS drops typed-ahead input past 1024 characters; Linux, "
+                     "like the proxy, keeps a full 4095-character line")
+    def test_command_too_long_for_one_line_even_gzipped_runs(self):
+        """The Blender check: typed over several lines into a variable."""
+        noise = base64.b64encode(os.urandom(6000)).decode()
+        self.assertGreater(len(checks._pty_script(f"echo {noise}").splitlines()), 1)
+        r = self._run(checks.run_ssh, f"echo {noise} | wc -c; exit 3", 20)
+        self.assertEqual((r.returncode, r.stdout.strip()), (3, str(len(noise) + 1)))
+
     def test_typed_echo_is_not_mistaken_for_the_result(self):
         rc, out = checks._pty_result(
             'echo "__SMOKE_""BEGIN__"; bash -c "$(echo eA== | base64 -d)"; '
@@ -199,15 +209,33 @@ class DirectEndpointTimeout(unittest.TestCase):
         self.assertEqual(out, "stage-1\nstuck\ncheck timed out after 3s")
 
 
+class DroppedProxySession(unittest.TestCase):
+    def test_typed_chunks_are_not_reported_as_the_error(self):
+        noise = base64.b64encode(os.urandom(6000)).decode()
+        echo = checks._pty_script(f"echo {noise}").replace("\n", "\r\n")
+        with mock.patch.object(checks, "_run_pty",
+                               return_value=(255, echo + "Connection closed by remote host\r\n", "")):
+            r = checks.run_ssh(SshEndpoint(PROXY_HOST, 22, "tok", pty=True), "x", 5)
+        self.assertEqual((r.returncode, r.stderr), (255, "Connection closed by remote host"))
+
+
 class TypedLineLength(unittest.TestCase):
     def test_short_command_is_not_gzipped(self):
         """Images without gzip keep working for every check that fits."""
         self.assertNotIn("gunzip", checks._pty_script("echo ok"))
 
-    def test_command_that_cannot_fit_is_refused(self):
+    def test_command_too_long_for_one_line_is_typed_over_several(self):
         noise = base64.b64encode(os.urandom(6000)).decode()
-        with self.assertRaises(ValueError):
-            checks._pty_script(f"echo {noise}")
+        script = checks._pty_script(f"echo {noise}")
+        lines = script.splitlines()
+        self.assertGreater(len(lines), 1)
+        for line in lines:
+            self.assertLessEqual(len(line) + 1, checks._PTY_MAX_LINE)
+
+    def test_blender_check_can_be_typed(self):
+        script = checks._pty_script(checks.blender_check_command())
+        for line in script.splitlines():
+            self.assertLessEqual(len(line) + 1, checks._PTY_MAX_LINE)
 
     def test_cluster_commands_fit_on_one_line(self):
         for cmd in (
