@@ -269,6 +269,38 @@ def _check_civicomfy_guards(base: str, emit: Callable[[str], None]) -> bool:
     return True
 
 
+# Civicomfy 1.x searched with a shared Meilisearch key that Civitai revoked,
+# and the image shipped with a search that always failed. /civitai/search has
+# no fallback, so it catches a dead search proxy that Discover would hide by
+# falling back to /api/v1/models.
+_CIVICOMFY_SEARCHES = (
+    ("search", "/civitai/search",
+     {"query": "flux", "model_types": [], "limit": 3, "page": 1}),
+    ("Discover search",
+     "/civicomfy/discover/search?q=flux&source=civitai&limit=3", None),
+)
+
+
+def _check_civicomfy_search(base: str, emit: Callable[[str], None]) -> bool:
+    """Civicomfy finds models on Civitai through the pod."""
+    for name, path, body in _CIVICOMFY_SEARCHES:
+        data = json.dumps(body).encode() if body is not None else None
+        try:
+            code, reply = _request(base + path, data, timeout=60)
+        except OSError as exc:
+            emit(f"FAIL: Civicomfy {name} request errored: {exc}")
+            return False
+        try:
+            items = json.loads(reply).get("items") if code == 200 else None
+        except (ValueError, AttributeError):
+            items = None
+        if not isinstance(items, list) or not items:
+            emit(f"FAIL: Civicomfy {name} returned HTTP {code}: {reply[:300]!r}")
+            return False
+        emit(f"OK: Civicomfy {name} found {len(items)} model(s) for 'flux'")
+    return True
+
+
 def _ensure_model(base: str, model: dict, emit: Callable[[str], None]) -> bool:
     directory = model.get("directory", "checkpoints")
     filename = model["filename"]
@@ -438,6 +470,8 @@ def run_comfyui_check(
         return False, "ComfyUI-RunpodDirect accepted a download it must refuse"
     if not _check_civicomfy_guards(base, emit):
         return False, "Civicomfy accepted a folder outside ComfyUI's model folders"
+    if not _check_civicomfy_search(base, emit):
+        return False, "Civicomfy search returned no models from Civitai"
     for model in models:
         if not _ensure_model(base, model, emit):
             return False, f"model provisioning failed: {model.get('filename')}"
