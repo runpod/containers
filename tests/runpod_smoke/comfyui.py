@@ -234,6 +234,94 @@ def _check_download_guards(base: str, emit: Callable[[str], None]) -> bool:
     return True
 
 
+# Civicomfy keeps its folder routes inside ComfyUI's model folders on its own;
+# this repo has no patch on it, so these requests are what notice a release
+# that stops doing that. A refused request creates nothing.
+_COMFYUI_CUSTOM_NODES = "/workspace/runpod-slim/ComfyUI/custom_nodes"
+# (name, path, JSON body or None for GET, expected status, marker in the error)
+_CIVICOMFY_GUARDS = (
+    ("listing a folder outside models/",
+     "/civitai/model_dirs?type=checkpoints&root=/tmp", None, 400, b"root not allowed"),
+    ("creating a folder in custom_nodes",
+     "/civitai/create_dir",
+     {"model_type": "checkpoints", "root": _COMFYUI_CUSTOM_NODES,
+      "new_dir": "runpod-smoke-guard"},
+     400, b"root not allowed"),
+)
+
+
+def _check_civicomfy_guards(base: str, emit: Callable[[str], None]) -> bool:
+    """Civicomfy refuses folders outside ComfyUI's model folders."""
+    for name, path, body, expected, marker in _CIVICOMFY_GUARDS:
+        data = json.dumps(body).encode() if body is not None else None
+        try:
+            code, reply = _request(base + path, data, timeout=30)
+        except OSError as exc:
+            emit(f"FAIL: Civicomfy guard '{name}' request errored: {exc}")
+            return False
+        if code != expected or marker not in reply.lower():
+            emit(
+                f"FAIL: Civicomfy guard '{name}' returned HTTP {code}, "
+                f"expected {expected}: {reply[:300]!r}"
+            )
+            return False
+        emit(f"OK: Civicomfy refuses {name} (HTTP {code})")
+    return True
+
+
+# Civicomfy 1.x searched with a shared Meilisearch key that Civitai revoked,
+# and the image shipped with a search that always failed. /civitai/search has
+# no fallback, so it catches a dead search proxy that Discover would hide by
+# falling back to /api/v1/models.
+_CIVICOMFY_SEARCHES = (
+    ("search", "/civitai/search",
+     {"query": "flux", "model_types": [], "limit": 3, "page": 1}),
+    ("Discover search",
+     "/civicomfy/discover/search?q=flux&source=civitai&limit=3", None),
+)
+
+
+# Prefix on a detail string that means "Civitai never answered", so the runner
+# can report UNVERIFIED instead of blaming the image.
+CIVICOMFY_UNVERIFIED = "Civicomfy search UNVERIFIED"
+# Civicomfy answers 429 for a Civitai rate limit and 502 for a Civitai outage
+# or a Cloudflare challenge; 503/504 come from the pod proxy.
+_CIVITAI_TRANSIENT = (429, 502, 503, 504)
+_CIVICOMFY_SEARCH_ATTEMPTS = 4
+_CIVICOMFY_SEARCH_RETRY_SLEEP = 15
+
+
+def _check_civicomfy_search(
+    base: str, emit: Callable[[str], None],
+) -> tuple[str, str]:
+    """Civicomfy finds models on Civitai through the pod: PASS, FAIL or UNVERIFIED."""
+    for name, path, body in _CIVICOMFY_SEARCHES:
+        data = json.dumps(body).encode() if body is not None else None
+        for attempt in range(1, _CIVICOMFY_SEARCH_ATTEMPTS + 1):
+            try:
+                code, reply = _request(base + path, data, timeout=60)
+                problem = f"HTTP {code}: {reply[:300]!r}"
+            except OSError as exc:
+                code, reply, problem = None, b"", f"request errored: {exc}"
+            if code is not None and code not in _CIVITAI_TRANSIENT:
+                break
+            emit(f"Civicomfy {name} attempt {attempt}/{_CIVICOMFY_SEARCH_ATTEMPTS}: {problem}")
+            if attempt < _CIVICOMFY_SEARCH_ATTEMPTS:
+                time.sleep(_CIVICOMFY_SEARCH_RETRY_SLEEP)
+        else:
+            emit(f"UNVERIFIED: Civicomfy {name} never got an answer from Civitai")
+            return "UNVERIFIED", f"{CIVICOMFY_UNVERIFIED}: {name} {problem}"
+        try:
+            items = json.loads(reply).get("items") if code == 200 else None
+        except (ValueError, AttributeError):
+            items = None
+        if not isinstance(items, list) or not items:
+            emit(f"FAIL: Civicomfy {name} returned {problem}")
+            return "FAIL", f"Civicomfy {name} returned no models: {problem[:160]}"
+        emit(f"OK: Civicomfy {name} found {len(items)} model(s) for 'flux'")
+    return "PASS", ""
+
+
 def _ensure_model(base: str, model: dict, emit: Callable[[str], None]) -> bool:
     directory = model.get("directory", "checkpoints")
     filename = model["filename"]
@@ -401,6 +489,11 @@ def run_comfyui_check(
         return False, "ComfyUI-RunpodDirect routes unavailable"
     if not _check_download_guards(base, emit):
         return False, "ComfyUI-RunpodDirect accepted a download it must refuse"
+    if not _check_civicomfy_guards(base, emit):
+        return False, "Civicomfy accepted a folder outside ComfyUI's model folders"
+    search, search_detail = _check_civicomfy_search(base, emit)
+    if search == "FAIL":
+        return False, search_detail
     for model in models:
         if not _ensure_model(base, model, emit):
             return False, f"model provisioning failed: {model.get('filename')}"
@@ -432,6 +525,10 @@ def run_comfyui_check(
         return False, "generation produced no image or errored"
     if not _validate_image(base, image, save_dir, tag, emit):
         return False, "output PNG failed validation"
+    if search == "UNVERIFIED":
+        # Generation still ran, so a Civitai outage doesn't hide an image bug.
+        emit("COMFYUI FUNCTIONAL CHECK OK except Civicomfy search (unverified)")
+        return False, search_detail
     emit("COMFYUI FUNCTIONAL CHECK OK")
     return True, "generated + validated PNG"
 

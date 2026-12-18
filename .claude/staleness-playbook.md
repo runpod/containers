@@ -184,8 +184,8 @@ touch `CUDA_TORCH_COMBINATIONS`: those torch pins are deliberately conservative
 row also carries `install_cuda_compat` and a `sageattention_*` wheel we build
 ourselves, none of which tracks an upstream release.
 
-⚠️ **Patched upstreams.** `patches/` is applied to the pinned ComfyUI core,
-KJNodes, Civicomfy and RunpodDirect, and `manager-patches/` to the Manager, with
+⚠️ **Patched upstreams.** `patches/` is applied to the pinned ComfyUI core
+and KJNodes, and `manager-patches/` to the Manager, with
 `git apply`, which refuses a patch whose context has moved. A pin bump that
 touches patched code therefore **fails the build** rather than silently shipping
 without the fix. That is the intended safety net, not something to work around:
@@ -208,10 +208,7 @@ Manager patch ported first.
 
 Shared pins (one each, across all ComfyUI versions), 12-char short SHAs:
 - `KJNODES_SHA`: latest default-branch commit of `kijai/ComfyUI-KJNodes`.
-- `CIVICOMFY_SHA`: **held at `555e984bbcb0`, do not bump.** Upstream rewrote
-  Civicomfy on 2026-12-04 and `patches/civicomfy.patch` does not apply to the
-  rewrite. Report newer commits in the notes; a person ports the patch and
-  lifts this hold.
+- `CIVICOMFY_SHA`: the commit the latest release tag (`vX.Y.Z`) of `MoonGoblinDev/Civicomfy` points at, not the latest default-branch commit. Keep the `# Civicomfy vX.Y.Z` comment above the variable in sync. Civicomfy has no Runpod patch: since v2.0.1 upstream keeps downloads inside the model folders itself.
 - `RUNPODDIRECT_SHA`: the commit the latest release tag (`v.X.Y.Z`) of `Madiator2011Work/ComfyUI-RunpodDirect` points at, not the latest default-branch commit. Keep the `# ComfyUI-RunpodDirect v.X.Y.Z` comment above the variable in sync.
 - `FILEBROWSER_VERSION` / `FILEBROWSER_SHA256`: latest stable release of
   FileBrowser Quantum, the same binary as the `filebrowser` family. Take
