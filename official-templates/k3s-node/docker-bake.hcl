@@ -2,12 +2,12 @@
 # multi-platform image.
 
 variable "K3S_VERSION" {
-  default = "v1.37.3+k3s1"
+  default = "v1.37.4+k3s1"
 }
 
 # The apt package version of nvidia-container-toolkit and its libraries.
 variable "NVIDIA_CTK_VERSION" {
-  default = "1.20.2-1"
+  default = "1.20.3-1"
 }
 
 group "default" {
@@ -30,14 +30,14 @@ target "k3s-node" {
     BASE_IMAGE = "ubuntu:24.04@sha256:24737cef17f4e22b1977df7d9a05e77c4e28b7da5b8911f8d8ccda136bf3573c"
 
     K3S_VERSION      = K3S_VERSION
-    K3S_SHA256_AMD64 = "08ff1663d3e1aa392785c3d8928a33b296ccb6753037e00b490ce35a9810ec3c"
-    K3S_SHA256_ARM64 = "7bbdc4f00188922273a26ab6309a9faa5ae197bd9665a2c30f9449a51693af84"
+    K3S_SHA256_AMD64 = "ad6b0a993104a25431e33689048daa021c446e0dbe084da22ab3efe4cea65107"
+    K3S_SHA256_ARM64 = "01b36617b995c4f796072a711c52eb82631cb7340e0de07884b80ff6125118f0"
 
 
     NVIDIA_CTK_VERSION = NVIDIA_CTK_VERSION
   }
 
-  # The k3s version without its build suffix: v1.37.3+k3s1 -> k3s-v1.37.3.
+  # The k3s version without its build suffix: v1.37.4+k3s1 -> k3s-v1.37.4.
   tags = [
     "runpod/k3s-node${REPO_SUFFIX}:${RELEASE_VERSION}${RELEASE_SUFFIX}-k3s-${split("+", K3S_VERSION)[0]}",
   ]
