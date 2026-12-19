@@ -33,11 +33,10 @@ target "k3s-node" {
     K3S_SHA256_AMD64 = "ad6b0a993104a25431e33689048daa021c446e0dbe084da22ab3efe4cea65107"
     K3S_SHA256_ARM64 = "01b36617b995c4f796072a711c52eb82631cb7340e0de07884b80ff6125118f0"
 
-
     NVIDIA_CTK_VERSION = NVIDIA_CTK_VERSION
   }
 
-  # The k3s version without its build suffix: v1.37.4+k3s1 -> k3s-v1.37.4.
+  # The k3s version without its build suffix: v1.2.3+k3s1 -> k3s-v1.2.3.
   tags = [
     "runpod/k3s-node${REPO_SUFFIX}:${RELEASE_VERSION}${RELEASE_SUFFIX}-k3s-${split("+", K3S_VERSION)[0]}",
   ]
