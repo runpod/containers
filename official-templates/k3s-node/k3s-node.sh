@@ -18,6 +18,15 @@ cpuset_count() {
   echo "$1" | tr ',' '\n' | awk -F- 'NF { n += (NF == 2 ? $2 - $1 + 1 : 1) } END { print n + 0 }'
 }
 
+# is_ipv4_cidr "10.43.0.0/16" succeeds: four octets from 0 to 255, without leading zeros (which
+# some tools read as octal), and a prefix from 0 to 32. The case keeps a newline away from grep,
+# which would match each line on its own.
+is_ipv4_cidr() {
+  case $1 in '' | *[!0-9./]*) return 1 ;; esac
+  octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+  printf '%s\n' "$1" | grep -Eqx "($octet\.){3}$octet/(3[0-2]|[12]?[0-9])"
+}
+
 if [ "${1:-}" = agent ]; then
   host_cpu_m=$(( $(grep -c '^processor' /proc/cpuinfo) * 1000 ))
   host_mem_mi=$(( $(awk '/^MemTotal:/ { print $2 }' /proc/meminfo) / 1024 ))
@@ -215,9 +224,62 @@ if [ "${1:-}" = agent ] && [ -n "${NODE_ADDR:-}" ]; then
     fi
     echo "k3s-node: waiting for NODE_ADDR $node_host to resolve" >&2; sleep 2
   done
+
+  # flannel gives the k8s pods the MTU of the cluster network, which can be larger than the MTU
+  # of the node's default route (eth0). A pod would then advertise a TCP MSS too large for the
+  # internet path, and servers' full-sized replies would not reach it. The route-mtu CNI plugin
+  # puts the MTU of the node's default route on each pod's default route. The service CIDR and
+  # the cluster network get routes of their own, so traffic to them keeps the larger MTU (flannel
+  # adds the pod CIDR itself). K3S_NODE_SERVICE_CIDR overrides k3s's default service CIDR.
+  #
+  # The routes in each k8s pod (all via the node's pod-subnet gateway, on the pod's eth0):
+  #   default              mtu = the node's default route  set by route-mtu: the internet
+  #   this node's pods     link MTU                         the kernel's link route
+  #   pod CIDR             link MTU                         flannel: pods on other nodes
+  #   service CIDR         link MTU                         ipam.routes below: services
+  #   cluster network      link MTU                         ipam.routes below: the nodes
+  # A route without an "mtu" uses the interface's MTU, so the cluster network's. Each end of a
+  # connection inside the cluster advertises the larger MSS, while a connection to the internet
+  # advertises one that fits the node's default route. The nodes' own routes need no change:
+  # they only forward, and a forwarded SYN keeps the MSS the pod chose.
+  cni_bin=/var/lib/rancher/k3s/data/cni
+  cni_conf=/etc/rancher/k3s/flannel-cni.conflist
+  mkdir -p "$cni_bin" /etc/rancher/k3s
+  # k3s keeps plugins in this directory that are not its own symlinks.
+  install -m 0755 /usr/local/lib/k3s-node/route-mtu "$cni_bin/route-mtu"
+  node_net=$(ip -4 -o route show dev "$node_iface" proto kernel scope link)
+  node_net=${node_net%%[[:space:]]*}
+  # K3S_NODE_SERVICE_CIDR matches the server's --service-cidr, which is comma-separated on a
+  # dual-stack cluster. Only its IPv4 CIDRs get a route: route-mtu changes only the IPv4 default
+  # route. A bad value stops here, not at every pod's CNI ADD.
+  routes=''
+  cidrs="${K3S_NODE_SERVICE_CIDR:-10.43.0.0/16},"
+  while [ -n "$cidrs" ]; do
+    cidr=${cidrs%%,*}
+    cidrs=${cidrs#*,}
+    case $cidr in
+      '' | *:*) ;;
+      *) if is_ipv4_cidr "$cidr"; then routes="$routes${routes:+,}{\"dst\":\"$cidr\"}"; else cidr_bad=1; fi ;;
+    esac
+    if [ -n "${cidr_bad:-}" ]; then
+      echo "k3s-node: K3S_NODE_SERVICE_CIDR has an invalid CIDR: '$cidr'" >&2; exit 1
+    fi
+  done
+  if [ -z "$routes" ]; then
+    echo "k3s-node: K3S_NODE_SERVICE_CIDR has no IPv4 CIDR: '$K3S_NODE_SERVICE_CIDR'" >&2; exit 1
+  fi
+  if [ -n "$node_net" ]; then routes="$routes,{\"dst\":\"$node_net\"}"; fi
+  # The k3s default conflist, plus the routes and route-mtu.
+  printf '%s\n' '{"name":"cbr0","cniVersion":"1.0.0","plugins":[' \
+    "{\"type\":\"flannel\",\"ipam\":{\"routes\":[$routes]}," \
+    '"delegate":{"hairpinMode":true,"forceAddress":true,"isDefaultGateway":true}},' \
+    '{"type":"route-mtu"},' \
+    '{"type":"portmap","capabilities":{"portMappings":true}},' \
+    '{"type":"bandwidth","capabilities":{"bandwidth":true}}]}' > "$cni_conf"
+
   shift
-  set -- agent --node-ip="$node_ip" --flannel-iface="$node_iface" "$@"
-  echo "k3s-node: cluster network $node_ip on $node_iface" >&2
+  set -- agent --node-ip="$node_ip" --flannel-iface="$node_iface" --flannel-cni-conf="$cni_conf" "$@"
+  echo "k3s-node: cluster network $node_ip on $node_iface, pod routes $routes" >&2
 fi
 
 exec /bin/k3s "$@"

@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# route-mtu: a chained CNI plugin. It runs after the main plugin and puts an MTU on the k8s pod's
+# IPv4 default route. Traffic that leaves the cluster then uses the MTU of the node's own default
+# route, while routes inside the cluster keep the interface's larger MTU.
+#
+# Why a route MTU: the network between the nodes can carry jumbo frames, while the node's default
+# route goes through a link with a smaller MTU. The kernel derives the TCP MSS a socket advertises
+# from its route's MTU (MTU - 40). Without a route MTU, a pod advertises an MSS that fits the
+# cluster network to internet servers too, and their full-sized replies cannot reach it. Path MTU
+# discovery does not save it: it needs an ICMP error to get back to the remote server, and on the
+# internet that ICMP is often dropped.
+#
+# Why a plugin: the CNI spec has an "mtu" field on routes, but the reference plugins do not apply
+# it.
+#
+# Config: {"type": "route-mtu"} uses the MTU of the device that holds the node's IPv4 default
+# route. {"type": "route-mtu", "mtu": 1400} sets the MTU explicitly. When that MTU is not smaller
+# than the pod interface's, the plugin changes nothing.
+set -euo pipefail
+
+readonly SUPPORTED_VERSIONS='"0.4.0","1.0.0","1.1.0"'
+cni_version=1.0.0
+
+# fail <CNI error code> <message>: prints a CNI error result and exits.
+fail() {
+  local msg=$2
+  msg=${msg//\\/\\\\}
+  msg=${msg//\"/\\\"}
+  msg=${msg//$'\n'/ }
+  printf '{"cniVersion":"%s","code":%d,"msg":"route-mtu: %s"}\n' "$cni_version" "$1" "$msg"
+  exit 1
+}
+
+# json_object <json> <key>: sets json_value to the JSON object that is the value of the first
+# "<key>" in <json>. Braces inside strings are skipped.
+json_value=''
+json_object() {
+  local json=$1 key=$2 rest c i depth=0 in_string=false escaped=false
+  rest=${json#*"\"$key\""}
+  [[ $rest != "$json" && $rest =~ ^[[:space:]]*:[[:space:]]*\{ ]] || return 1
+  rest=${rest:${#BASH_REMATCH[0]}-1}
+  for ((i = 0; i < ${#rest}; i++)); do
+    c=${rest:i:1}
+    if $in_string; then
+      if $escaped; then
+        escaped=false
+      elif [[ $c == "\\" ]]; then
+        escaped=true
+      elif [[ $c == '"' ]]; then
+        in_string=false
+      fi
+      continue
+    fi
+    case $c in
+      '"') in_string=true ;;
+      '{' | '[') depth=$((depth + 1)) ;;
+      '}' | ']')
+        depth=$((depth - 1))
+        if ((depth == 0)); then
+          json_value=${rest:0:i+1}
+          return 0
+        fi
+        ;;
+    esac
+  done
+  return 1
+}
+
+# uplink_mtu: sets uplink to the MTU of the device that holds this netns's IPv4 default route.
+uplink=''
+uplink_mtu() {
+  local iface dest mask
+  while read -r iface dest _ _ _ _ _ mask _; do
+    if [[ $dest == 00000000 && $mask == 00000000 ]]; then
+      read -r uplink <"/sys/class/net/$iface/mtu"
+      return 0
+    fi
+  done </proc/net/route
+  return 1
+}
+
+cmd_add() {
+  local conf=$1 prev own mtu link gw err re
+  [[ -n ${CNI_NETNS:-} && -n ${CNI_IFNAME:-} ]] || fail 4 "CNI_NETNS and CNI_IFNAME must be set"
+  json_object "$conf" prevResult ||
+    fail 7 "no prevResult: route-mtu must follow the main plugin in a conflist"
+  prev=$json_value
+
+  re='"dst"[[:space:]]*:[[:space:]]*"0\.0\.0\.0/0"'
+  if [[ $prev =~ $re ]]; then
+    # The plugin's own keys: the config without prevResult, whose interfaces may carry an "mtu".
+    own=${conf/"$prev"/}
+    re='"mtu"[[:space:]]*:[[:space:]]*([0-9]+)'
+    if [[ $own =~ $re ]]; then
+      mtu=${BASH_REMATCH[1]}
+    else
+      uplink_mtu || fail 11 "the node has no IPv4 default route"
+      mtu=$uplink
+    fi
+    ((mtu >= 576 && mtu <= 65535)) || fail 7 "MTU $mtu is out of range"
+
+    # Only lower the route MTU, never raise it: a route MTU above the link's would send packets
+    # the veth drops. sysfs follows the mount namespace, not the netns, so ask ip in the netns.
+    if ! link=$(nsenter --net="$CNI_NETNS" ip -o link show dev "$CNI_IFNAME" 2>&1); then
+      fail 11 "ip link show in $CNI_NETNS: $link"
+    fi
+    re=' mtu ([0-9]+)'
+    [[ $link =~ $re ]] || fail 11 "no MTU on $CNI_IFNAME in $CNI_NETNS"
+    if ((mtu >= BASH_REMATCH[1])); then
+      printf '%s\n' "$prev"
+      return 0
+    fi
+
+    re='"gateway"[[:space:]]*:[[:space:]]*"([0-9]+(\.[0-9]+){3})"'
+    [[ $prev =~ $re ]] || fail 7 "prevResult has a default route but no IPv4 gateway"
+    gw=${BASH_REMATCH[1]}
+
+    if ! err=$(nsenter --net="$CNI_NETNS" \
+      ip -4 route change default via "$gw" dev "$CNI_IFNAME" mtu "$mtu" 2>&1); then
+      fail 11 "ip route change in $CNI_NETNS: $err"
+    fi
+  fi
+
+  # A chained plugin that changes nothing in the result passes it on as it is.
+  printf '%s\n' "$prev"
+}
+
+main() {
+  local conf='' re
+  export LC_ALL=C
+  IFS= read -r -d '' conf || true
+
+  re='"cniVersion"[[:space:]]*:[[:space:]]*"([^"]+)"'
+  if [[ $conf =~ $re ]]; then
+    cni_version=${BASH_REMATCH[1]}
+  fi
+
+  if [[ ${CNI_COMMAND:-} == VERSION ]]; then
+    printf '{"cniVersion":"1.1.0","supportedVersions":[%s]}\n' "$SUPPORTED_VERSIONS"
+    return 0
+  fi
+  [[ $SUPPORTED_VERSIONS == *"\"$cni_version\""* ]] || fail 1 "unsupported cniVersion $cni_version"
+
+  case ${CNI_COMMAND:-} in
+    ADD) cmd_add "$conf" ;;
+    DEL | CHECK | GC | STATUS) ;;
+    *) fail 4 "unknown CNI_COMMAND '${CNI_COMMAND:-}'" ;;
+  esac
+}
+
+main "$@"

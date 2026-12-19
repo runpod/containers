@@ -60,6 +60,9 @@ ENV PATH="/var/lib/rancher/k3s/data/cni:/usr/local/sbin:/usr/local/bin:/usr/sbin
 
 # Sets the kubelet's system-reserved to what the Runpod pod does not rent (see k3s-node.sh).
 COPY --chmod=0755 k3s-node.sh /usr/local/bin/k3s-node
+# CNI plugin that sets the pods' default route MTU (see route-mtu). k3s-node copies it into k3s's
+# CNI directory at start, because that directory is on a volume.
+COPY --chmod=0755 route-mtu /usr/local/lib/k3s-node/route-mtu
 # tini reaps reparented children; -s because the runtime does not always start
 # the entrypoint as PID 1. No -g: the script ends in `exec k3s`, so SIGTERM
 # reaches k3s alone and it stops containerd in its own order.
