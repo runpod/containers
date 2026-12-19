@@ -18,6 +18,15 @@ cpuset_count() {
   echo "$1" | tr ',' '\n' | awk -F- 'NF { n += (NF == 2 ? $2 - $1 + 1 : 1) } END { print n + 0 }'
 }
 
+# is_ipv4_cidr "10.43.0.0/16" succeeds: four octets from 0 to 255, without leading zeros (which
+# some tools read as octal), and a prefix from 0 to 32. The case keeps a newline away from grep,
+# which would match each line on its own.
+is_ipv4_cidr() {
+  case $1 in '' | *[!0-9./]*) return 1 ;; esac
+  octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+  printf '%s\n' "$1" | grep -Eqx "($octet\.){3}$octet/(3[0-2]|[12]?[0-9])"
+}
+
 if [ "${1:-}" = agent ]; then
   host_cpu_m=$(( $(grep -c '^processor' /proc/cpuinfo) * 1000 ))
   host_mem_mi=$(( $(awk '/^MemTotal:/ { print $2 }' /proc/meminfo) / 1024 ))
@@ -250,9 +259,7 @@ if [ "${1:-}" = agent ] && [ -n "${NODE_ADDR:-}" ]; then
     cidrs=${cidrs#*,}
     case $cidr in
       '' | *:*) ;;
-      *[!0-9./]* | */*/* | [!0-9]*/* | *[!0-9]) cidr_bad=1 ;;
-      */*) routes="$routes${routes:+,}{\"dst\":\"$cidr\"}" ;;
-      *) cidr_bad=1 ;;
+      *) if is_ipv4_cidr "$cidr"; then routes="$routes${routes:+,}{\"dst\":\"$cidr\"}"; else cidr_bad=1; fi ;;
     esac
     if [ -n "${cidr_bad:-}" ]; then
       echo "k3s-node: K3S_NODE_SERVICE_CIDR has an invalid CIDR: '$cidr'" >&2; exit 1
