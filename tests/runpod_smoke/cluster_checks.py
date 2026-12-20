@@ -31,6 +31,7 @@ _UA = "runpod-smoke-test/1.0"
 
 HEAD_ONLY_PROGRAMS = ("prometheus", "grafana", "grafana-proxy")
 HEAD_PROGRAMS = ("node_exporter", "dcgm-exporter", *HEAD_ONLY_PROGRAMS)
+CLUSTER_NETWORK_UNVERIFIED = "UNVERIFIED: cluster network"
 
 
 def _exporters(require_dcgm: bool) -> tuple[str, ...]:
@@ -140,8 +141,9 @@ def _supervisor_wait_snippet(programs: tuple[str, ...], timeout: int) -> str:
 # Polls /api/v1/targets until every expected job reports `want` healthy
 # targets, then prints one line per target. argv: want, timeout, jobs...
 _TARGETS_PROGRAM = r"""
-import json, sys, time, urllib.request
+import json, os, sys, time, urllib.error, urllib.request
 want, timeout, jobs = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3:]
+head = os.environ.get('HEAD_HOST', '')
 deadline = time.time() + timeout
 url = 'http://127.0.0.1:9090/api/v1/targets?state=active'
 targets, err = [], ''
@@ -179,8 +181,38 @@ for t in sorted(targets, key=order):
 if err:
     print(f'FAIL: Prometheus targets API unreachable: {err}')
     sys.exit(1)
+
+
+# The head's own targets, when every one of them is down on a network
+# timeout and its exporters still answer on loopback.
+def self_unreachable():
+    own = [t for t in targets
+           if head and t['labels'].get('instance', '').rpartition(':')[0] == head]
+    net = ('context deadline exceeded', 'i/o timeout', 'no route to host',
+           'network is unreachable')
+    if not own or any(
+        t.get('health') == 'up'
+        or not any(e in (t.get('lastError') or '') for e in net)
+        for t in own
+    ):
+        return ''
+    for t in own:
+        port = t['labels']['instance'].rpartition(':')[2]
+        try:
+            urllib.request.urlopen(f'http://127.0.0.1:{port}/metrics', timeout=5).close()
+        except urllib.error.HTTPError:
+            pass
+        except Exception:
+            return ''
+    return ', '.join(sorted({t['labels']['instance'] for t in own}))
+
+
 short = [f'{j} {up[j]}/{want}' for j in jobs if up[j] < want]
 if short:
+    own = self_unreachable()
+    if own:
+        print(f'UNVERIFIED: cluster network: {head} cannot reach its own {own} '
+              'on the cluster address, but the exporters answer on 127.0.0.1')
     print(f'FAIL: Prometheus is not scraping every node: ' + ', '.join(short))
     sys.exit(1)
 print('targets OK: ' + ', '.join(f'{j} {up[j]}/{want}' for j in jobs))
@@ -215,6 +247,7 @@ def head_monitoring_command(
         "echo '--- /etc/prometheus/prometheus.yml targets ---'; "
         "grep -E \"^ *- '\" /etc/prometheus/prometheus.yml; "
         f"echo 'waiting up to {timeout}s for Prometheus to scrape {node_count} nodes'; "
+        "HEAD_HOST=$(hostname -s) "
         f"python3 -c {shlex.quote(_TARGETS_PROGRAM)} "
         f"{node_count} {timeout} {' '.join(jobs)}"
     )
