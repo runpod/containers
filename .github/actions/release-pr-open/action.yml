@@ -1,6 +1,7 @@
 name: Release PR open
 description: >-
-  On a push to develop, whether an open develop → main pull request exists.
+  On a push to develop, whether an open, mergeable develop → main pull
+  request exists.
   GitHub runs that PR's pull_request workflows on the same commit, so a push
   run that would only repeat them can skip itself. Any other event, and a
   failed lookup, answers false: the caller then runs as usual.
@@ -33,6 +34,22 @@ runs:
           if ! NUMBER="$(gh api "repos/${GITHUB_REPOSITORY}/pulls?state=open&base=main&head=${OWNER}:develop" \
                  --jq '.[0].number // empty')"; then
             echo "::warning::could not look up an open develop → main PR; running anyway"
+            NUMBER=""
+          fi
+        fi
+        # A PR with a merge conflict gets no pull_request runs, so it covers
+        # nothing. GitHub recomputes mergeability after each push and answers
+        # null until it is done; still null after the wait counts as no.
+        if [ -n "${NUMBER}" ]; then
+          MERGEABLE=""
+          for attempt in 1 2 3 4 5 6; do
+            MERGEABLE="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${NUMBER}" \
+              --jq '.mergeable | tostring')" || MERGEABLE="null"
+            [ "${MERGEABLE}" != "null" ] && break
+            if [ "${attempt}" -lt 6 ]; then sleep 5; fi
+          done
+          if [ "${MERGEABLE}" != "true" ]; then
+            echo "::warning::release PR #${NUMBER} is not mergeable (${MERGEABLE}), so it runs nothing; running here"
             NUMBER=""
           fi
         fi

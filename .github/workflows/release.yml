@@ -384,6 +384,7 @@ jobs:
 
       - name: Check this family's build
         id: build
+        if: steps.v.outputs.bump != 'none'
         uses: ./.github/actions/family-build-result
         with:
           family: ${{ matrix.family }}
@@ -392,11 +393,15 @@ jobs:
         id: gate
         env:
           FAMILY: ${{ matrix.family }}
+          BUMP: ${{ steps.v.outputs.bump }}
           OWN: ${{ steps.build.outputs.own }}
           BLOCKER: ${{ steps.build.outputs.blocker }}
         run: |
           set -euo pipefail
-          if [ "${OWN}" != "success" ]; then
+          if [ "${BUMP}" = "none" ]; then
+            echo "promote=false" >> "$GITHUB_OUTPUT"
+            echo "${FAMILY} has nothing releasable outstanding; its -dev images stay as they are"
+          elif [ "${OWN}" != "success" ]; then
             echo "promote=false" >> "$GITHUB_OUTPUT"
             echo "::warning::${FAMILY} not copied to -dev — its build ${OWN}"
           elif [ -n "${BLOCKER}" ]; then
