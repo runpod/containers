@@ -27,8 +27,8 @@ COPY --chmod=644 rust-env.sh /etc/profile.d/rust-env.sh
 # builds (linux/amd64). The arch check makes an arm64 build fail here with a
 # clear message instead of at the checksum.
 ARG TARGETARCH
-ARG RUSTUP_VERSION=1.29.3
-ARG RUSTUP_SHA256=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+ARG RUSTUP_VERSION=1.29.4
+ARG RUSTUP_SHA256=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
 ARG RUST_VERSION=1.100.1
 RUN if [ "${TARGETARCH:-amd64}" != "amd64" ]; then \
         echo "Only linux/amd64 is supported (RUSTUP_SHA256 is for x86_64), got ${TARGETARCH}" >&2; \
