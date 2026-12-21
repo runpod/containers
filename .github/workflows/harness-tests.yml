@@ -97,7 +97,25 @@ permissions:
   contents: read
 
 jobs:
+  release-pr:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      open: ${{ steps.pr.outputs.open }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+
+      - id: pr
+        uses: ./.github/actions/release-pr-open
+
   unit:
+    needs: release-pr
+    # Skipped or failed gate: run as usual.
+    if: "!cancelled() && needs.release-pr.outputs.open != 'true'"
     runs-on: blacksmith-2vcpu-ubuntu-2404
     steps:
       - name: Checkout

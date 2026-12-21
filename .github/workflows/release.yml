@@ -83,11 +83,22 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
+      - name: Open release PR
+        id: release-pr
+        uses: ./.github/actions/release-pr-open
+
       - name: Plan families
         id: p
+        env:
+          RELEASE_PR_OPEN: ${{ steps.release-pr.outputs.open }}
         run: |
           set -euo pipefail
           plan() { python3 .github/scripts/plan_families.py "$@"; }
+          if [ "${RELEASE_PR_OPEN}" = "true" ]; then
+            echo "families=[]" >> "$GITHUB_OUTPUT"
+            echo "workflows=[]" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           case "${GITHUB_EVENT_NAME}" in
             pull_request)
               # What this PR would change, against the branch it targets.
@@ -229,78 +240,27 @@ jobs:
       # The job-level `if` can't see `matrix`, so the per-family gate lives
       # here: release this family only if its own build-/test- jobs passed,
       # and so did those of everything it builds FROM that was rebuilt in this
-      # run. Not `needs.<workflow>.result`: base.yml and sandbox.yml build
-      # several families, and that result fails them all when one fails.
+      # run.
       - name: Check this family's build
+        id: build
+        if: steps.v.outputs.should-release == 'true'
+        uses: ./.github/actions/family-build-result
+        with:
+          family: ${{ matrix.family }}
+
+      - name: Release gate
         id: gate
         env:
-          GH_TOKEN: ${{ github.token }}
           FAMILY: ${{ matrix.family }}
           RELEASABLE: ${{ steps.v.outputs.should-release }}
+          OWN: ${{ steps.build.outputs.own }}
+          BLOCKER: ${{ steps.build.outputs.blocker }}
         run: |
           set -euo pipefail
           if [ "${RELEASABLE}" != "true" ]; then
             echo "release=false" >> "$GITHUB_OUTPUT"
             echo "${FAMILY} has nothing releasable outstanding"
-            exit 0
-          fi
-
-          JOBS="${RUNNER_TEMP}/jobs-${FAMILY}.tsv"
-          gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
-            --jq '.jobs[] | [.name, .conclusion] | @tsv' > "${JOBS}"
-
-          # Sets FOUND and RESULT from one family's build-/test- jobs. RESULT
-          # is failure if any leg failed, else the first other non-success
-          # conclusion, else success.
-          check() {
-            local workflow build test name conclusion
-            workflow="$(python3 .github/scripts/plan_families.py --workflow "$1")"
-            build="${workflow} / build-$1"
-            test="${workflow} / test-$1"
-            FOUND=0
-            RESULT="success"
-            while IFS=$'\t' read -r name conclusion; do
-              # Matrix legs are named "<job> (cu1281)".
-              case "$name" in
-                "$build"|"$build "\(*|"$test"|"$test "\(*) ;;
-                *) continue ;;
-              esac
-              FOUND=$((FOUND + 1))
-              echo "  ${name}: ${conclusion}"
-              if [ "$conclusion" = "failure" ]; then
-                RESULT="failure"
-              elif [ "$conclusion" != "success" ] && [ "$RESULT" = "success" ]; then
-                RESULT="${conclusion:-unknown}"
-              fi
-            done < "${JOBS}"
-          }
-
-          check "${FAMILY}"
-          # A releasable family always has a build job; none means the job
-          # names and families.yml have drifted apart.
-          if [ "$FOUND" -eq 0 ]; then
-            echo "::error::no '${FAMILY}' build job in this run — cannot tell whether it was built"
-            exit 1
-          fi
-          OWN="${RESULT}"
-          echo "${FAMILY}: ${OWN}"
-
-          # A parent that failed its test still feeds this image, and is not
-          # released itself. Skipped means the parent was not rebuilt here,
-          # so this family built FROM its last released image.
-          BLOCKER=""
-          ANCESTORS="$(python3 .github/scripts/plan_families.py --ancestors "${FAMILY}")"
-          while IFS= read -r parent; do
-            [ -z "$parent" ] && continue
-            check "${parent}"
-            echo "${parent} (builds FROM): ${RESULT}"
-            case "${RESULT}" in
-              success|skipped) ;;
-              *) [ -n "${BLOCKER}" ] || BLOCKER="${parent}, which it builds FROM, ${RESULT}" ;;
-            esac
-          done <<< "${ANCESTORS}"
-
-          if [ "${OWN}" != "success" ]; then
+          elif [ "${OWN}" != "success" ]; then
             echo "release=false" >> "$GITHUB_OUTPUT"
             echo "::warning::${FAMILY} not released — its build ${OWN}"
           elif [ -n "${BLOCKER}" ]; then
@@ -380,6 +340,166 @@ jobs:
       && needs.release.result == 'success'
     uses: ./.github/workflows/cleanup.yml
     secrets: inherit
+
+  # While a release PR is open, a push to develop builds nothing (see plan),
+  # so the release PR's run keeps the private -dev repos current instead:
+  # each family whose rc images passed is copied there under the -dev.<N>
+  # name the develop push would have given it, which is what
+  # resolve-parent-image builds feature PRs FROM. Not a required check: a
+  # failed copy leaves the -dev parents a release behind, not main broken.
+  promote-dev:
+    needs: [plan, base, rocm, comfyui, vllm, sandbox, k3s-node]
+    if: >-
+      !cancelled()
+      && github.event_name == 'pull_request'
+      && github.base_ref == 'main'
+      && github.head_ref == 'develop'
+      && needs.plan.result == 'success'
+      && needs.plan.outputs.families != '[]'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    permissions:
+      contents: read
+      # family-build-result reads this run's jobs.
+      actions: read
+      # The -dev.<N> name comes from the PR the develop head was merged from.
+      pull-requests: read
+      # Pushing to the private repos needs the dev OIDC connection.
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        family: ${{ fromJSON(needs.plan.outputs.families) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Compute version
+        id: v
+        uses: ./.github/actions/compute-version
+        with:
+          family: ${{ matrix.family }}
+
+      - name: Check this family's build
+        id: build
+        uses: ./.github/actions/family-build-result
+        with:
+          family: ${{ matrix.family }}
+
+      - name: Promote gate
+        id: gate
+        env:
+          FAMILY: ${{ matrix.family }}
+          OWN: ${{ steps.build.outputs.own }}
+          BLOCKER: ${{ steps.build.outputs.blocker }}
+        run: |
+          set -euo pipefail
+          if [ "${OWN}" != "success" ]; then
+            echo "promote=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::${FAMILY} not copied to -dev — its build ${OWN}"
+          elif [ -n "${BLOCKER}" ]; then
+            echo "promote=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::${FAMILY} not copied to -dev — ${BLOCKER}"
+          else
+            echo "promote=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Dev tag name
+        id: dev
+        if: steps.gate.outputs.promote == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # shellcheck source=../actions/compute-version/resolve-version.sh
+          source .github/actions/compute-version/resolve-version.sh
+          if ! MERGED_PR="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/pulls" \
+            --jq '[.[] | select(.merged_at != null and .base.ref == "develop")][0].number // empty')"; then
+            echo "::warning::PR lookup for ${HEAD_SHA} failed; reading the commit subject"
+            MERGED_PR=""
+          fi
+          if [ -z "${MERGED_PR}" ]; then
+            SUBJECT="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}" \
+              --jq '.commit.message | split("\n")[0]')"
+            MERGED_PR="$(pr_from_subject "${SUBJECT}")"
+          fi
+          echo "suffix=-dev.${MERGED_PR:-${HEAD_SHA:0:7}}" >> "$GITHUB_OUTPUT"
+
+      - name: Docker login
+        if: steps.gate.outputs.promote == 'true'
+        uses: docker/login-action@783ae9cac559640a24c9212dfa6cd9e998252f9a
+        env:
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ secrets.DOCKERHUB_DEV_OIDC_CONNECTIONID }}
+          DOCKERHUB_OIDC_EXPIREIN: 900
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+
+      - name: Install crane
+        if: steps.gate.outputs.promote == 'true'
+        env:
+          CRANE_VERSION: v0.22.1
+          CRANE_SHA256: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
+        run: |
+          set -euo pipefail
+          if command -v crane > /dev/null; then
+            crane version
+            exit 0
+          fi
+          curl -fsSL --retry 5 --retry-all-errors \
+            "https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz" \
+            -o /tmp/crane.tar.gz
+          echo "${CRANE_SHA256}  /tmp/crane.tar.gz" | sha256sum -c -
+          tar xz -C /tmp -f /tmp/crane.tar.gz crane
+          sudo mv /tmp/crane /usr/local/bin/crane
+          crane version
+
+      - name: Copy rc images to the -dev repo
+        if: steps.gate.outputs.promote == 'true'
+        env:
+          FAMILY: ${{ matrix.family }}
+          RC_PREFIX: ${{ steps.v.outputs.version }}${{ steps.v.outputs.suffix }}-
+          DEV_PREFIX: ${{ steps.v.outputs.version }}${{ steps.dev.outputs.suffix }}-
+        run: |
+          set -euo pipefail
+          # shellcheck source=../scripts/retry.sh
+          source .github/scripts/retry.sh
+          REPO="$(python3 .github/scripts/plan_families.py --image-repo "${FAMILY}")"
+          TAGS="$(retry 3 15 "crane ls ${REPO}" crane ls "${REPO}")"
+
+          COPIED=0
+          while IFS= read -r tag; do
+            case "${tag}" in "${RC_PREFIX}"*) ;; *) continue ;; esac
+            src="${REPO}:${tag}"
+            rev="$(retry 3 15 "crane config ${src}" crane config "${src}" \
+              | jq -r '.config.Labels["org.opencontainers.image.revision"] // empty')"
+            if [ "${rev}" != "${GITHUB_SHA}" ]; then
+              echo "skip ${src}: built from ${rev:-unknown}, not ${GITHUB_SHA}"
+              continue
+            fi
+            dst="${REPO}-dev:${DEV_PREFIX}${tag#"${RC_PREFIX}"}"
+            retry 3 15 "crane copy ${src}" crane copy "${src}" "${dst}"
+            digest="$(retry 3 15 "crane digest ${src}" crane digest "${src}")"
+            for ext in sig att; do
+              sigtag="${digest/:/-}.${ext}"
+              if grep -qxF -- "${sigtag}" <<< "${TAGS}"; then
+                retry 3 15 "crane copy ${sigtag}" \
+                  crane copy "${REPO}:${sigtag}" "${REPO}-dev:${sigtag}"
+              fi
+            done
+            echo "${src} -> ${dst}"
+            COPIED=$((COPIED + 1))
+          done <<< "${TAGS}"
+
+          # The build passed, so it pushed something under this prefix.
+          if [ "${COPIED}" -eq 0 ]; then
+            echo "::error::no ${REPO}:${RC_PREFIX}* tag built from ${GITHUB_SHA}"
+            exit 1
+          fi
+          echo "Copied ${COPIED} ${FAMILY} image(s) to ${REPO}-dev as ${DEV_PREFIX}*" \
+            | tee -a "${GITHUB_STEP_SUMMARY}"
 
   # The one check branch rules require from this workflow. The build jobs fan
   # out per family and CUDA version, so their names differ from run to run and

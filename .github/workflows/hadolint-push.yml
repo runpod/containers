@@ -12,7 +12,26 @@ permissions:
   security-events: write
 
 jobs:
+  # On develop, an open develop → main PR runs Hadolint-PR on the same commit.
+  release-pr:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      open: ${{ steps.pr.outputs.open }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+
+      - id: pr
+        uses: ./.github/actions/release-pr-open
+
   hadolint:
+    needs: release-pr
+    # Skipped or failed gate: run as usual.
+    if: "!cancelled() && needs.release-pr.outputs.open != 'true'"
     runs-on: blacksmith-2vcpu-ubuntu-2404
     strategy:
       fail-fast: false
