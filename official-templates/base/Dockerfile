@@ -201,19 +201,20 @@ RUN . /etc/os-release && \
     fi && \
     dpkg-query -W -f='${Package} ${Version}\n' nginx nginx-common
 
-# glibc (CVE-2026-136270) and dbus (CVE-2026-143951), HIGH: the cached upgrade
-# layer and the CUDA snapshot both lag the security pocket. Upgrade every
-# installed binary of the two source packages (they pin each other's exact
-# version) from the live archive, then fail on anything below the floor.
+# glibc (CVE-2026-136270), dbus (CVE-2026-143951) and shadow (login, passwd;
+# CVE-2026-150246), HIGH: the cached upgrade layer and the CUDA snapshot both
+# lag the security pocket. Upgrade every installed binary of these source
+# packages (each pins its siblings' exact version) from the live archive, then
+# fail on anything below the floor.
 # hadolint ignore=SC2046
 RUN . /etc/os-release && \
     case "${VERSION_ID}" in \
-      24.04) floors="glibc=2.39-0ubuntu8.13 dbus=1.14.10-4ubuntu4.2" ;; \
-      26.04) floors="glibc=2.43-2ubuntu2.8 dbus=1.16.2-2ubuntu4.1" ;; \
-      *) echo "no glibc/dbus floor for ${VERSION_ID}" && exit 1 ;; \
+      24.04) floors="glibc=2.39-0ubuntu8.13 dbus=1.14.10-4ubuntu4.2 shadow=1:4.13+dfsg1-4ubuntu3.4" ;; \
+      26.04) floors="glibc=2.43-2ubuntu2.8 dbus=1.16.2-2ubuntu4.1 shadow=1:4.17.4-2ubuntu3.2" ;; \
+      *) echo "no glibc/dbus/shadow floor for ${VERSION_ID}" && exit 1 ;; \
     esac && \
     installed() { dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package} ${source:Package} ${Version}\n' | \
-      awk '$1 == "ii" && ($3 == "glibc" || $3 == "dbus") {print $2, $3, $4}'; } && \
+      awk '$1 == "ii" && ($3 == "glibc" || $3 == "dbus" || $3 == "shadow") {print $2, $3, $4}'; } && \
     printf 'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg snapshot=no] %s %s main universe\n' \
       http://archive.ubuntu.com/ubuntu "${VERSION_CODENAME}" \
       http://archive.ubuntu.com/ubuntu "${VERSION_CODENAME}-updates" \

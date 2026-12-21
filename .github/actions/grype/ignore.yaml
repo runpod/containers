@@ -139,6 +139,54 @@ ignore:
       type: go-module
       location: /usr/local/bin/runpodctl
 
+  # net/http CPU and allocation DoS in the runpodctl release binary
+  # (GO-2026-7051, GO-2026-7052, GO-2026-7037), fixed in Go 1.26.12 and x/net
+  # 0.64.0. Every runpodctl release up to v3.2.0, and main, still builds with
+  # Go 1.26.11 and x/net 0.60.0. Scoped to the runpodctl path. Remove once a
+  # runpodctl release is built with Go >= 1.26.12 and x/net >= 0.64.0.
+  # Grype also matches the stdlib copies under their CVE aliases
+  # (CVE-2026-97044, CVE-2026-97047, CVE-2026-97048), so those are listed too.
+  - vulnerability: GO-2026-7051
+    package:
+      name: golang.org/x/net
+      type: go-module
+      location: /usr/local/bin/runpodctl
+  - vulnerability: GO-2026-7052
+    package:
+      name: golang.org/x/net
+      type: go-module
+      location: /usr/local/bin/runpodctl
+  - vulnerability: GO-2026-7051
+    package:
+      name: stdlib
+      type: go-module
+      location: /usr/local/bin/runpodctl
+  - vulnerability: GO-2026-7052
+    package:
+      name: stdlib
+      type: go-module
+      location: /usr/local/bin/runpodctl
+  - vulnerability: GO-2026-7037
+    package:
+      name: stdlib
+      type: go-module
+      location: /usr/local/bin/runpodctl
+  - vulnerability: CVE-2026-97044
+    package:
+      name: stdlib
+      type: go-module
+      location: /usr/local/bin/runpodctl
+  - vulnerability: CVE-2026-97047
+    package:
+      name: stdlib
+      type: go-module
+      location: /usr/local/bin/runpodctl
+  - vulnerability: CVE-2026-97048
+    package:
+      name: stdlib
+      type: go-module
+      location: /usr/local/bin/runpodctl
+
   # tar 7.5.x vendored inside npm, in three places: the global npm of
   # sandbox-ubuntu (inherited by sandbox-harbor and sandbox-browser) and of the
   # upstream OpenClaw image, OpenClaw's own npm@12 dependency, and the pnpm in

@@ -283,7 +283,7 @@ class _Targets(http.server.BaseHTTPRequestHandler):
 class PrometheusTargetCounter(unittest.TestCase):
     """Runs the embedded program for real against a fake targets API."""
 
-    def _run(self, targets, want):
+    def _run(self, targets, want, head_host=""):
         _Targets.payload = {"data": {"activeTargets": targets}}
         try:
             server = http.server.HTTPServer(("127.0.0.1", 9090), _Targets)
@@ -295,6 +295,7 @@ class PrometheusTargetCounter(unittest.TestCase):
                 [sys.executable, "-c", cluster_checks._TARGETS_PROGRAM,
                  str(want), "0", "node", "dcgm"],
                 capture_output=True, text=True, timeout=30,
+                env={**os.environ, "HEAD_HOST": head_host},
             )
         finally:
             server.shutdown()
@@ -331,6 +332,64 @@ class PrometheusTargetCounter(unittest.TestCase):
         dcgm_twice = [self._t("dcgm", "node-0:9400"), self._t("dcgm", "node-0:9400")]
         r = self._run(twice + dcgm_twice, 2)
         self.assertEqual(r.returncode, 1, r.stdout)
+
+    def _exporter(self):
+        """A loopback exporter on a free port; returns the port."""
+        server = http.server.HTTPServer(("127.0.0.1", 0), _Targets)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server.server_address[1]
+
+    def _down(self, job, inst, error):
+        t = self._t(job, inst, "down")
+        t["lastError"] = f'Get "http://{inst}/metrics": {error}'
+        return t
+
+    def _head_cut_off(self, error="context deadline exceeded", loopback=True):
+        """Every target down; node-0's own exporters on loopback or not."""
+        node, dcgm = (self._exporter(), self._exporter()) if loopback else (1, 2)
+        return [
+            self._down("node", f"node-0:{node}", error),
+            self._down("node", "node-1:9100", error),
+            self._down("dcgm", f"node-0:{dcgm}", error),
+            self._down("dcgm", "node-1:9400", error),
+        ]
+
+    def test_head_cut_off_from_its_own_cluster_address_is_unverified(self):
+        """2026-12-20: node-0 timed out scraping node-0 while node_exporter
+        and dcgm-exporter ran; slurmd could not reach slurmctld on node-0."""
+        r = self._run(self._head_cut_off(), 2, head_host="node-0")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(cluster_checks.CLUSTER_NETWORK_UNVERIFIED, r.stdout)
+        self.assertIn("node 0/2, dcgm 0/2", r.stdout)
+
+    def test_refused_own_target_fails(self):
+        """An exporter not listening on the cluster address is the image."""
+        r = self._run(self._head_cut_off("connect: connection refused"), 2,
+                      head_host="node-0")
+        self.assertEqual(r.returncode, 1)
+        self.assertNotIn(cluster_checks.CLUSTER_NETWORK_UNVERIFIED, r.stdout)
+
+    def test_exporter_dead_on_loopback_fails(self):
+        r = self._run(self._head_cut_off(loopback=False), 2, head_host="node-0")
+        self.assertEqual(r.returncode, 1)
+        self.assertNotIn(cluster_checks.CLUSTER_NETWORK_UNVERIFIED, r.stdout)
+
+    def test_only_a_worker_unreachable_fails(self):
+        r = self._run(
+            self._both("node", 9100) + [
+                self._t("dcgm", "node-0:9400"),
+                self._down("dcgm", "node-1:9400", "context deadline exceeded"),
+            ],
+            2, head_host="node-0",
+        )
+        self.assertEqual(r.returncode, 1)
+        self.assertNotIn(cluster_checks.CLUSTER_NETWORK_UNVERIFIED, r.stdout)
+
+    def test_head_command_names_the_head(self):
+        self.assertIn("HEAD_HOST=$(hostname -s)",
+                      cluster_checks.head_monitoring_command(2, 30))
 
 
 class GrafanaProxyCheck(unittest.TestCase):
@@ -427,6 +486,30 @@ class Orchestration(unittest.TestCase):
         self.assertIn("node-0", detail)
         self.assertIn("Grafana", detail)
         m["cleanup_cluster"].assert_called_once_with("cl1")
+
+    def test_head_cut_off_from_cluster_network_is_unverified(self):
+        def check(endpoint, command, timeout=None):
+            if "activeTargets" in command:
+                return False, (f"{cluster_checks.CLUSTER_NETWORK_UNVERIFIED}: ...\n"
+                               "FAIL: Prometheus is not scraping every node")
+            return True, ""
+        m = self._patch(run_simple_check=mock.Mock(side_effect=check))
+        status, detail = cluster_runner.test_cluster_pair("img", "L4", "g")
+        self.assertEqual(status, "UNVERIFIED")
+        self.assertIn("node-0", detail)
+        self.assertIn("cluster network", detail)
+        m["run_grafana_proxy_check"].assert_not_called()
+        m["dump_pod_logs"].assert_called_once()
+        m["cleanup_cluster"].assert_called_once_with("cl1")
+
+    def test_scrape_failure_without_network_marker_fails(self):
+        def check(endpoint, command, timeout=None):
+            if "activeTargets" in command:
+                return False, "FAIL: Prometheus is not scraping every node"
+            return True, ""
+        self._patch(run_simple_check=mock.Mock(side_effect=check))
+        status, _ = cluster_runner.test_cluster_pair("img", "L4", "g")
+        self.assertEqual(status, "FAIL")
 
     def test_cuda_failure_skips_jupyter_on_that_node(self):
         m = self._patch(_run_cuda_step=mock.Mock(return_value=("FAIL", "CUDA broken")))
@@ -707,6 +790,20 @@ class SlurmLogScan(unittest.TestCase):
         ok, report = self._scan(self.FIRST_BOOT + early)
         self.assertTrue(ok, report)
         self.assertIn("4 expected line(s) ignored", report)
+
+    def test_platform_job_accounting_without_storage_is_ignored(self):
+        acct = ("[2026-12-20T15:12:23.318] error: "
+                "Job accounting information gathered, but not stored")
+        ok, report = self._scan(self.FIRST_BOOT + [acct])
+        self.assertTrue(ok, report)
+        self.assertIn("3 expected line(s) ignored", report)
+
+    def test_other_job_accounting_errors_fail(self):
+        other = ("[2026-12-20T15:12:23.318] error: "
+                 "Job accounting information gathered, but not stored: "
+                 "slurmdbd unreachable")
+        ok, _ = self._scan([other])
+        self.assertFalse(ok)
 
     def test_other_register_errors_fail(self):
         other = ("[2026-12-04T13:47:32.510] error: Unable to register: "
