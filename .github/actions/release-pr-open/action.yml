@@ -28,9 +28,6 @@ runs:
         set -euo pipefail
         NUMBER=""
         if [ "${EVENT_NAME}" = "push" ] && [ "${REF}" = "refs/heads/develop" ]; then
-          # Not matched on the head SHA: the PR's head can lag the push by a
-          # moment, and the PR run for the newest develop commit covers
-          # everything older anyway.
           if ! NUMBER="$(gh api "repos/${GITHUB_REPOSITORY}/pulls?state=open&base=main&head=${OWNER}:develop" \
                  --jq '.[0].number // empty')"; then
             echo "::warning::could not look up an open develop → main PR; running anyway"
@@ -38,18 +35,23 @@ runs:
           fi
         fi
         # A PR with a merge conflict gets no pull_request runs, so it covers
-        # nothing. GitHub recomputes mergeability after each push and answers
-        # null until it is done; still null after the wait counts as no.
+        # nothing. mergeable describes the PR's head, which GitHub moves to
+        # this push a moment later, and is null while it is recomputed, so
+        # it counts only once the head is this commit and the answer is in.
+        # Anything else after the wait (including a newer push having moved
+        # the head on) runs here.
         if [ -n "${NUMBER}" ]; then
-          MERGEABLE=""
-          for attempt in 1 2 3 4 5 6; do
-            MERGEABLE="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${NUMBER}" \
-              --jq '.mergeable | tostring')" || MERGEABLE="null"
-            [ "${MERGEABLE}" != "null" ] && break
-            if [ "${attempt}" -lt 6 ]; then sleep 5; fi
+          STATE=""
+          for attempt in 1 2 3 4 5 6 7 8; do
+            STATE="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${NUMBER}" \
+              --jq '"\(.head.sha) \(.mergeable | tostring)"')" || STATE=""
+            case "${STATE}" in
+              "${GITHUB_SHA} true"|"${GITHUB_SHA} false") break ;;
+            esac
+            if [ "${attempt}" -lt 8 ]; then sleep 5; fi
           done
-          if [ "${MERGEABLE}" != "true" ]; then
-            echo "::warning::release PR #${NUMBER} is not mergeable (${MERGEABLE}), so it runs nothing; running here"
+          if [ "${STATE}" != "${GITHUB_SHA} true" ]; then
+            echo "::warning::release PR #${NUMBER} does not cover ${GITHUB_SHA:0:7} (head and mergeable: ${STATE:-lookup failed}); running here"
             NUMBER=""
           fi
         fi

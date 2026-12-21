@@ -214,9 +214,12 @@ it.
 That PR's run plans the same families on the same commit, so the push to
 `develop` builds nothing (its `plan` is empty) and Harness Unit Tests skip
 too; Hadolint-PR skips on the release PR instead, since Hadolint-Push keeps
-the Code Scanning results. SonarQube runs on both. This holds only while the
-release PR is **mergeable**: a PR with a conflict gets no `pull_request` runs,
-so the push builds and tests as usual.
+the Code Scanning results. SonarQube runs on both. This holds only when the
+release PR's head is the pushed commit and that commit is **mergeable**: a PR
+with a conflict gets no `pull_request` runs, so the push builds and tests as
+usual, and so it does when GitHub has not confirmed both within ~35 seconds.
+`scheduled-release.yml` reports the run for develop's head the same way: the
+release PR's run when there is one, else the push run.
 
 The release PR's run builds the public `-rc.<PR#>` images, then its
 `promote-dev` job copies each family whose build and parents passed into
