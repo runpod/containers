@@ -40,25 +40,15 @@ RUN apt-get update --yes && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
-# Upstream's Node 24.22.1 carries HIGH advisories fixed in 24.22.3; we pin the
-# latest 24 LTS (itself a security release). Only the binary is swapped for the
-# official build of the same line; upstream's npm and corepack stay. A newer
-# upstream Node is kept, so a later OpenClaw bump never downgrades it. Drop this
-# once an upstream release ships Node >= 24.24.0.
-ARG NODE_VERSION=24.24.0
-ARG NODE_SHA256=dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937
+# Upstream's own Node is used as-is. Node before 24.22.3 carries HIGH
+# advisories, so an OpenClaw release that ships one fails here instead of
+# shipping it.
+ARG NODE_MIN_VERSION=24.22.3
 RUN have="$(node --version)" && have="${have#v}" && \
-    if [ "$(printf '%s\n' "${NODE_VERSION}" "${have}" | sort -V | head -n 1)" = "${NODE_VERSION}" ]; then \
-        echo "upstream Node ${have} >= ${NODE_VERSION}, keeping it"; \
-    else \
-        curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/node.tar.gz \
-            "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.gz" && \
-        echo "${NODE_SHA256}  /tmp/node.tar.gz" | sha256sum -c - && \
-        tar -xzf /tmp/node.tar.gz -C /usr/local --strip-components=1 \
-            "node-v${NODE_VERSION}-linux-x64/bin/node" && \
-        rm /tmp/node.tar.gz && \
-        test "$(node --version)" = "v${NODE_VERSION}"; \
-    fi
+    if [ "$(printf '%s\n' "${NODE_MIN_VERSION}" "${have}" | sort -V | head -n 1)" != "${NODE_MIN_VERSION}" ]; then \
+        echo "upstream Node ${have} is older than ${NODE_MIN_VERSION}" >&2; exit 1; \
+    fi && \
+    echo "upstream Node ${have} >= ${NODE_MIN_VERSION}"
 
 # Upstream runs as `node` with no route to root, so nothing can be installed
 # from inside a sandbox.

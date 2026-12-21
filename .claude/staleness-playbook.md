@@ -485,15 +485,11 @@ upstream's exact ENTRYPOINT; compare the linux/amd64 image config of the old
 and new release, and if the ENTRYPOINT changed, update that assertion and say so
 in the PR body.
 
-- **Node**: `NODE_VERSION` + `NODE_SHA256` in the Dockerfile replace only the
-  `node` binary of the upstream image, and only when upstream's Node is older. Bump
-  to the latest Node 24 LTS release, with the SHA-256 from
-  `https://nodejs.org/dist/v<ver>/SHASUMS256.txt` for the asset
-  `node-v<ver>-linux-x64.tar.gz` (`.tar.gz`, not `.tar.xz`: the upstream image may
-  have no `xz`). Never pin below the Node of the OpenClaw release you bump to;
-  a newer upstream Node is kept anyway. If upstream's Node is already at or above
-  the latest 24 LTS, say in the PR body that the swap block and these two ARGs can
-  be removed.
+- **Node**: the image uses upstream's own Node. `NODE_MIN_VERSION` in the
+  Dockerfile is a security floor, not a pin: the build fails if upstream ships an
+  older Node. Do not change it. Read upstream's Node from the linux/amd64 image
+  config (`NODE_VERSION` env) and state it in the PR body; if it is below
+  `NODE_MIN_VERSION` or off the 24 line, say so, because the build will fail.
 
 ## Grype ignore file (every family, detection only)
 
