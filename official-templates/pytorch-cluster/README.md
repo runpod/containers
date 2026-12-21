@@ -70,6 +70,17 @@ signal instead of the coarse `DCGM_FI_DEV_GPU_UTIL`.
 > `by (Hostname)`, `{{Hostname}}`) return nothing until you switch them to
 > `hostname`.
 
+> **Upgrading from an image with dcgm-exporter 4.8.x or older:** dcgm-exporter
+> 4.9+ refuses to load bitmask fields, so `DCGM_FI_DEV_CLOCKS_EVENT_REASONS` is
+> no longer exported. It is replaced by `DCGM_EXP_CLOCK_EVENTS_COUNT`, a gauge
+> with one series per reason (`clock_event` label: `power_cap`, `sw_thermal`,
+> `hw_thermal`, `hw_slowdown`, `hw_power_brake`, `gpu_idle`, …) counting the
+> samples in the last 5 minutes that had it set. Panels, alerts or recording
+> rules on the old metric return nothing until you rewrite them, e.g.
+> `DCGM_FI_DEV_CLOCKS_EVENT_REASONS != 0` becomes
+> `DCGM_EXP_CLOCK_EVENTS_COUNT{clock_event=~"power_cap|hw_slowdown|sw_thermal|hw_thermal|hw_power_brake"} > 0`.
+> Leave out `gpu_idle`: the old bitmask counted an idle GPU as throttled.
+
 Inspect running services with `supervisorctl status`; logs live under
 `/var/log/supervisor/`.
 

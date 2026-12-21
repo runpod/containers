@@ -708,6 +708,19 @@ class SlurmLogScan(unittest.TestCase):
         self.assertTrue(ok, report)
         self.assertIn("4 expected line(s) ignored", report)
 
+    def test_platform_accounting_without_storage_is_ignored(self):
+        acct = ("[2026-12-15T12:47:01.924] error: Job accounting information "
+                "gathered, but not stored")
+        ok, report = self._scan(self.FIRST_BOOT + [acct])
+        self.assertTrue(ok, report)
+        self.assertIn("3 expected line(s) ignored", report)
+
+    def test_other_accounting_errors_fail(self):
+        other = ("[2026-12-15T12:47:01.924] error: Job accounting information "
+                 "gathered, but not stored: slurmdbd down")
+        ok, _ = self._scan([other])
+        self.assertFalse(ok)
+
     def test_other_register_errors_fail(self):
         other = ("[2026-12-04T13:47:32.510] error: Unable to register: "
                  "Zero Bytes were transmitted or received")
