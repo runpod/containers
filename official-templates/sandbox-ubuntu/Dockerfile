@@ -28,9 +28,11 @@ RUN apt-get update --yes && \
     build-essential ca-certificates curl git jq less openssh-client \
     python-is-python3 python3 python3-dev python3-pip python3-venv ripgrep \
     sudo tini tmux unzip wget xz-utils zip zstd && \
-    min=2.43-2ubuntu2.8 && \
-    cur="$(dpkg-query -W -f='${Version}' libc6)" && \
-    if ! dpkg --compare-versions "$cur" ge "$min"; then echo "libc6 $cur < $min"; exit 1; fi && \
+    for floor in libc6=2.43-2ubuntu2.8 passwd=1:4.17.4-2ubuntu3.2 login.defs=1:4.17.4-2ubuntu3.2; do \
+        pkg="${floor%%=*}" && min="${floor#*=}" && \
+        cur="$(dpkg-query -W -f='${Version}' "$pkg")" && \
+        if ! dpkg --compare-versions "$cur" ge "$min"; then echo "$pkg $cur < $min"; exit 1; fi; \
+    done && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
@@ -42,8 +44,8 @@ RUN rm -rf /usr/bin/pebble /var/lib/pebble
 # 26.04 builds tar against openat2 with no fallback, and gVisor does not
 # implement that call (google/gvisor#14451), so `tar -x` fails in a sandbox.
 # The 24.04 build is the same 1.35 and works. Drop once the runtime catches up.
-ARG TAR_DEB=tar_1.35+dfsg-3ubuntu0.4_amd64.deb
-ARG TAR_DEB_SHA256=fdf41a87936824e50c8ac11b0b22d1395aeb0754feef2dae5575b5d5a93793ec
+ARG TAR_DEB=tar_1.35+dfsg-3ubuntu0.5_amd64.deb
+ARG TAR_DEB_SHA256=179af9f65a1823b510bd298b4007b7948b339c939e5e2bd48c1d441051c4d8ef
 RUN curl -fsSL --proto '=https' --tlsv1.2 -o "/tmp/${TAR_DEB}" \
         "https://archive.ubuntu.com/ubuntu/pool/main/t/tar/${TAR_DEB}" && \
     echo "${TAR_DEB_SHA256}  /tmp/${TAR_DEB}" | sha256sum -c - && \
@@ -55,8 +57,8 @@ RUN curl -fsSL --proto '=https' --tlsv1.2 -o "/tmp/${TAR_DEB}" \
 # vendored node-* tree (babel, handlebars, pacote) old enough to fail the
 # HIGH/CRITICAL gate. 24 is the current LTS and the first line whose bundled
 # npm carries a patched pacote.
-ARG NODE_VERSION=24.23.0
-ARG NODE_SHA256=2fc22187ff0f84142061112bb34fa8e1f5161172f0735b8aa98ba45917fa2369
+ARG NODE_VERSION=24.24.0
+ARG NODE_SHA256=e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17
 RUN curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/node.tar.xz \
         "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" && \
     echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c - && \
@@ -67,7 +69,7 @@ RUN curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/node.tar.xz \
 
 # Pinned by digest, not just by tag — a warm pool is keyed on the image, so an
 # upstream rebuild or a re-pushed tag would silently split the pool.
-COPY --from=ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af /uv /uvx /usr/local/bin/
+COPY --from=ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f /uv /uvx /usr/local/bin/
 
 # Ubuntu images since 24.04 ship a stock `ubuntu` account on uid 1000; drop it
 # so the sandbox user owns the conventional uid.

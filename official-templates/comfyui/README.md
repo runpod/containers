@@ -14,12 +14,13 @@ runpod/comfyui:<release>-comfyui<comfyui version>-cuda<cuda version>
 
 | tag contains | ComfyUI |
 |---|---|
+| `-comfyuiv0.49.0` | 0.49.0 |
 | `-comfyuiv0.48.0` | 0.48.0 |
 | `-comfyuiv0.46.0` | 0.46.0 |
 | `-comfyuiv0.45.0` | 0.45.0 |
 | `-comfyuiv0.44.0` | 0.44.0 |
 
-All have the same custom nodes and PyTorch. Pick `v0.48.0` for a new pod; the older tags are for workflows and custom nodes that have
+All have the same custom nodes and PyTorch. Pick `v0.49.0` for a new pod; the older tags are for workflows and custom nodes that have
 not caught up yet.
 
 Don't update ComfyUI inside a running pod; redeploy on the tag you want. Your
