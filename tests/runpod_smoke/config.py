@@ -246,7 +246,8 @@ LOG_ERROR_IGNORE = os.environ.get(
     r"|cgroup namespace '\w+' not mounted\. aborting\s*$"
     r"|Node \S+ appears to have a different slurm\.conf than the slurmctld"
     r"|Unable to register: Unable to contact slurm controller "
-    r"\(connect failure\)\s*$)"
+    r"\(connect failure\)\s*$"
+    r"|Job accounting information gathered, but not stored\s*$)"
     r"|\[ComfyUI-Manager\] An error occurred while fetching "
     r"'https://api\.comfy\.org/nodes\?[^']*': "
     r"Expecting value: line 1 column 1 \(char 0\)\s*$",

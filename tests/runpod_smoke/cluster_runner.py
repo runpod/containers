@@ -40,6 +40,7 @@ from .cluster import (
     wait_for_nodes,
 )
 from .cluster_checks import (
+    CLUSTER_NETWORK_UNVERIFIED,
     head_monitoring_command,
     node_identity_command,
     run_grafana_proxy_check,
@@ -185,6 +186,13 @@ def _run_check(
     ok, output = run_simple_check(endpoint, command, timeout=timeout)
     for line in (output or "").splitlines():
         log(f"  {line}", indent=2)
+    if not ok and CLUSTER_NETWORK_UNVERIFIED in (output or ""):
+        cluster_report.mark(row, node.hostname, FAIL, "network")
+        detail = (f"{node.hostname}: {label} check: cannot reach its own "
+                  "exporters on the cluster network")
+        log(f"{detail} -- UNVERIFIED (platform cluster network)", indent=2)
+        dump_pod_logs(node.pod_id, image)
+        return "UNVERIFIED", detail
     cluster_report.mark(row, node.hostname, OK if ok else FAIL)
     if ok:
         log(f"{node.hostname}: {label} check passed", indent=2)
