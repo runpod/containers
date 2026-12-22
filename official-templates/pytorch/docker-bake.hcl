@@ -74,6 +74,19 @@ variable "TORCH_META" {
       torchcodec  = "0.17.0"
       nixl        = "1.5.2"
     }
+    # 2.16 keeps 2.15's cu132/cu13x-only matrix (cu126/cu128/cu129/cu130 stay
+    # dropped; upstream's default is still cu132, with cu135 added as the new
+    # top index — we build cu132). torchvision 0.29.2 (py3-none, torch >= 2.14)
+    # and torchaudio 2.11.1 (the first torchaudio with a cu132 wheel) are the
+    # same builds as 2.15 and carry no torch upper bound. torchcodec 1.0.0 is
+    # compatible with torch >= 2.11 (py3-none) and ships the cu132 wheel.
+    # nixl 1.6.0 is the current backend for torch.distributed._transport (2.15+).
+    "2.16.0" = {
+      torchvision = "0.29.2"
+      torchaudio  = "2.11.1"
+      torchcodec  = "1.0.0"
+      nixl        = "1.6.0"
+    }
   }
 }
 
@@ -123,6 +136,10 @@ variable "CUDA_TORCH_COMBINATIONS" {
     # own CUDA 13.2.2 runtime from pip — so this image runs on the same hosts
     # as the other CUDA 13.0 images. Same substitution as cu129 on 12.8.1.
     { cuda_version = "13.0.0", torch = "2.15.0", whl_src = "132" },
+    # 2.16 ships no cu130 wheels (same as 2.15); the cu132 wheels run on any
+    # CUDA 13 driver (>= 580) via minor version compatibility, so this image
+    # runs on the same hosts as the other CUDA 13.0 images.
+    { cuda_version = "13.0.0", torch = "2.16.0", whl_src = "132" },
 
     { cuda_version = "13.2.0", torch = "2.6.0", whl_src = "126" },
     { cuda_version = "13.2.0", torch = "2.7.1", whl_src = "128" },
@@ -137,6 +154,8 @@ variable "CUDA_TORCH_COMBINATIONS" {
     { cuda_version = "13.2.0", torch = "2.12.1", whl_src = "132", audio_index = "cpu" },
     { cuda_version = "13.2.0", torch = "2.13.0", whl_src = "132", audio_index = "cpu" },
     { cuda_version = "13.2.0", torch = "2.15.0", whl_src = "132" },
+    # torchaudio 2.11.1 has a cu132 wheel, so no audio_index=cpu here (as 2.15).
+    { cuda_version = "13.2.0", torch = "2.16.0", whl_src = "132" },
 
     # There is no cu133 index, so 13.3 takes cu132 (torch brings its own CUDA
     # 13.2 runtime; nvcc 13.3 builds extensions). Only 2.12 and later: the
@@ -145,6 +164,7 @@ variable "CUDA_TORCH_COMBINATIONS" {
     { cuda_version = "13.3.1", torch = "2.12.1", whl_src = "132", audio_index = "cpu" },
     { cuda_version = "13.3.1", torch = "2.13.0", whl_src = "132", audio_index = "cpu" },
     { cuda_version = "13.3.1", torch = "2.15.0", whl_src = "132" },
+    { cuda_version = "13.3.1", torch = "2.16.0", whl_src = "132" },
   ]
 }
 

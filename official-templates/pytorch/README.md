@@ -11,7 +11,7 @@ Built on our base images, these containers provide pre-configured PyTorch and CU
 - **Production ready**: Built on our stable base images with complete development toolchain.
 
 ### Available configurations
-- **PyTorch**: 2.6.0, 2.7.1, 2.8.0, 2.9.0, 2.9.1, 2.12.0, 2.12.1, 2.13.0, and 2.15.0 (CUDA 13.0, 13.2 and 13.3 only)
+- **PyTorch**: 2.6.0, 2.7.1, 2.8.0, 2.9.0, 2.9.1, 2.12.0, 2.12.1, 2.13.0, 2.15.0, and 2.16.0 (2.15.0 and 2.16.0 CUDA 13.0, 13.2 and 13.3 only)
 - **CUDA**: 12.8.1, 12.9.0, 13.0.0, 13.2.0, and 13.3.1. CUDA 13.3 has PyTorch 2.12.0 and later only — see below.
 - **Ubuntu**: 24.04 (Noble). 22.04 is no longer built: swap `ubuntu2204` for `ubuntu2404` in a pinned tag, keeping the same `cu`/`torch` parts. NVIDIA ships Ubuntu 26.04 images only from CUDA 13.3 on, and these images are not built on 26.04 yet.
 - **Audio**: torchaudio is matched to each PyTorch version (2.11.0 on 2.12 and 2.13, 2.11.1 on 2.15). `torchaudio.load` and `save` are torchcodec wrappers from 2.9 on, so torchcodec ships in every 2.9 and later image. It is the CUDA build, so GPU video decoding through NVDEC works too — the replacement for `torchaudio.io`, which was removed in 2.9. On CUDA 13.2 and 13.3 torchaudio is the CPU build — see below.
