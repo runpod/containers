@@ -1,11 +1,14 @@
 # Upgrades for packages in the Python that Blender bundles (not our venv): the
-# tarball's urllib3 and setuptools (with the jaraco.context and wheel it vendors)
-# carry High CVEs. Both have no dependencies; requests 2.32.3 in the same
-# Python accepts urllib3 <3. Re-lock with:
-#   printf 'urllib3==X\nsetuptools==Y\n' | uv pip compile - --generate-hashes \
+# tarball's urllib3, setuptools (with the jaraco.context and wheel it vendors)
+# and docutils carry High CVEs. None has dependencies; requests 2.32.3 in the
+# same Python accepts urllib3 <3. Re-lock with:
+#   printf 'docutils==X\nurllib3==Y\nsetuptools==Z\n' | uv pip compile - --generate-hashes \
 #     --python-version 3.13 --python-platform x86_64-manylinux_2_28 \
 #     --no-header --no-annotate
 # Drop a pin once the Blender release ships that version or newer.
+docutils==0.23.1 \
+    --hash=sha256:08633ce67a7bf227823a363043f0b0e7b6d731e473276349f3a44f5cba39b0e4 \
+    --hash=sha256:8a83ac8810e41228b6f20e96a183abd2460a1757f78e2603e3d4b31fe7d29622
 setuptools==84.2.1 \
     --hash=sha256:3ff8b3b5492a0aa66960f4419365a86b84e013070d4313e4d4a6894f5d64d6bc \
     --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
