@@ -255,10 +255,11 @@ the existing entries, never replacing them.
   confirm it with `sha256-url` on the tarball itself.
 - Add the version to "Available configurations" in the README, and if the
   newest release changes, the version named under "What's included".
-- `blender-python.txt` upgrades urllib3 and setuptools inside Blender's
-  bundled Python for every version in the list. If the new release bundles
-  either one at or above that pin, note in `/tmp/scraper-notes.md` that the
-  pin should be dropped (it would otherwise downgrade it). If it bundles a
+- `blender-python.txt` upgrades packages inside Blender's bundled Python
+  (currently docutils, setuptools and urllib3) for every version in the list.
+  Check every package pinned in that file: if the new release bundles it at or
+  above the pin, note in `/tmp/scraper-notes.md` that the pin should be
+  dropped (it would otherwise downgrade it). If it bundles a
   Python other than 3.13.13, note that the Blender entries in
   `.github/actions/grype/ignore.yaml` should be reviewed.
 
