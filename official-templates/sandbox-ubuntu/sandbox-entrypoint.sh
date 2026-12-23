@@ -12,7 +12,7 @@ start_sshd() {
     # First line, because the stock ~/.bashrc returns early for the
     # non-interactive shell that `ssh host cmd` runs.
     if ! grep -qxF "$source_line" "$HOME/.bashrc" 2> /dev/null; then
-        { printf '%s\n' "$source_line"; cat "$HOME/.bashrc" 2> /dev/null; } > "$HOME/.bashrc.new" &&
+        { printf '%s\n' "$source_line"; cat "$HOME/.bashrc" 2> /dev/null || true; } > "$HOME/.bashrc.new" &&
             mv "$HOME/.bashrc.new" "$HOME/.bashrc" || return
     fi
 
