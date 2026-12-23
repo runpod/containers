@@ -1,6 +1,8 @@
-# Curated default image for Runpod Sandboxes. Deliberately ships no nginx,
-# sshd or Jupyter: commands are executed from outside the container, and the
-# image has to pass gVisor suitability validation to be marked isSandbox.
+# Curated default image for Runpod Sandboxes. Deliberately ships no nginx or
+# Jupyter: commands are executed from outside the container, and the image has
+# to pass gVisor suitability validation to be marked isSandbox. sshd is
+# installed but runs only in a sandbox created with startSsh (see
+# sandbox-entrypoint.sh).
 ARG BASE_IMAGE=non-existing
 FROM ${BASE_IMAGE}
 
@@ -25,8 +27,8 @@ ENV PIP_BREAK_SYSTEM_PACKAGES=1
 RUN apt-get update --yes && \
     apt-get upgrade --yes && \
     apt-get install --yes --no-install-recommends \
-    build-essential ca-certificates curl git jq less openssh-client \
-    python-is-python3 python3 python3-dev python3-pip python3-venv ripgrep \
+    build-essential ca-certificates curl git jq less openssh-client openssh-server \
+    python-is-python3 python3 python3-dev python3-pip python3-venv ripgrep rsync \
     sudo tini tmux unzip wget xz-utils zip zstd && \
     for floor in libc6=2.43-2ubuntu2.8 passwd=1:4.17.4-2ubuntu3.2 login.defs=1:4.17.4-2ubuntu3.2; do \
         pkg="${floor%%=*}" && min="${floor#*=}" && \
@@ -34,7 +36,8 @@ RUN apt-get update --yes && \
         if ! dpkg --compare-versions "$cur" ge "$min"; then echo "$pkg $cur < $min"; exit 1; fi; \
     done && \
     apt-get clean && \
-    rm -rf /var/lib/apt/lists/*
+    rm -rf /var/lib/apt/lists/* && \
+    rm -f /etc/ssh/ssh_host_*
 
 # Canonical's service manager, dropped into the base image outside dpkg, so
 # there is no package to purge. tini is pid 1 and nothing invokes it, but its
@@ -78,11 +81,15 @@ RUN if id ubuntu &>/dev/null; then userdel --remove ubuntu; fi && \
     echo "user ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/user && \
     chmod 0440 /etc/sudoers.d/user
 
+COPY sshd-sandbox.conf /etc/ssh/sshd_config.d/sandbox.conf
+COPY --chmod=755 sandbox-entrypoint.sh /usr/local/bin/sandbox-entrypoint
+COPY sandbox-ssh-env.sh /usr/local/lib/sandbox-ssh-env.sh
+
 USER user
 WORKDIR /home/user
 
 # Commands are exec'd into a long-lived sandbox, and whatever they orphan gets
 # reparented to pid 1. `sleep` never reaps, so tini runs as pid 1 instead and
 # forwards signals to the whole group on teardown.
-ENTRYPOINT ["/usr/bin/tini", "-g", "--"]
+ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/usr/local/bin/sandbox-entrypoint"]
 CMD ["sleep", "infinity"]

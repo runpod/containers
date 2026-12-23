@@ -20,6 +20,6 @@ harbor run -t hello-world/hello-world -a codex -m openai/gpt-5.6-luna -e <provid
 harbor view ./jobs
 ```
 
-### Why there is no sshd
+### SSH
 
-A sandbox cannot serve as an Agent Sandbox Protocol target: exposed ports are reverse-proxied over HTTPS, so there is no inbound path for SSH to arrive on. Harbor only dials out from here, and that needs a client. If Harbor ever drives a Runpod sandbox as a trial environment, it will do so through the sandbox exec API rather than over SSH.
+Harbor only dials out from here, and that needs the ssh client. The SSH server comes from the Ubuntu sandbox image and runs only in a sandbox created with `startSsh: true` and port `22/tcp`: log in as `user` with your account's key. Without `startSsh` nothing listens on port 22.
