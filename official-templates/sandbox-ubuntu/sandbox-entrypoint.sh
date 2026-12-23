@@ -7,20 +7,7 @@
 set -u
 
 start_sshd() {
-    local env_file="$HOME/.sandbox_env"
-    local source_line='[ -r ~/.sandbox_env ] && . ~/.sandbox_env'
-
-    install -d -m 700 "$HOME/.ssh" &&
-        printf '%s\n' "$PUBLIC_KEY" > "$HOME/.ssh/authorized_keys" &&
-        chmod 600 "$HOME/.ssh/authorized_keys" || return
-
-    # sshd starts every session with a clean environment, which would drop the
-    # image's ENV (PIP_BREAK_SYSTEM_PACKAGES, PLAYWRIGHT_BROWSERS_PATH, ...)
-    # and whatever the sandbox was created with.
-    (
-        unset PUBLIC_KEY HOME PWD OLDPWD SHLVL HOSTNAME TERM USER LOGNAME SHELL
-        export -p
-    ) > "$env_file" && chmod 600 "$env_file" || return
+    local source_line='[ -r /usr/local/lib/sandbox-ssh-env.sh ] && . /usr/local/lib/sandbox-ssh-env.sh'
 
     # First line, because the stock ~/.bashrc returns early for the
     # non-interactive shell that `ssh host cmd` runs.
@@ -28,6 +15,14 @@ start_sshd() {
         { printf '%s\n' "$source_line"; cat "$HOME/.bashrc" 2> /dev/null; } > "$HOME/.bashrc.new" &&
             mv "$HOME/.bashrc.new" "$HOME/.bashrc" || return
     fi
+
+    # umask in a subshell: the files are never readable by others, not even
+    # briefly, and sshd and the command keep the default umask.
+    (
+        umask 077 &&
+            install -d -m 700 "$HOME/.ssh" &&
+            printf '%s\n' "$PUBLIC_KEY" > "$HOME/.ssh/authorized_keys"
+    ) || return
 
     # Host keys are made per sandbox and never baked into the image, where
     # every sandbox would share them.

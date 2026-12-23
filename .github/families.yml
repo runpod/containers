@@ -131,6 +131,7 @@ families:
       - official-templates/sandbox-openclaw/**
       - official-templates/shared/**
       - official-templates/sandbox-ubuntu/sandbox-entrypoint.sh
+      - official-templates/sandbox-ubuntu/sandbox-ssh-env.sh
       - official-templates/sandbox-ubuntu/sshd-sandbox.conf
     depends_on: []
     image_repo: runpod/openclaw

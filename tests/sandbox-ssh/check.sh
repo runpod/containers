@@ -88,11 +88,23 @@ say login "$USER_NAME@127.0.0.1:$PORT with the PUBLIC_KEY key"
 # shellcheck disable=SC2016 # expanded by the remote shell
 test "$(rssh 'echo "$SANDBOX_CHECK"')" = from-create
 # shellcheck disable=SC2016 # expanded by the remote shell
-if rssh 'grep -q PUBLIC_KEY ~/.sandbox_env || test -n "${PUBLIC_KEY:-}"'; then
+if rssh 'test -n "${PUBLIC_KEY:-}"'; then
   echo "::error::PUBLIC_KEY leaked into ssh sessions"
   exit 1
 fi
-say env "container env reaches ssh sessions, PUBLIC_KEY does not"
+# The env is read from PID 1 at login, never saved: values passed at create
+# time (API keys) must not end up in a file.
+if docker exec "$CID" grep -rqs from-create /home /tmp; then
+  echo "::error::the container env was written to disk"
+  exit 1
+fi
+say env "container env reaches ssh sessions, PUBLIC_KEY does not, nothing on disk"
+
+test "$(rssh 'stat -c %a ~/.ssh ~/.ssh/authorized_keys' | tr '\n' ' ')" = "700 600 "
+# The 077 umask is only for the key files; the command keeps the default.
+CHILD="$(docker exec "$CID" sh -c 'cut -d" " -f1 /proc/1/task/1/children')"
+test "$(docker exec "$CID" awk '/^Umask/ {print $2}' "/proc/$CHILD/status")" = 0022
+say modes ".ssh 700, authorized_keys 600, command umask 0022"
 
 # What sshd actually enforces, after every Include is resolved.
 EFFECTIVE="$(docker exec "$CID" sudo -n /usr/sbin/sshd -T)"

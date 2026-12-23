@@ -122,6 +122,7 @@ RUN echo "node ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/node && \
 
 COPY --from=sandbox-ubuntu sshd-sandbox.conf /etc/ssh/sshd_config.d/sandbox.conf
 COPY --from=sandbox-ubuntu --chmod=755 sandbox-entrypoint.sh /usr/local/bin/sandbox-entrypoint
+COPY --from=sandbox-ubuntu sandbox-ssh-env.sh /usr/local/lib/sandbox-ssh-env.sh
 
 # Debian 12 marks the system Python externally managed.
 ENV PIP_BREAK_SYSTEM_PACKAGES=1

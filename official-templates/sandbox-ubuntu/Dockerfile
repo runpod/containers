@@ -83,6 +83,7 @@ RUN if id ubuntu &>/dev/null; then userdel --remove ubuntu; fi && \
 
 COPY sshd-sandbox.conf /etc/ssh/sshd_config.d/sandbox.conf
 COPY --chmod=755 sandbox-entrypoint.sh /usr/local/bin/sandbox-entrypoint
+COPY sandbox-ssh-env.sh /usr/local/lib/sandbox-ssh-env.sh
 
 USER user
 WORKDIR /home/user
