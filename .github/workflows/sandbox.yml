@@ -4,9 +4,9 @@ name: Sandbox Images Build
 # which passes in the families it planned. Not triggered on its own — the
 # orchestrator owns triggers, concurrency and release.
 #
-# Unlike the other families these images carry no sshd/nginx/Jupyter, so the
-# pod-based smoke test does not apply; they are verified in-container before
-# the push instead.
+# Unlike the other families these images carry no nginx/Jupyter and start
+# sshd only when created with startSsh, so the pod-based smoke test does not
+# apply; they are verified in-container before the push instead.
 on:
   workflow_call:
     inputs:
@@ -154,12 +154,15 @@ jobs:
           # An idle CMD under a reaping init is what makes the image usable as
           # a sandbox: it stays up, runs no service of its own, and does not
           # accumulate zombies from exec'd commands.
-          test "$(docker inspect -f '{{json .Config.Entrypoint}}' "$IMAGE")" = '["/usr/bin/tini","-g","--"]'
+          test "$(docker inspect -f '{{json .Config.Entrypoint}}' "$IMAGE")" = '["/usr/bin/tini","-g","--","/usr/local/bin/sandbox-entrypoint"]'
           test "$(docker inspect -f '{{json .Config.Cmd}}' "$IMAGE")" = '["sleep","infinity"]'
-          say boot "tini -g -- sleep infinity"
+          say boot "tini -g -- sandbox-entrypoint sleep infinity"
           say size "$(( $(docker image inspect -f '{{.Size}}' "$IMAGE") / 1000000 )) MB"
 
-          docker run --rm "$IMAGE" bash -eo pipefail -c '
+          TAR_PIN=$(sed -n 's/^ARG TAR_DEB=tar_\(.*\)_amd64\.deb$/\1/p' official-templates/sandbox-ubuntu/Dockerfile)
+          [[ "$TAR_PIN" == 1.35+dfsg-3ubuntu0.* ]] || { echo "::error::unexpected TAR_DEB pin: '$TAR_PIN'"; exit 1; }
+
+          docker run --rm -e TAR_PIN="$TAR_PIN" "$IMAGE" bash -eo pipefail -c '
             say() { printf "  %-14s %s\n" "$1" "$2"; }
 
             test "$(id -un)" = user && test "$(id -u)" = 1000
@@ -186,7 +189,7 @@ jobs:
 
             # CI runs under runc, where either tar works, so the version is
             # the only thing that shows the openat2 pin is still in place.
-            test "$(dpkg-query -W -f=\${Version} tar)" = "1.35+dfsg-3ubuntu0.4"
+            test "$(dpkg-query -W -f=\${Version} tar)" = "$TAR_PIN"
             mkdir -p /tmp/t/a && echo hi > /tmp/t/a/f && tar -cf /tmp/t.tar -C /tmp t
             mkdir -p /tmp/out && tar -xf /tmp/t.tar -C /tmp/out && test "$(cat /tmp/out/t/a/f)" = hi
             say tar "$(dpkg-query -W -f=\${Version} tar) (24.04 build, pinned for openat2)"
@@ -204,12 +207,16 @@ jobs:
           # checked by path because /usr/sbin is off a non-root PATH. `if`, not
           # `!`: set -e ignores an inverted command, so `! cmd` cannot fail.
           if docker run --rm "$IMAGE" bash -c '
-            ls /usr/sbin/sshd /usr/sbin/nginx /usr/local/bin/jupyter 2>/dev/null | grep .
+            ls /usr/sbin/nginx /usr/local/bin/jupyter 2>/dev/null | grep .
           '; then
-            echo "::error::sshd, nginx or jupyter present in $IMAGE"
+            echo "::error::nginx or jupyter present in $IMAGE"
             exit 1
           fi
-          say no-services "sshd, nginx and jupyter all absent"
+          say no-services "nginx and jupyter both absent"
+
+          # sshd is installed but must stay off unless the sandbox was created
+          # with startSsh, which is what sets PUBLIC_KEY.
+          bash tests/sandbox-ssh/check.sh "$IMAGE" user
 
           # Removed in the Dockerfile: unused, and its Go stdlib carries
           # CRITICAL findings with no fixed build in 26.04.
@@ -309,15 +316,33 @@ jobs:
           # nothing tells the next person nothing.
           say() { printf "  %-14s %s\n" "$1" "$2"; }
 
+          # The Dockerfile restates upstream's ENTRYPOINT to put
+          # sandbox-entrypoint in front, so a bump that changes upstream's
+          # must fail here rather than be silently overridden.
+          BASE_IMAGE=$(docker buildx bake --print \
+              -f official-templates/shared/versions.hcl \
+              -f official-templates/sandbox-openclaw/docker-bake.hcl 2> /dev/null |
+            jq -er '.target["sandbox-openclaw"].args.BASE_IMAGE')
+          # From the registry, for amd64 explicitly: a multi-arch digest in the
+          # local store can resolve to another platform's config.
+          UPSTREAM_ENTRYPOINT=$(docker buildx imagetools inspect \
+              --format '{{json (index .Image "linux/amd64").Config.Entrypoint}}' "$BASE_IMAGE" | jq -c .)
+          say upstream "$UPSTREAM_ENTRYPOINT"
+
           while read -r IMAGE; do
             echo "::group::$IMAGE"
 
             # Our layer must not disturb how upstream boots the gateway: both
             # the command and the healthcheck resolve relative to /app. The
-            # entrypoint is upstream's as-is (since 2026.12 tini runs their
-            # docker-entrypoint.mjs, which execs our CMD); update it here when
-            # an OpenClaw bump changes it.
-            test "$(docker inspect -f '{{json .Config.Entrypoint}}' "$IMAGE")" = '["tini","-s","--","node","/app/docker-entrypoint.mjs"]'
+            # entrypoint is upstream's (since 2026.12 tini runs their
+            # docker-entrypoint.mjs, which execs our CMD) with only
+            # sandbox-entrypoint put in front of it.
+            test "$(docker inspect -f '{{json .Config.Entrypoint}}' "$IMAGE")" = '["tini","-s","--","/usr/local/bin/sandbox-entrypoint","node","/app/docker-entrypoint.mjs"]'
+            test "$(jq -c '.[:3] + ["/usr/local/bin/sandbox-entrypoint"] + .[3:]' <<< "$UPSTREAM_ENTRYPOINT")" = \
+              "$(docker inspect -f '{{json .Config.Entrypoint}}' "$IMAGE")" || {
+              echo "::error::upstream ENTRYPOINT changed to $UPSTREAM_ENTRYPOINT; update it in the Dockerfile"
+              exit 1
+            }
             test "$(docker inspect -f '{{json .Config.Cmd}}' "$IMAGE")" = '["node","openclaw.mjs","gateway","--bind","loopback"]'
             test "$(docker inspect -f '{{.Config.WorkingDir}}' "$IMAGE")" = /app
 
@@ -380,6 +405,9 @@ jobs:
               exit 1
             fi
             say chromium "absent; installed at runtime when an agent needs it"
+
+            # Off unless created with startSsh; upstream's user is node.
+            bash tests/sandbox-ssh/check.sh "$IMAGE" node
 
             # The gateway must come up unconfigured, since a fresh sandbox has
             # no provider key. Upstream's own healthcheck is the verdict.
@@ -506,9 +534,9 @@ jobs:
 
           # Inherited from sandbox-ubuntu; a base bump that drops either would
           # turn every Harbor sandbox into a zombie farm or a root shell.
-          test "$(docker inspect -f '{{json .Config.Entrypoint}}' "$IMAGE")" = '["/usr/bin/tini","-g","--"]'
+          test "$(docker inspect -f '{{json .Config.Entrypoint}}' "$IMAGE")" = '["/usr/bin/tini","-g","--","/usr/local/bin/sandbox-entrypoint"]'
           test "$(docker inspect -f '{{json .Config.Cmd}}' "$IMAGE")" = '["sleep","infinity"]'
-          say boot "tini -g -- sleep infinity, inherited from sandbox-ubuntu"
+          say boot "tini -g -- sandbox-entrypoint sleep infinity, inherited from sandbox-ubuntu"
           say size "$(( $(docker image inspect -f '{{.Size}}' "$IMAGE") / 1000000 )) MB"
 
           docker run --rm "$IMAGE" bash -eo pipefail -c '
@@ -532,14 +560,8 @@ jobs:
             say ssh-client "$(ssh -V 2>&1)"
           '
 
-          # A sandbox has no inbound path for ssh, so a daemon here would only
-          # advertise a way in that does not exist. `if`, not `!`: set -e
-          # ignores an inverted command.
-          if docker run --rm "$IMAGE" bash -c 'command -v sshd || ls /usr/sbin/sshd'; then
-            echo "::error::sshd present in $IMAGE"
-            exit 1
-          fi
-          say sshd "absent, as it must be"
+          # Inherited from sandbox-ubuntu: off unless created with startSsh.
+          bash tests/sandbox-ssh/check.sh "$IMAGE" user
 
       # Report-only: npm's bundled dependency tree carries HIGH advisories in
       # every release published so far, and no Node build fixes that for us.
@@ -642,9 +664,9 @@ jobs:
 
           # Inherited from sandbox-ubuntu; a base bump that drops either would
           # turn every browser sandbox into a zombie farm or a root shell.
-          test "$(docker inspect -f '{{json .Config.Entrypoint}}' "$IMAGE")" = '["/usr/bin/tini","-g","--"]'
+          test "$(docker inspect -f '{{json .Config.Entrypoint}}' "$IMAGE")" = '["/usr/bin/tini","-g","--","/usr/local/bin/sandbox-entrypoint"]'
           test "$(docker inspect -f '{{json .Config.Cmd}}' "$IMAGE")" = '["sleep","infinity"]'
-          say boot "tini -g -- sleep infinity, inherited from sandbox-ubuntu"
+          say boot "tini -g -- sandbox-entrypoint sleep infinity, inherited from sandbox-ubuntu"
           say size "$(( $(docker image inspect -f '{{.Size}}' "$IMAGE") / 1000000 )) MB"
 
           PLAYWRIGHT_VERSION=$(docker buildx bake --print \
@@ -663,6 +685,9 @@ jobs:
             -v "$GITHUB_WORKSPACE/tests/sandbox-browser:/check:ro" \
             -v "$OUT:/out" \
             "$IMAGE" bash /check/check.sh /out
+
+          # Inherited from sandbox-ubuntu: off unless created with startSsh.
+          bash tests/sandbox-ssh/check.sh "$IMAGE" user
 
       # The CJK/emoji page in particular is worth a look by eye: the check
       # proves which fonts rendered it, not that it looks right.

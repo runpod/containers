@@ -8,12 +8,23 @@ A small, general purpose Ubuntu 26.04 image for running untrusted or agent-gener
 - **Ubuntu 26.04 LTS** (Resolute), pinned by digest so every sandbox starts from an identical filesystem.
 - **Python 3.14** with `pip`, `venv` and [`uv`](https://docs.astral.sh/uv/) for fast installs.
 - **Node.js 24 LTS** with `npm`.
-- **Build tooling**: `build-essential`, `git`, `curl`, `wget`, `jq`, `ripgrep`, `unzip`, `zip`.
+- **Build tooling**: `build-essential`, `git`, `curl`, `wget`, `jq`, `ripgrep`, `rsync`, `unzip`, `zip`.
 - **`tmux`**, so a long-running command outlives the exec call that started it.
 - **Unprivileged by default**: commands run as `user` (uid 1000) in `/home/user`.
 
+### SSH
+
+A sandbox created with `startSsh: true` and port `22/tcp` starts an SSH server for your account's key, so `ssh`, `scp`, `rsync` and `ssh -L` port forwarding work:
+
+```bash
+ssh user@<ip> -p <port>
+rsync -a ./project/ user@<ip>:project/ -e 'ssh -p <port>'
+```
+
+Log in as `user`, with a key only: password and root logins are refused. Without `startSsh` no SSH server runs and nothing listens on port 22.
+
 ### What's deliberately absent
-No SSH server, no nginx and no Jupyter. Sandboxes execute commands through the Runpod API rather than through a service inside the container, and the isolation boundary rejects images that need privileged mode or host devices. If you want those, run a Pod instead.
+No nginx and no Jupyter. Sandboxes execute commands through the Runpod API rather than through a service inside the container, and the isolation boundary rejects images that need privileged mode or host devices. If you want those, run a Pod instead.
 
 ### Extending it
 
