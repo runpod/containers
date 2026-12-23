@@ -398,6 +398,25 @@ ignore:
       type: npm
       location: "/app/node_modules/**"
 
+  # domutils 3.2.2 in OpenClaw's pnpm store under /app, required as ^3.2.2 by
+  # html-to-text 10.0.1, htmlparser2 10.1.0 and linkedom 0.18.15. Fixed only in
+  # 4.1.0, with no fixed 3.x; 4.x is a major outside those consumers' declared
+  # range, which neither they nor upstream test against. The 4.0.2 copy is
+  # replaced with 4.1.1 in the Dockerfile; this scope
+  # covers only the 3.x copy, so any other domutils still fails. Review on each
+  # OpenClaw bump, and when a domutils 3.x fix or a release of those consumers
+  # on domutils 4 lands.
+  - vulnerability: GHSA-42h4-gpjh-8xhf
+    package:
+      name: domutils
+      type: npm
+      location: "/app/node_modules/.pnpm/domutils@3.*/**"
+  - vulnerability: GHSA-67qx-9g9r-35qr
+    package:
+      name: domutils
+      type: npm
+      location: "/app/node_modules/.pnpm/domutils@3.*/**"
+
   # CPython 3.13.13 that Blender 5.3.1 bundles (/opt/blender/5.3/python), the
   # Python every Blender process and add-on runs. Fixed in 3.13.14-3.13.18, but
   # Blender links its own build and 5.3.1 is the latest release; replacing it
