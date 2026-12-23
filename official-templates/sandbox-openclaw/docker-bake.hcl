@@ -6,13 +6,13 @@
 # CVEs), and its only benefit is skipping a one-off install at first use.
 
 variable "OPENCLAW_VERSION" {
-  default = "2026.12.3"
+  default = "2026.12.16"
 }
 
 variable "OPENCLAW_DIGEST" {
   # Pinned alongside the version so the tag we publish and the bits we build
   # on can never drift apart.
-  default = "sha256:616206e47b0fece695b883035b9720ac990a33e17d8df9f9aa9d0fbeaf82b45c"
+  default = "sha256:66683153cbaeca24ef0ffcacffd189b4a106747830ef6ee3bf5a7d7a53588dfa"
 }
 
 group "default" {
@@ -23,6 +23,11 @@ target "sandbox-openclaw" {
   inherits   = ["_oci-labels"]
   context    = "official-templates/sandbox-openclaw"
   dockerfile = "Dockerfile"
+
+  # The sshd wrapper and config are shared with sandbox-ubuntu.
+  contexts = {
+    sandbox-ubuntu = "official-templates/sandbox-ubuntu"
+  }
   platforms  = ["linux/amd64"]
 
   labels = {
