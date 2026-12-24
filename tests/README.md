@@ -637,6 +637,7 @@ pytorch:
 | `CLUSTER_TYPES` | `""` | csv overriding every group's `cluster_types`, e.g. `SLURM` to skip Standard entirely. |
 | `CLUSTER_DATA_CENTER_IDS` | `""` | Optional csv pinning cluster placement (e.g. `MFS-1`). |
 | `CLUSTER_DEPLOY_COST` | `0` | Per-node $/hr; `createCluster`'s `deployCost` is this × `cluster_nodes` (the API divides it by the pod count). `0` reads the current price (`lowestPrice` with `isCluster`, else `clusterPrice` × GPUs per node); the API rejects anything below its current minimum. |
+| `CLUSTER_RECREATE_COOLDOWN` | `300` | Seconds `createCluster` waits after the run's last cluster delete. A cluster created seconds after another was deleted can get a cluster network where no node reaches `node-N` (Prometheus scrapes 0 nodes, slurmd can't register). `0` disables. |
 | `CLUSTER_PODS_TIMEOUT` | `300` | Seconds for every member pod to appear in the cluster record after `createCluster`. Booting is then bounded by `CLUSTER_BOOT_TIMEOUT`. |
 | `CLUSTER_BOOT_TIMEOUT` | `1500` | Seconds for every member pod to answer SSH, image pull included (one deadline shared by all nodes; they boot in parallel). |
 | `PROBE_HEARTBEAT_SEC` | `60` | While SSH probes keep failing, print a progress line (elapsed, pull stage, last error) this often. `0` disables it. |
