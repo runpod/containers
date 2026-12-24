@@ -209,6 +209,36 @@ it.
 - Superseded runs are cancelled rather than queued: a later push rebuilds
   everything the earlier one would have, and no tags are at stake.
 
+#### While a `develop → main` PR is open
+
+That PR's run plans the same families on the same commit, so the push to
+`develop` builds nothing (its `plan` is empty) and Harness Unit Tests skip
+too; Hadolint-PR skips on the release PR instead, since Hadolint-Push keeps
+the Code Scanning results. SonarQube runs on both. This holds only when the
+release PR's head is the pushed commit and that commit is **mergeable**: a PR
+with a conflict gets no `pull_request` runs, so the push builds and tests as
+usual, and so it does when GitHub has not confirmed both within ~35 seconds.
+`scheduled-release.yml` reports the run for develop's head the same way: the
+release PR's run when there is one, else the push run.
+
+The release PR's run builds the public `-rc.<PR#>` images, then its
+`promote-dev` job copies each family whose build and parents passed into
+`runpod/<repo>-dev` under the name the push would have used,
+`X.Y.Z-dev.<N>-…`, with the cosign signature and SBOM attestations (one per
+platform for a multi-platform image such as `k3s-node`). Families
+with `bump=none` are not copied, as on a push. The copies differ from a push
+build in three ways:
+
+- They are built from the PR's merge commit (`develop` merged into `main`),
+  not the `develop` head. The trees match unless `main` carries something
+  `develop` does not, such as a hotfix not merged back.
+- A family not rebuilt in the run is layered on its **public** release, not
+  the newest `-dev.<N>`, and a rebuilt parent is its public `-rc.<PR#>`.
+- The `org.opencontainers.image.version` label reads `X.Y.Z-rc.<PR#>`.
+
+`promote-dev` is not a required check: if it fails, the `-dev` repos lag one
+batch until the next push after the release PR closes.
+
 ### On merge to `main` (release)
 
 - Only happens when the merge brings in `feat`/`fix`/`perf`/breaking commits.
@@ -283,6 +313,8 @@ Image repositories: one per template family, listed in `.github/families.yml`
 | `.github/workflows/cleanup.yml`, `cleanup-closed-pr.yml` | Sweep aged-out `-rc.`/`-dev.` tags from the public and the `-dev` repos. |
 | `.github/scripts/latest_dev_version.py`          | Newest `-dev.<N>` among the tag names on stdin (`crane ls`), ordered by version then `<N>`: what a dev build layers on when that family is not rebuilt in the same run. |
 | `.github/actions/resolve-parent-image/action.yml` | Picks a parent image for the not-rebuilt case: the dev tag above, the public release on prod, and the public release as the dev fallback. |
+| `.github/actions/release-pr-open/action.yml`     | On a push to `develop`: is a mergeable `develop → main` PR open? If so, the push's build plan is empty and Harness Unit Tests skip, because the PR's run covers the commit. |
+| `.github/actions/family-build-result/action.yml` | One family's build/test result plus any parent rebuilt in the run that blocks it. Shared by the `release` and `promote-dev` gates. |
 | `.github/scripts/release_notes.py`               | Builds a family's release body from the commits that touched it since its previous tag. |
 | `.github/workflows/manual-release.yml`           | Break-glass: tags one family from an earlier run's commit when its release never happened. |
 | `.github/workflows/release-plan.yml`             | Guards the graph: unit tests, plus a check that every template directory appears in it. |

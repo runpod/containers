@@ -1,0 +1,67 @@
+name: Release PR open
+description: >-
+  On a push to develop, whether an open, mergeable develop → main pull
+  request exists.
+  GitHub runs that PR's pull_request workflows on the same commit, so a push
+  run that would only repeat them can skip itself. Any other event, and a
+  failed lookup, answers false: the caller then runs as usual.
+
+outputs:
+  open:
+    description: "'true' when the push run is covered by an open release PR."
+    value: ${{ steps.q.outputs.open }}
+  number:
+    description: The release PR's number, empty when `open` is false.
+    value: ${{ steps.q.outputs.number }}
+
+runs:
+  using: composite
+  steps:
+    - id: q
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        EVENT_NAME: ${{ github.event_name }}
+        REF: ${{ github.ref }}
+        OWNER: ${{ github.repository_owner }}
+      run: |
+        set -euo pipefail
+        NUMBER=""
+        if [ "${EVENT_NAME}" = "push" ] && [ "${REF}" = "refs/heads/develop" ]; then
+          if ! NUMBER="$(gh api "repos/${GITHUB_REPOSITORY}/pulls?state=open&base=main&head=${OWNER}:develop" \
+                 --jq '.[0].number // empty')"; then
+            echo "::warning::could not look up an open develop → main PR; running anyway"
+            NUMBER=""
+          fi
+        fi
+        # A PR with a merge conflict gets no pull_request runs, so it covers
+        # nothing. mergeable describes the PR's head, which GitHub moves to
+        # this push a moment later, and is null while it is recomputed, so
+        # it counts only once the head is this commit and the answer is in.
+        # Anything else after the wait (including a newer push having moved
+        # the head on) runs here.
+        if [ -n "${NUMBER}" ]; then
+          STATE=""
+          for attempt in 1 2 3 4 5 6 7 8; do
+            STATE="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${NUMBER}" \
+              --jq '"\(.head.sha) \(.mergeable | tostring)"')" || STATE=""
+            case "${STATE}" in
+              "${GITHUB_SHA} true"|"${GITHUB_SHA} false") break ;;
+            esac
+            if [ "${attempt}" -lt 8 ]; then sleep 5; fi
+          done
+          if [ "${STATE}" != "${GITHUB_SHA} true" ]; then
+            echo "::warning::release PR #${NUMBER} does not cover ${GITHUB_SHA:0:7} (head and mergeable: ${STATE:-lookup failed}); running here"
+            NUMBER=""
+          fi
+        fi
+        if [ -n "${NUMBER}" ]; then
+          echo "::notice::release PR #${NUMBER} is open; its pull_request run covers ${GITHUB_SHA:0:7}"
+          OPEN="true"
+        else
+          OPEN="false"
+        fi
+        {
+          echo "open=${OPEN}"
+          echo "number=${NUMBER}"
+        } >> "$GITHUB_OUTPUT"

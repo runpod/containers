@@ -93,9 +93,21 @@ jobs:
             git merge --abort || true
           fi
 
-          LAST_DEVELOP="$(gh run list --workflow release.yml --branch "${RELEASE_HEAD}" \
-            --event push --limit 1 --json conclusion,status,url \
-            --jq '.[0] // empty | "\(.status)/\(.conclusion // "-") \(.url)"' || true)"
+          # The run that built develop's head. While a release PR is open, the
+          # push run there builds nothing and is always green, and the PR's
+          # pull_request run (head_sha = develop's head) does the work, so
+          # that one is preferred. A push run that built for real (the PR
+          # was not mergeable) has no pull_request twin. No run for the head
+          # yet: the newest push run, as before.
+          LAST_DEVELOP="$(gh api "repos/{owner}/{repo}/actions/workflows/release.yml/runs?head_sha=$(git rev-parse "${HEAD}")&per_page=20" \
+            --jq '[.workflow_runs[] | select(.event == "pull_request" or .event == "push")]
+                  | sort_by(if .event == "pull_request" then 0 else 1 end)
+                  | .[0] // empty | "\(.status)/\(.conclusion // "-") \(.html_url)"' || true)"
+          if [ -z "${LAST_DEVELOP}" ]; then
+            LAST_DEVELOP="$(gh run list --workflow release.yml --branch "${RELEASE_HEAD}" \
+              --event push --limit 1 --json conclusion,status,url \
+              --jq '.[0] // empty | "\(.status)/\(.conclusion // "-") \(.url)"' || true)"
+          fi
 
           {
             echo "Scheduled release: \`${RELEASE_HEAD}\` → \`${RELEASE_BASE}\`, ${AHEAD} commit(s)."
@@ -140,7 +152,7 @@ jobs:
             echo
             git log --no-merges --format='- %s' "${BASE}..${HEAD}"
             echo
-            echo "Last \`release.yml\` run on \`${RELEASE_HEAD}\`: ${LAST_DEVELOP:-unknown}"
+            echo "\`release.yml\` run for the head of \`${RELEASE_HEAD}\`: ${LAST_DEVELOP:-unknown}"
           } > "${BODY}"
           cat "${BODY}" >> "$GITHUB_STEP_SUMMARY"
 
@@ -149,7 +161,7 @@ jobs:
           fi
           case "${LAST_DEVELOP}" in
             completed/success*) ;;
-            *) echo "::warning::Last release.yml run on ${RELEASE_HEAD} is not green: ${LAST_DEVELOP:-none}" ;;
+            *) echo "::warning::release.yml run for the head of ${RELEASE_HEAD} is not green: ${LAST_DEVELOP:-none}" ;;
           esac
 
       - name: Upload PR body

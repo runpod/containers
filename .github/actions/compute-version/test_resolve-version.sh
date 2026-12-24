@@ -78,6 +78,34 @@ assert_eq "a merge commit's subject is not read" "" \
 assert_eq "a #ref mid-subject is not the PR" "" \
   "$(pr_from_subject "fix: revert (#41) partially")"
 
+# --- dev_suffix ------------------------------------------------------------
+export GITHUB_REPOSITORY=runpod/containers
+GH_PR=""
+GH_FAIL=""
+# shellcheck disable=SC2329  # called from dev_suffix
+gh() {
+  [ -n "$GH_FAIL" ] && return 1
+  printf '%s\n' "$GH_PR"
+}
+new_repo
+commit "fix: CON-1 thing (#42)"
+SHA="$(git rev-parse HEAD)"
+GH_PR=57
+assert_eq "the merged PR names the image" -dev.57 "$(dev_suffix "$SHA" develop)"
+GH_PR=""
+assert_eq "no PR found: the squash subject names it" -dev.42 "$(dev_suffix "$SHA" develop)"
+GH_FAIL=1
+assert_eq "a failed lookup falls back to the subject" -dev.42 \
+  "$(dev_suffix "$SHA" develop 2>/dev/null)"
+commit "fix: direct push"
+SHA="$(git rev-parse HEAD)"
+assert_eq "a direct push is named by its short SHA" "-dev.${SHA:0:7}" \
+  "$(dev_suffix "$SHA" develop 2>/dev/null)"
+GH_FAIL=""
+assert_eq "the commit read is the one asked for, not HEAD" -dev.42 \
+  "$(dev_suffix "$(git rev-parse HEAD~1)" develop)"
+unset -f gh
+
 # --- env_for -----------------------------------------------------------
 
 assert_eq "PR into develop is dev" dev \

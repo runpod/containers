@@ -9,6 +9,7 @@ permissions:
 
 jobs:
   hadolint:
+    if: "!(github.event_name == 'pull_request' && github.base_ref == 'main' && github.head_ref == 'develop')"
     runs-on: blacksmith-2vcpu-ubuntu-2404
     strategy:
       fail-fast: false
