@@ -168,17 +168,7 @@ runs:
               # that happens once the change reaches main. Named after the
               # PR it was merged from, like that PR's -rc.<PR#>; a direct
               # push has no PR, so its commit names it instead.
-              BRANCH="${REF#refs/heads/}"
-              if ! MERGED_PR="$(BRANCH="${BRANCH}" gh api \
-                "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/pulls" \
-                --jq '[.[] | select(.merged_at != null and .base.ref == env.BRANCH)][0].number // empty')"; then
-                echo "::warning::PR lookup for ${HEAD_SHA} failed; reading the commit subject"
-                MERGED_PR=""
-              fi
-              if [ -z "${MERGED_PR}" ]; then
-                MERGED_PR="$(pr_from_subject "$(git log -1 --pretty=format:'%s')")"
-              fi
-              SUFFIX="-dev.${MERGED_PR:-${HEAD_SHA:0:7}}"
+              SUFFIX="$(dev_suffix "${HEAD_SHA}" "${REF#refs/heads/}")"
               if [ "$BUMP" != "none" ]; then
                 SHOULD_BUILD="true"
               fi

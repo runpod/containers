@@ -66,6 +66,23 @@ pr_from_subject() {
   fi
 }
 
+# Suffix of the dev image for a commit on <branch>: `-dev.<N>` after the PR it
+# was merged from, like that PR's `-rc.<N>`; a direct push has no PR, so its
+# short SHA names it. The develop push and the release PR's promote-dev both
+# name images with this, so a develop head gets one name either way.
+dev_suffix() {
+  local sha="$1" branch="$2" pr
+  if ! pr="$(BRANCH="$branch" gh api "repos/${GITHUB_REPOSITORY}/commits/${sha}/pulls" \
+    --jq '[.[] | select(.merged_at != null and .base.ref == env.BRANCH)][0].number // empty')"; then
+    echo "::warning::PR lookup for ${sha} failed; reading the commit subject" >&2
+    pr=""
+  fi
+  if [ -z "$pr" ]; then
+    pr="$(pr_from_subject "$(git log -1 --pretty=format:'%s' "$sha")")"
+  fi
+  printf '%s\n' "-dev.${pr:-${sha:0:7}}"
+}
+
 # Where a family starts when it has never been released. The bump level is
 # deliberately ignored for that first release — otherwise a `feat:` would
 # publish 1.1.0 and 1.0.0 would never exist.

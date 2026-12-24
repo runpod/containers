@@ -224,7 +224,8 @@ release PR's run when there is one, else the push run.
 The release PR's run builds the public `-rc.<PR#>` images, then its
 `promote-dev` job copies each family whose build and parents passed into
 `runpod/<repo>-dev` under the name the push would have used,
-`X.Y.Z-dev.<N>-…`, with the cosign signature and SBOM attestation. Families
+`X.Y.Z-dev.<N>-…`, with the cosign signature and SBOM attestations (one per
+platform for a multi-platform image such as `k3s-node`). Families
 with `bump=none` are not copied, as on a push. The copies differ from a push
 build in three ways:
 

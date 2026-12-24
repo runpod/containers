@@ -417,21 +417,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.head_ref }}
         run: |
           set -euo pipefail
           # shellcheck source=../actions/compute-version/resolve-version.sh
           source .github/actions/compute-version/resolve-version.sh
-          if ! MERGED_PR="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/pulls" \
-            --jq '[.[] | select(.merged_at != null and .base.ref == "develop")][0].number // empty')"; then
-            echo "::warning::PR lookup for ${HEAD_SHA} failed; reading the commit subject"
-            MERGED_PR=""
-          fi
-          if [ -z "${MERGED_PR}" ]; then
-            SUBJECT="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}" \
-              --jq '.commit.message | split("\n")[0]')"
-            MERGED_PR="$(pr_from_subject "${SUBJECT}")"
-          fi
-          echo "suffix=-dev.${MERGED_PR:-${HEAD_SHA:0:7}}" >> "$GITHUB_OUTPUT"
+          SUFFIX="$(dev_suffix "${HEAD_SHA}" "${HEAD_REF}")"
+          echo "suffix=${SUFFIX}" >> "$GITHUB_OUTPUT"
 
       - name: Docker login
         if: steps.gate.outputs.promote == 'true'
@@ -486,14 +478,21 @@ jobs:
             fi
             dst="${REPO}-dev:${DEV_PREFIX}${tag#"${RC_PREFIX}"}"
             retry 3 15 "crane copy ${src}" crane copy "${src}" "${dst}"
-            digest="$(retry 3 15 "crane digest ${src}" crane digest "${src}")"
-            for ext in sig att; do
-              sigtag="${digest/:/-}.${ext}"
-              if grep -qxF -- "${sigtag}" <<< "${TAGS}"; then
-                retry 3 15 "crane copy ${sigtag}" \
-                  crane copy "${REPO}:${sigtag}" "${REPO}-dev:${sigtag}"
-              fi
-            done
+            # cosign attests a multi-platform image per platform, on each
+            # child manifest's digest, so walk the index's children too.
+            digests="$(retry 3 15 "crane digest ${src}" crane digest "${src}")"
+            digests+=$'\n'"$(retry 3 15 "crane manifest ${src}" crane manifest "${src}" \
+              | jq -r '.manifests[]?.digest')"
+            while IFS= read -r digest; do
+              [ -n "${digest}" ] || continue
+              for ext in sig att; do
+                sigtag="${digest/:/-}.${ext}"
+                if grep -qxF -- "${sigtag}" <<< "${TAGS}"; then
+                  retry 3 15 "crane copy ${sigtag}" \
+                    crane copy "${REPO}:${sigtag}" "${REPO}-dev:${sigtag}"
+                fi
+              done
+            done <<< "${digests}"
             echo "${src} -> ${dst}"
             COPIED=$((COPIED + 1))
           done <<< "${TAGS}"
