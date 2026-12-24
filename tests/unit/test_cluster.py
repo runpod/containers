@@ -96,6 +96,9 @@ class GraphqlErrors(unittest.TestCase):
 
 
 class ClusterApi(unittest.TestCase):
+    def setUp(self):
+        cluster._last_delete_at = None
+
     def test_nodes_sorted_by_rank_and_unplaced_pods_skipped(self):
         nodes = cluster.parse_cluster_nodes([
             {"id": "b", "clusterIdx": 1, "clusterIp": "10.65.0.3"},
@@ -193,6 +196,79 @@ class ClusterApi(unittest.TestCase):
             cluster.cleanup_all_clusters()
         d.assert_called_once_with("c1")
         self.assertNotIn("c1", cluster.ACTIVE_CLUSTER_IDS)
+
+
+class RecreateCooldown(unittest.TestCase):
+    """A cluster created right after another was deleted can get a cluster
+    network where no node reaches node-N, so createCluster waits out
+    CLUSTER_RECREATE_COOLDOWN after the run's last delete."""
+
+    def setUp(self):
+        cluster._last_delete_at = None
+
+    def tearDown(self):
+        cluster._last_delete_at = None
+
+    @staticmethod
+    def _elapse(seconds):
+        # Sleeping moves the last delete back instead of the clock forward.
+        if cluster._last_delete_at is not None:
+            cluster._last_delete_at -= seconds
+
+    def _create(self, on_sleep=None):
+        created = (200, {"createCluster": {"id": "c"}})
+        with mock.patch.object(cluster, "node_price", return_value=1.0), \
+             mock.patch.object(api, "graphql", return_value=created), \
+             mock.patch.object(cluster.time, "sleep",
+                               side_effect=on_sleep or self._elapse) as sleep:
+            cluster.create_cluster("img", "g", "n", node_count=2, gpus_per_node=1)
+        return sleep
+
+    def test_first_create_does_not_wait(self):
+        self._create().assert_not_called()
+
+    def test_create_right_after_a_delete_waits_out_the_cooldown(self):
+        with mock.patch.object(cluster, "delete_cluster", return_value=(True, "")), \
+             mock.patch.object(config, "CLUSTER_RECREATE_COOLDOWN", 300):
+            cluster.cleanup_cluster("old")
+            sleep = self._create()
+        sleep.assert_called()
+        self.assertGreater(sleep.call_args_list[0].args[0], 290)
+        self.assertLessEqual(sleep.call_args_list[0].args[0], 300)
+
+    def test_a_delete_during_the_wait_restarts_it(self):
+        sleep_calls = []
+
+        def other_worker_deletes(seconds):
+            sleep_calls.append(seconds)
+            if len(sleep_calls) == 1:
+                cluster.cleanup_cluster("other")
+            else:
+                self._elapse(seconds)
+
+        with mock.patch.object(cluster, "delete_cluster", return_value=(True, "")), \
+             mock.patch.object(config, "CLUSTER_RECREATE_COOLDOWN", 300):
+            cluster.cleanup_cluster("old")
+            self._create(other_worker_deletes)
+        self.assertEqual(len(sleep_calls), 2)
+        self.assertGreater(sleep_calls[1], 290)
+
+    def test_a_failed_delete_still_starts_the_cooldown(self):
+        with mock.patch.object(cluster, "delete_cluster", return_value=(False, "x")), \
+             mock.patch.object(config, "CLUSTER_RECREATE_COOLDOWN", 300):
+            cluster.cleanup_cluster("old")
+            self.assertGreater(cluster.recreate_cooldown_left(), 290)
+
+    def test_elapsed_cooldown_does_not_wait(self):
+        cluster._last_delete_at = cluster.time.monotonic() - 301
+        with mock.patch.object(config, "CLUSTER_RECREATE_COOLDOWN", 300):
+            self._create().assert_not_called()
+
+    def test_zero_disables_the_cooldown(self):
+        with mock.patch.object(cluster, "delete_cluster", return_value=(True, "")), \
+             mock.patch.object(config, "CLUSTER_RECREATE_COOLDOWN", 0):
+            cluster.cleanup_cluster("old")
+            self._create().assert_not_called()
 
 
 class ProdGuard(unittest.TestCase):

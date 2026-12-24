@@ -343,6 +343,11 @@ from `sha256-url`, never from guesswork.
 - `GRAFANA_VERSION` + `GRAFANA_BUILD` + `GRAFANA_SHA256`: latest Grafana OSS. The
   download URL carries a build id, so find the right `GRAFANA_BUILD` for the new
   version from dl.grafana.com and hash `grafana_<ver>_<build>_linux_amd64.tar.gz`.
+- `GDRCOPY_VERSION` + `GDRCOPY_SHA256`: latest release of `NVIDIA/gdrcopy`, hash
+  the source tarball `https://github.com/NVIDIA/gdrcopy/archive/refs/tags/v<ver>.tar.gz`.
+  Only the user-space library and tools are built (`lib_install exes_install`),
+  and the build asserts `libgdrapi.so.2`: if the release notes change the
+  libgdrapi soname, flag it in the PR body instead of bumping.
 
 dcgm-exporter is coupled across three ARGs and an apt pin, handle with care. The
 image is assembled as

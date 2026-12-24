@@ -422,6 +422,18 @@ CLUSTER_MAX_NODE_PRICE = float(
 # cluster record. Booting them is then bounded by CLUSTER_BOOT_TIMEOUT.
 CLUSTER_PODS_TIMEOUT = int(os.environ.get("CLUSTER_PODS_TIMEOUT", "300"))
 
+# A cluster created within seconds of deleting another one (MAX_PARALLEL
+# workers reuse their slot at once) can land on the same hosts before the
+# platform has torn down the old cluster network: node-N hostnames resolve
+# but every cross-node and node-0:9100 connection times out, so Prometheus
+# scrapes nothing and slurmd never registers. Seen 2/2 times on 2026-12-18
+# (US-MD-1, US-MO-1); clusters created minutes apart never hit it. createCluster
+# waits until this many seconds have passed since the run's last delete.
+# 0 disables.
+CLUSTER_RECREATE_COOLDOWN = int(
+    os.environ.get("CLUSTER_RECREATE_COOLDOWN", "300") or 0
+)
+
 # How long a member pod may take to answer SSH (image pull included). Longer
 # than CREATE_TIMEOUT because pytorch-cluster is a large image, cluster hosts
 # on dev often start with a cold cache, and the cluster has already been paid

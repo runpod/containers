@@ -45,6 +45,7 @@ class ClusterNode(NamedTuple):
 
 ACTIVE_CLUSTER_IDS: set[str] = set()
 _active_clusters_lock = threading.Lock()
+_last_delete_at: Optional[float] = None
 
 
 def register_cluster(cluster_id: str) -> None:
@@ -88,11 +89,38 @@ def cleanup_cluster(cluster_id: str) -> None:
         return
     log(f"Cleaning up cluster {cluster_id}...")
     ok, detail = delete_cluster(cluster_id)
+    global _last_delete_at
+    with _active_clusters_lock:
+        _last_delete_at = time.monotonic()
     if not ok:
         # Loud: a leaked cluster bills every node until reap_clusters.py
         # (or a human) deletes it.
         log(f"  WARNING: could not delete cluster {cluster_id}: {detail}")
     unregister_cluster(cluster_id)
+
+
+def recreate_cooldown_left() -> float:
+    """Seconds until CLUSTER_RECREATE_COOLDOWN has passed since the run's
+    last cluster delete; 0 when it has, or when nothing was deleted yet."""
+    with _active_clusters_lock:
+        last = _last_delete_at
+    if last is None or config.CLUSTER_RECREATE_COOLDOWN <= 0:
+        return 0.0
+    return max(0.0, config.CLUSTER_RECREATE_COOLDOWN - (time.monotonic() - last))
+
+
+def wait_for_recreate_cooldown() -> None:
+    while True:
+        left = recreate_cooldown_left()
+        if left <= 0:
+            return
+        log(
+            f"waiting {int(left)}s before createCluster: a cluster was deleted "
+            f"less than {config.CLUSTER_RECREATE_COOLDOWN}s ago "
+            "(CLUSTER_RECREATE_COOLDOWN)",
+            indent=2,
+        )
+        time.sleep(left)
 
 
 def cleanup_all_clusters() -> None:
@@ -351,6 +379,7 @@ def create_cluster(
     """Create a cluster. Same `(id, kind, detail)` contract as
     pod.create_pod: kind is '' on success, else UNAVAILABLE / TRANSIENT /
     FATAL."""
+    wait_for_recreate_cooldown()
     per_node = node_price(gpu_id, gpus_per_node)
     deploy_cost = None
     if per_node is None:

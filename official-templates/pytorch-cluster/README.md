@@ -4,7 +4,11 @@ A cluster variant of the Runpod PyTorch image for **multi-node GPU clusters**.
 It layers two things on top of `runpod/pytorch`:
 
 1. **RDMA / InfiniBand user-space stack** — `libibverbs1`, `ibverbs-providers`,
-   `rdma-core`, `ibverbs-utils`, `infiniband-diags`, `perftest`.
+   `rdma-core`, `ibverbs-utils`, `infiniband-diags`, `perftest`, plus
+   **GDRCopy** (`libgdrapi`, `gdrcopy_copybw` / `gdrcopy_sanity`, built from
+   source) and **`perf`**. GDRCopy needs the host's `gdrdrv` kernel module
+   (`/dev/gdrdrv`); `perf` needs the host and container to allow
+   `perf_event_open`.
 2. **A self-contained monitoring stack**, managed by `supervisord`:
    - **node_exporter** (`:9100`) and **dcgm-exporter** (`:9400`) run on **every** node.
      Exception: on a **MIG slice** dcgm-exporter is not started — embedded DCGM
