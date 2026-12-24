@@ -110,8 +110,10 @@ def recreate_cooldown_left() -> float:
 
 
 def wait_for_recreate_cooldown() -> None:
-    left = recreate_cooldown_left()
-    if left > 0:
+    while True:
+        left = recreate_cooldown_left()
+        if left <= 0:
+            return
         log(
             f"waiting {int(left)}s before createCluster: a cluster was deleted "
             f"less than {config.CLUSTER_RECREATE_COOLDOWN}s ago "

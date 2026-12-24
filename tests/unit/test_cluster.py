@@ -209,11 +209,18 @@ class RecreateCooldown(unittest.TestCase):
     def tearDown(self):
         cluster._last_delete_at = None
 
-    def _create(self):
+    @staticmethod
+    def _elapse(seconds):
+        # Sleeping moves the last delete back instead of the clock forward.
+        if cluster._last_delete_at is not None:
+            cluster._last_delete_at -= seconds
+
+    def _create(self, on_sleep=None):
         created = (200, {"createCluster": {"id": "c"}})
         with mock.patch.object(cluster, "node_price", return_value=1.0), \
              mock.patch.object(api, "graphql", return_value=created), \
-             mock.patch.object(cluster.time, "sleep") as sleep:
+             mock.patch.object(cluster.time, "sleep",
+                               side_effect=on_sleep or self._elapse) as sleep:
             cluster.create_cluster("img", "g", "n", node_count=2, gpus_per_node=1)
         return sleep
 
@@ -225,9 +232,26 @@ class RecreateCooldown(unittest.TestCase):
              mock.patch.object(config, "CLUSTER_RECREATE_COOLDOWN", 300):
             cluster.cleanup_cluster("old")
             sleep = self._create()
-        sleep.assert_called_once()
-        self.assertGreater(sleep.call_args.args[0], 290)
-        self.assertLessEqual(sleep.call_args.args[0], 300)
+        sleep.assert_called()
+        self.assertGreater(sleep.call_args_list[0].args[0], 290)
+        self.assertLessEqual(sleep.call_args_list[0].args[0], 300)
+
+    def test_a_delete_during_the_wait_restarts_it(self):
+        sleep_calls = []
+
+        def other_worker_deletes(seconds):
+            sleep_calls.append(seconds)
+            if len(sleep_calls) == 1:
+                cluster.cleanup_cluster("other")
+            else:
+                self._elapse(seconds)
+
+        with mock.patch.object(cluster, "delete_cluster", return_value=(True, "")), \
+             mock.patch.object(config, "CLUSTER_RECREATE_COOLDOWN", 300):
+            cluster.cleanup_cluster("old")
+            self._create(other_worker_deletes)
+        self.assertEqual(len(sleep_calls), 2)
+        self.assertGreater(sleep_calls[1], 290)
 
     def test_a_failed_delete_still_starts_the_cooldown(self):
         with mock.patch.object(cluster, "delete_cluster", return_value=(False, "x")), \
