@@ -6,10 +6,11 @@
 ignore:
   # FFmpeg 9.0.2 bundled in wheels: av 19.0.2 (av.libs/, required by ComfyUI)
   # and opencv-python(-headless) 5.1.0.95 (opencv_python*.libs/). Fixed in
-  # FFmpeg 9.1, but no release of either wheel bundles it yet; both are the
-  # latest on PyPI. Scoped to FFmpeg 9.0.2 inside wheel-bundled libraries, so
-  # the apt ffmpeg and any other FFmpeg version or build still fail. Review when PyAV or opencv-python
-  # publishes a wheel whose libavcodec reports FFmpeg >= 9.1
+  # FFmpeg 9.1 (CVE-2026-154752 also in 9.0.3). av 19.1.0 bundles FFmpeg 9.1;
+  # opencv-python(-headless) 5.1.0.95, still the latest on PyPI, does not.
+  # Scoped to FFmpeg 9.0.2 inside wheel-bundled libraries, so
+  # the apt ffmpeg and any other FFmpeg version or build still fail. Review when
+  # opencv-python publishes a wheel whose libavcodec reports FFmpeg >= 9.1
   # (`grep -a 'FFmpeg version'`).
   - vulnerability: CVE-2026-135706
     package:
@@ -84,6 +85,12 @@ ignore:
       type: binary
       location: "**/*.libs/libav*"
   - vulnerability: CVE-2026-135743
+    package:
+      name: ffmpeg
+      version: "9.0.2"
+      type: binary
+      location: "**/*.libs/libav*"
+  - vulnerability: CVE-2026-154752
     package:
       name: ffmpeg
       version: "9.0.2"
