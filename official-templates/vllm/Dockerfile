@@ -38,16 +38,22 @@ RUN . /etc/os-release && \
 # opencv). opencv-python-headless 5.0.0.93 bundles FFmpeg 8.1.1; 5.1.0.95
 # bundles 9.0.2 and needs numpy>=2. urllib3: v0.35.0 resolved it from the
 # PyTorch index, which only has 1.26.13 (HIGH CVEs); v0.34.0 shipped 2.8.0.
+# fsspec and pyasn1: v0.36.0 installs from its new release lock
+# (requirements/release/cuda.txt), which pins fsspec 2024.12.0 and pyasn1
+# 0.6.4 (HIGH CVEs). Nothing caps either: torch and huggingface-hub take any
+# newer fsspec, and pyasn1-modules allows pyasn1 <0.7.
 RUN drop="$(python3 -c 'import importlib.metadata as m; print(" ".join(d.metadata["Name"] for d in m.distributions() if d.metadata["Name"].lower().startswith(("mooncake", "pynvvideocodec"))))')" && \
     if [ -n "$drop" ]; then read -ra pkgs <<< "$drop" && uv pip uninstall --system "${pkgs[@]}"; fi && \
     env -u UV_OVERRIDE uv pip install --system --no-cache dnspython==2.9.2 \
-      opencv-python-headless==5.1.0.95 urllib3==2.8.0 && \
+      opencv-python-headless==5.1.0.95 urllib3==2.8.0 fsspec==2026.9.0 pyasn1==0.6.5 && \
     python3 -c 'import importlib.metadata as m, importlib.util as u; \
 assert u.find_spec("mooncake") is None, "mooncake still installed"; \
 assert u.find_spec("PyNvVideoCodec") is None, "PyNvVideoCodec still installed"; \
 assert m.version("dnspython") == "2.9.2", m.version("dnspython"); \
 assert m.version("opencv-python-headless") == "5.1.0.95", m.version("opencv-python-headless"); \
 assert m.version("urllib3") == "2.8.0", m.version("urllib3"); \
+assert m.version("fsspec") == "2026.9.0", m.version("fsspec"); \
+assert m.version("pyasn1") == "0.6.5", m.version("pyasn1"); \
 import cv2, numpy; assert int(numpy.__version__.split(".")[0]) >= 2, numpy.__version__'
 
 # Fail on any bundled FFmpeg below 9.0.2, naming the file. Same files Grype's
