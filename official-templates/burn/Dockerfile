@@ -29,7 +29,7 @@ COPY --chmod=644 rust-env.sh /etc/profile.d/rust-env.sh
 ARG TARGETARCH
 ARG RUSTUP_VERSION=1.29.4
 ARG RUSTUP_SHA256=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
-ARG RUST_VERSION=1.100.1
+ARG RUST_VERSION=1.101.0
 RUN if [ "${TARGETARCH:-amd64}" != "amd64" ]; then \
         echo "Only linux/amd64 is supported (RUSTUP_SHA256 is for x86_64), got ${TARGETARCH}" >&2; \
         exit 1; \
