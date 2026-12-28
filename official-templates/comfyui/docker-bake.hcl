@@ -27,10 +27,10 @@ variable "RUNPODDIRECT_SHA" {
 # FileBrowser Quantum (gtsteffaniak/filebrowser) release tag and the sha256 of
 # its linux-amd64-filebrowser asset. Same pin as the filebrowser family.
 variable "FILEBROWSER_VERSION" {
-  default = "v2.1.0-stable"
+  default = "v2.1.1-stable"
 }
 variable "FILEBROWSER_SHA256" {
-  default = "d63373fdb96c0b466f28a06a87bf4694c78c59cbe1830f8b36b091c9e367687a"
+  default = "f284e06101bfe2bc8f3a84baf4b51e7d7cb6cbe5ae606dcfb824871a6645b881"
 }
 
 # The 13.2 and 13.3 images are the only ones on the newer stack: the cu132
