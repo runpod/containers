@@ -9,11 +9,12 @@ variable "COMFYUI_VERSIONS" {
     { version = "v0.44.0", manager_version = "4.2.2" },
     { version = "v0.45.0", manager_version = "4.2.2" },
     { version = "v0.46.0", manager_version = "4.2.2" },
-    { version = "v0.48.0", manager_version = "4.6" }
+    { version = "v0.48.0", manager_version = "4.6" },
+    { version = "v0.49.0", manager_version = "4.6" }
   ]
 }
 variable "KJNODES_SHA" {
-  default = "2a64f592a9b2" # 2026-12-09
+  default = "01cec8f4519e" # 2026-12-15
 }
 # Civicomfy v2.0.1
 variable "CIVICOMFY_SHA" {
